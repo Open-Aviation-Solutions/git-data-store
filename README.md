@@ -18,8 +18,13 @@ and the store's place in pilot-training in its
 
 ## The crates
 
-- **`git-data-store`**: the store. Its code is still being moved here from
-  pilot-logbook's `rust/git`; for now the crate is empty.
+- **`git-data-store`**: the store (`GitStore`), moved here from
+  pilot-logbook's `rust/git`. It keeps each save as a commit in the copy, with
+  what the application says the save did beside it, until it is sent; mends a
+  copy that is damaged, or that an app killed part-way through a write; and
+  speaks git's smart HTTP itself, through gitoxide's smaller crates and
+  `reqwest`, starting no program. How it works, and what holds, is in
+  [its `INSTRUCTIONS.md`](crates/git-data-store/INSTRUCTIONS.md).
 - **`git-data-store-changeset`**: what a save writes and deletes
   (`StoredFile`, `Changeset`) and the patterns that name stored files
   (`pattern_matches`, `pattern_prefix`, `pattern_covers`), with no git and no

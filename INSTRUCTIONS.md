@@ -28,7 +28,10 @@ Released together, at the workspace's one version (`Cargo.toml`'s
 `[workspace.package]`):
 
 - **`git-data-store`** (`crates/git-data-store`): the store. Its
-  `rust-version` is what gitoxide needs.
+  `rust-version` is what gitoxide needs. How it works, what holds, and what to
+  watch for in a release of gitoxide are in its own
+  [`INSTRUCTIONS.md`](crates/git-data-store/INSTRUCTIONS.md): read it before
+  changing the store.
 - **`git-data-store-changeset`** (`crates/git-data-store-changeset`): the
   files types (`StoredFile`, `Changeset`) and the patterns (`pattern_matches`,
   `pattern_prefix`, `pattern_covers`). It is for code that decides what a save
@@ -82,8 +85,10 @@ request of its own.
 
 ## Releasing
 
-Bump `version` in the workspace's `Cargo.toml` in a pull request, and merge
-it: that is the release, of both crates. On each push to `main`, the Release
+Bump `version` in the workspace's `Cargo.toml` in a pull request, with
+`git-data-store`'s dependency on `git-data-store-changeset` (its `version`,
+beside the path) raised to match, and merge it: that is the release, of both
+crates. On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io which of the crates
 it does not hold at that version yet. When any is missing, it runs
 `make check`, publishes those missing through trusted publishing (no crates.io

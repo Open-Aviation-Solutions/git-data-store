@@ -1,14 +1,18 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What a save adds to git's storage: the files it writes, the directories that
 //! change, and a commit of them, on no branch.
 
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
+use git_data_store_changeset::{Changeset, StoredFile};
 use gix_hash::ObjectId;
 use gix_object::tree::{self, EntryKind};
 use gix_object::{Commit, Kind, Tree, WriteTo};
 use gix_validate::path::component;
-use pilot_logbook_json::changeset::{Changeset, StoredFile};
 
 use crate::files::is_file;
 use crate::pack::Made;

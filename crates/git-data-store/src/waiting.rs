@@ -1,6 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The saves kept here and not yet on the server, and when the server was last
 //! reached: a file of the store's own beside the copy, `waiting.json`. What
-//! each save did is the page's, as JSON that is kept and not read.
+//! each save did is the application's, as text that is kept and not read.
 //!
 //! It is replaced whole (written beside, synced, renamed, and its directory
 //! synced), so a kill leaves the old or the new. A change to it and to the
@@ -102,11 +106,11 @@ pub(crate) enum Writer {
 pub(crate) struct Entry {
     /// The store's for it, kept when it is planned again: its first commit's.
     pub id: String,
-    /// When the pilot first saved it, as the commit's author date.
+    /// When it was first saved, as the commit's author date.
     pub saved: Saved,
     /// Its commit here, or none while it is to be planned again.
     pub commit: Option<String>,
-    /// The page's, as it gave it.
+    /// The application's, as it gave it.
     pub act: String,
 }
 
@@ -262,18 +266,18 @@ mod tests {
 
     #[test]
     fn an_address_with_git_or_a_slash_at_the_end_is_the_same() {
-        let url = "https://github.com/Pilot/log";
+        let url = "https://github.com/Owner/data";
         for same in [
-            "https://github.com/Pilot/log.git",
-            "https://github.com/Pilot/log/",
-            "HTTPS://GitHub.com/Pilot/log.git/",
+            "https://github.com/Owner/data.git",
+            "https://github.com/Owner/data/",
+            "HTTPS://GitHub.com/Owner/data.git/",
         ] {
             assert!(same_repository(url, same), "{same}");
         }
         for other in [
-            "https://github.com/pilot/log",
-            "https://github.com/Pilot/logbook",
-            "https://gitlab.com/Pilot/log",
+            "https://github.com/owner/data",
+            "https://github.com/Owner/database",
+            "https://gitlab.com/Owner/data",
         ] {
             assert!(!same_repository(url, other), "{other}");
         }

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! How git reaches the server: git's smart HTTP over `reqwest`. `protocol`
 //! speaks git, and this carries it.
 
@@ -106,7 +110,8 @@ impl Connection {
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
             .request(method, format!("{}{path}", self.repository))
-            // As the page sends it (`tokenAuth`).
+            // GitHub's convention, which GitLab and Gitea accept too
+            // (INSTRUCTIONS.md, "What holds").
             .basic_auth("x-access-token", Some(&self.token))
     }
 
@@ -289,10 +294,10 @@ fn client(https: bool) -> reqwest::Result<Client> {
     });
     let mut client = Client::builder()
         // Servers look for git's name in it.
-        .user_agent("git/2.0 (pilot-logbook)")
+        .user_agent("git/2.0 (git-data-store)")
         .redirect(same_server)
         .referer(false)
-        // What the tests' server speaks. The app's HTTP plugin turns HTTP/2 on
+        // What the tests' server speaks. Tauri's HTTP plugin turns HTTP/2 on
         // for the `reqwest` they share, and no test here would show its ways.
         .http1_only();
     if !https {
@@ -454,7 +459,7 @@ mod tests {
     /// A connection to a server that so far only listens.
     fn connected(server: &TcpListener) -> Connection {
         TEST_WAIT.set(Duration::from_millis(500));
-        let url = format!("http://{}/logbook.git", server.local_addr().unwrap());
+        let url = format!("http://{}/data.git", server.local_addr().unwrap());
         Connection::new(&url, "").unwrap()
     }
 

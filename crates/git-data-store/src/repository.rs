@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The copy's git repository on the disk, through gitoxide: its one branch, and
 //! its objects. Nothing of git's configuration is read but the copy's own, and
 //! that only for whose copy it is.

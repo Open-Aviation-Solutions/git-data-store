@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What is the transport's alone: its TLS, how long it waits, the redirects it
 //! follows, and where it can be called from.
 
@@ -39,7 +43,7 @@ fn server<S: Stream + 'static>(
 }
 
 fn https(server: &Server) -> String {
-    format!("https://localhost:{}/logbook.git", server.port)
+    format!("https://localhost:{}/data.git", server.port)
 }
 
 #[test]
@@ -205,7 +209,7 @@ fn a_redirect_within_the_server_is_followed() {
             let target = rest.split(' ').next().unwrap();
             write!(
                 tls,
-                "HTTP/1.1 301 Moved Permanently\r\nLocation: /logbook.git{target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /data.git{target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )?;
             tls.flush()?;
             return Err(io::Error::other("redirected"));
@@ -213,7 +217,7 @@ fn a_redirect_within_the_server_is_followed() {
         assert!(!text.contains("renamed.git"), "{text}");
         Ok(Replayed(io::Cursor::new(head), tls))
     });
-    let (store, _root) = fetched(&https(&server).replace("logbook.git", "renamed.git"));
+    let (store, _root) = fetched(&https(&server).replace("data.git", "renamed.git"));
     let save = writes(&[("a.json", "{}")]);
     let commit = store.apply(MAY_WRITE, &save, "Pushed").unwrap();
     assert_eq!(server.head(), commit);

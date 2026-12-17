@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What is said to the server, in git's protocol, version 0: which refs it has,
 //! a fetch of one commit, and a push of one branch. `transport` carries it.
 //!

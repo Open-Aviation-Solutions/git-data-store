@@ -1,5 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What saves leave loose in the copy, put in a pack now and then, so that the
-//! copy stays small (#412): each save leaves the directories it changed whole,
+//! copy stays small (pilot-logbook#412): each save leaves the directories it changed whole,
 //! and a pack keeps each as how it differs from the one before it.
 //!
 //! Nothing is lost at any step: the pack is written apart and synced, put in
@@ -22,7 +26,7 @@ use crate::repository::{sync, Repository, SHA1};
 use crate::{step, Result};
 
 /// How many loose objects there are before they are packed: about 30 saves
-/// of a flight logged.
+/// of one record each, as measured on pilot-logbook#412.
 pub(crate) const LOOSE: usize = 256;
 
 /// The most objects one is read through, as how each differs from the next:

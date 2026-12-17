@@ -1,5 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Where the copy is, and what an app killed part-way leaves beside it or in
-//! it: the same moves as the page's `web/src/copies.ts`, over real files.
+//! it.
 //!
 //! A directory's rename is whole or not made, so the copy in use is always one
 //! that was whole when it was put there. These moves are not synced to the
@@ -53,7 +57,7 @@ impl Place {
     pub fn enter(&self) -> MutexGuard<'_, ()> {
         let held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = self.tidy() {
-            log::warn!("could not clear up what was left beside the logbook's copy: {error}");
+            log::warn!("could not clear up what was left beside the copy: {error}");
         }
         held
     }

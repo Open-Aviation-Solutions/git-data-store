@@ -1,9 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 use std::path::{Path, PathBuf};
 
+use git_data_store_changeset::{pattern_matches, pattern_prefix, StoredFile};
 use gix_hash::ObjectId;
 use gix_object::tree::EntryMode;
 use gix_object::Kind;
-use pilot_logbook_json::changeset::{pattern_matches, pattern_prefix, StoredFile};
 
 use crate::repository::Repository;
 use crate::{Error, Result};

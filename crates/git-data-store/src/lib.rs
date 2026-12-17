@@ -1,8 +1,12 @@
-//! The pilot's data repository as a bare git copy in a directory, fetched and
-//! pushed with gitoxide, its files read straight from git's storage: the half of
-//! the storage adapter that moves bytes, as the page's `GitFileStore`
-//! (`web/src/git/files.ts`) does in a browser. What the files mean is
-//! `pilot-logbook-json`'s.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! An application's data repository as a bare git copy in a directory,
+//! fetched and pushed with gitoxide, its files read straight from git's
+//! storage. It only moves bytes: what the files mean, and what a save changes,
+//! is the application's. The changeset a save answers with and the patterns
+//! that name files are `git-data-store-changeset`'s, and are re-exported here.
 //!
 //! Every call waits for the disk, and those given a token for the network too:
 //! none is for a thread that must not block. They can be made from any thread,
@@ -32,10 +36,12 @@ use std::fs;
 use std::path::Path;
 
 use gix_hash::ObjectId;
-use pilot_logbook_json::changeset::{Changeset, StoredFile};
 
 pub use error::Error;
 pub use files::Files;
+pub use git_data_store_changeset::{
+    pattern_covers, pattern_matches, pattern_prefix, Changeset, StoredFile,
+};
 
 use copies::Place;
 use protocol::{Answer, Refs};
@@ -82,8 +88,9 @@ pub struct Waiting {
     /// Why the saves waiting and the copy disagree, if they do, as after a
     /// `waiting.json` brought back from a backup, or lost: what was not written
     /// by a write the store journals. Nothing is then sent, kept or moved, and
-    /// the pilot decides (#414): `start_again` drops what is shown since the
-    /// server's branch was last fetched, and hands back the saves.
+    /// the person decides (pilot-logbook#414): `start_again` drops what is
+    /// shown since the server's branch was last fetched, and hands back the
+    /// saves.
     pub disagreement: Option<String>,
     /// Whether a send may have reached the server, or may still, and nothing
     /// has said yet whether it did (`unconfirmed` in the file): `start_again`
@@ -97,9 +104,9 @@ pub struct Waiting {
 pub struct WaitingSave {
     /// The store's name for it, the same as `Kept::save`.
     pub id: String,
-    /// What it did, as the page gave it to `keep`.
+    /// What it did, as the application gave it to `keep`: opaque to the store.
     pub act: String,
-    /// When the pilot first saved it, in seconds since 1970.
+    /// When it was first saved, in seconds since 1970.
     pub saved: i64,
     /// Whether it is a commit here, to be sent. If not, it is to be planned
     /// again from the records, and kept again by `keep`, naming it.
@@ -108,17 +115,17 @@ pub struct WaitingSave {
 
 /// The data repository's copy, in a directory of the store's own.
 ///
-/// What is read is the commit its one branch is at: the logbook here, which is
+/// What is read is the commit its one branch is at: the files here, which are
 /// the server's branch and the saves kept here and not yet sent. Where the
 /// server's branch was last known to be is a second ref. A refresh and a save
 /// put what they bring in git's storage beside what is there, and then move
 /// the branch, as their last step: until then the copy reads as it was.
 ///
 /// `apply` is a commit and a push, and refused while saves wait. `keep` is a
-/// commit here, kept with what the page says it did, and then a push of every
-/// save waiting; one that is not sent waits, and is shown. A copy that is
-/// damaged can be fetched again: the saves that waited in it are then sent,
-/// if the server has them, and to be planned again if not.
+/// commit here, kept with what the application says it did, and then a push
+/// of every save waiting; one that is not sent waits, and is shown. A copy
+/// that is damaged can be fetched again: the saves that waited in it are then
+/// sent, if the server has them, and to be planned again if not.
 pub struct GitStore {
     settings: Settings,
     place: Place,
@@ -173,7 +180,7 @@ impl GitStore {
         let saves = Repository::open(&self.place.copy).and_then(|repo| self.saves(&repo));
         match saves {
             Ok(saves) if saves.shows_dropped() => Err(Error::Other(
-                "the logbook here still shows saves that are to be planned again, and \
+                "the files here still show saves that are to be planned again, and \
                  could not be moved off them: try again"
                     .to_string(),
             )),
@@ -363,11 +370,11 @@ impl GitStore {
     }
 
     /// Write and delete as the changeset says, as one commit here, kept with
-    /// `act`, what the page says the save did, which is not read. Then send
-    /// it, with every save waiting before it, as `send` does. One that is not
-    /// sent waits here, and is shown: `Kept::not_sent` says why. An error is
-    /// a save not made, as `apply`'s are, and leaves the copy as it was; but
-    /// for one where the branch could not be moved and then could not be
+    /// `act`, what the application says the save did, which is not read. Then
+    /// send it, with every save waiting before it, as `send` does. One that is
+    /// not sent waits here, and is shown: `Kept::not_sent` says why. An error
+    /// is a save not made, as `apply`'s are, and leaves the copy as it was;
+    /// but for one where the branch could not be moved and then could not be
     /// read: the next use settles that by where it is, and `waiting` says.
     ///
     /// `planned_again` names a save waiting to be planned again, which this
@@ -678,12 +685,13 @@ impl GitStore {
         Ok(record.saves.iter().map(waiting_save).collect())
     }
 
-    /// A save waiting to be planned again whose records the page found on the
-    /// server already, by the ids it made once (#413): it is dropped, as sent.
-    /// The store can't tell that by commits where the server has the save by
-    /// another (`replace`, after a push in doubt). One that is a commit here
-    /// is refused: it is sent, or handed back, by its commit. With none left
-    /// waiting, the server held them all when it was last fetched.
+    /// A save waiting to be planned again whose records the application found
+    /// on the server already, by the ids it made once (pilot-logbook#413): it
+    /// is dropped, as sent. The store can't tell that by commits where the
+    /// server has the save by another (`replace`, after a push in doubt). One
+    /// that is a commit here is refused: it is sent, or handed back, by its
+    /// commit. With none left waiting, the server held them all when it was
+    /// last fetched.
     pub fn sent_already(&self, id: &str) -> Result<()> {
         let _held = self.place.enter();
         self.is_ours()?;
@@ -932,7 +940,7 @@ impl GitStore {
         record.unconfirmed = record.unconfirmed.filter(|_| !settled);
         record.journal = None;
         if let Err(error) = record.write(&self.place.waiting) {
-            log::warn!("could not note when the logbook was fetched: {error}");
+            log::warn!("could not note when the repository was fetched: {error}");
         }
         Ok(())
     }
@@ -967,7 +975,7 @@ impl GitStore {
         })();
         match updated {
             Err(Error::Damaged(why)) => {
-                log::warn!("the logbook's copy is damaged, so another is fetched: {why}");
+                log::warn!("the copy is damaged, so another is fetched: {why}");
                 Ok(false)
             }
             updated => updated.map(|_| true),
@@ -1001,7 +1009,7 @@ impl GitStore {
         if disagreement.is_some() {
             repo.set_ref(&server_ref(&branch), there)?;
             if let Err(error) = record.write(&self.place.waiting) {
-                log::warn!("could not note when the logbook was fetched: {error}");
+                log::warn!("could not note when the repository was fetched: {error}");
             }
             return Ok(());
         }
@@ -1082,8 +1090,8 @@ pub fn forget_copy(root: impl AsRef<Path>) -> Result<()> {
 
 fn no_commit() -> Error {
     Error::Other(
-        "the repository has no commit, so there is nothing to fetch. Make your logbook's \
-         repository from the template, which gives it its first"
+        "the repository has no commit, so there is nothing to fetch: it needs a first \
+         commit"
             .to_string(),
     )
 }
@@ -1114,7 +1122,8 @@ struct Saves {
     /// sent if it is the origin, and are `MovedOn` if not.
     base: ObjectId,
     /// Why the saves and the copy disagree, if they do: nothing is sent,
-    /// kept or moved until the pilot decides, by `start_again` (#414).
+    /// kept or moved until the person decides, by `start_again`
+    /// (pilot-logbook#414).
     disagreement: Option<String>,
     /// Why a journaled write could not be finished, if it could not.
     unfinished: Option<Error>,

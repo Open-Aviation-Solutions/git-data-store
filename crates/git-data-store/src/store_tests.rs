@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What the store promises, against a git server the test starts.
 
 use std::fs;
@@ -7,7 +11,7 @@ use std::sync::mpsc;
 use std::thread::{self, sleep};
 use std::time::Duration;
 
-use pilot_logbook_json::changeset::Changeset;
+use git_data_store_changeset::Changeset;
 use tempfile::tempdir;
 
 use crate::testing::{
@@ -61,7 +65,7 @@ fn fails(store: &GitStore, token: &str) -> Error {
         store.files().read(ALL).unwrap(),
     );
     let changed = FIRST.replace("true", "nope");
-    let save = writes(&[("new/a.json", "{}"), ("flights/2020/one.json", &changed)]);
+    let save = writes(&[("new/a.json", "{}"), ("records/2020/one.json", &changed)]);
     let error = store.apply(token, &save, "Not kept").unwrap_err();
     assert_eq!(store.files().version().unwrap(), before);
     assert_eq!(store.files().read(ALL).unwrap(), files);
@@ -94,12 +98,12 @@ fn fetches_the_files_and_finds_them_by_pattern() {
         "{told:?}"
     );
 
-    let flights = ["flights/2020/one.json", "flights/2021/two.json"];
-    assert_eq!(store.list("flights/*/*.json").unwrap(), flights);
-    assert_eq!(paths(&store), ["README.md", flights[0], flights[1]]);
-    assert!(store.list("pilots/*.json").unwrap().is_empty());
+    let records = ["records/2020/one.json", "records/2021/two.json"];
+    assert_eq!(store.list("records/*/*.json").unwrap(), records);
+    assert_eq!(paths(&store), ["README.md", records[0], records[1]]);
+    assert!(store.list("users/*.json").unwrap().is_empty());
     assert!(store.list("../*").unwrap().is_empty());
-    let read = store.read("flights/2020/*.json").unwrap();
+    let read = store.read("records/2020/*.json").unwrap();
     assert_eq!((read.len(), read[0].text.as_str()), (1, FIRST));
     let version = format!("commit {}: The first", &server.head()[..7]);
     assert_eq!(store.version().unwrap(), version);
@@ -111,9 +115,9 @@ fn a_save_is_one_commit_and_pushed() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let changeset = Changeset {
-        deletes: vec!["flights/2020/one.json".into()],
-        prune: vec!["flights/2020".into(), "flights".into(), "none".into()],
-        ..writes(&[("pilots/a/b.json", "kept"), ("README.md", "changed")])
+        deletes: vec!["records/2020/one.json".into()],
+        prune: vec!["records/2020".into(), "records".into(), "none".into()],
+        ..writes(&[("users/a/b.json", "kept"), ("README.md", "changed")])
     };
     let commit = store
         .apply(MAY_WRITE, &changeset, "Keep it\n\nwrite b")
@@ -121,7 +125,7 @@ fn a_save_is_one_commit_and_pushed() {
     assert_eq!(server.head(), commit);
     assert_eq!(
         paths(&store),
-        ["README.md", "flights/2021/two.json", "pilots/a/b.json"]
+        ["README.md", "records/2021/two.json", "users/a/b.json"]
     );
     is_the_servers(root.path(), &server);
 
@@ -223,8 +227,8 @@ fn a_server_not_reached_is_unreachable() {
     assert!(matches!(error, Error::Unreachable(_)), "hung up: {error:?}");
     // Port 1 has nothing listening; `.invalid` never resolves (RFC 2606).
     for url in [
-        "http://127.0.0.1:1/logbook.git",
-        "https://git.invalid/logbook.git",
+        "http://127.0.0.1:1/data.git",
+        "https://git.invalid/data.git",
     ] {
         let copy = root.path().join("copy");
         git(&copy, &["config", "remote.origin.url", url]);
@@ -246,7 +250,7 @@ fn only_the_settings_address_is_asked() {
     let config = root.path().join("copy/config");
     let elsewhere = format!("http://127.0.0.1:{port}/");
     let sent = format!(
-        "[remote \"origin\"]\n\tpushurl = {elsewhere}logbook.git\n[http]\n\tproxy = {elsewhere}\n"
+        "[remote \"origin\"]\n\tpushurl = {elsewhere}data.git\n[http]\n\tproxy = {elsewhere}\n"
     );
     let first = fs::read_to_string(&config).unwrap();
     fs::write(&config, format!("{first}{sent}")).unwrap();
@@ -310,11 +314,11 @@ fn a_repository_taken_only_if_accepted() {
         |files| {
             assert!(files.list(ALL)?.contains(&"elsewhere.json".to_string()));
             assert!(files.version()?.contains("Made elsewhere"));
-            Err(Error::Other("no logbook".into()))
+            Err(Error::Other("no data".into()))
         },
         &mut |_| {},
     );
-    assert_eq!(refused, Err(Error::Other("no logbook".into())));
+    assert_eq!(refused, Err(Error::Other("no data".into())));
     is_the_servers(root.path(), &one);
     let failed = store.refresh_if(
         "unknown",
@@ -344,7 +348,7 @@ fn a_repository_taken_only_if_accepted() {
 #[test]
 fn an_empty_repository_is_no_copy_and_is_not_taken() {
     let server = Server::start();
-    let empty = server.url().replace("logbook.git", "empty.git");
+    let empty = server.url().replace("data.git", "empty.git");
     let (_, root) = fetched(&server.url());
     let over_it = store(root.path(), &empty);
     let never = |_: &crate::Files| -> Result<(), Error> { panic!("asked about nothing") };
@@ -359,7 +363,7 @@ fn an_empty_repository_is_no_copy_and_is_not_taken() {
     assert!(error.why().contains("has no commit"), "{error}");
     is_the_servers(root.path(), &server);
 
-    // Over none, as with the page's, it fetches it, to nothing, each time.
+    // Over none, it fetches it, to nothing, each time.
     let root = tempdir().unwrap();
     let over_it = store(root.path(), &empty);
     for _ in 0..2 {
@@ -437,7 +441,7 @@ fn a_path_that_is_no_stored_files_is_refused() {
         "",
         "a\0b",
         // Where a directory is, and beneath a file.
-        "flights",
+        "records",
         "README.md/a.json",
     ] {
         for changeset in [
@@ -452,7 +456,7 @@ fn a_path_that_is_no_stored_files_is_refused() {
         }
     }
     let gone = Changeset {
-        deletes: vec!["flights/2020/none.json".into()],
+        deletes: vec!["records/2020/none.json".into()],
         ..writes(&[("a.json", "{}")])
     };
     let error = store.apply(MAY_WRITE, &gone, "Gone").unwrap_err();
@@ -496,7 +500,7 @@ fn a_link_in_the_repository_is_not_followed() {
     fs::write(&private, "private").unwrap();
     let (store, root) = fetched(&server.url());
     Server::link(&server.repo(), "aircraft", outside.path());
-    Server::link(&server.repo(), "flights/2020/three.json", &private);
+    Server::link(&server.repo(), "records/2020/three.json", &private);
     refresh(&store).unwrap();
     assert!(store.read("aircraft/*.json").unwrap().is_empty());
     assert_eq!(paths(&store).len(), 3);
@@ -514,9 +518,9 @@ fn a_link_in_the_repository_is_not_followed() {
         let error = store.apply(MAY_WRITE, &changeset, "Out").unwrap_err();
         assert!(matches!(error, Error::Other(_)), "{error:?}");
     }
-    let save = writes(&[("flights/2020/three.json", "{}")]);
+    let save = writes(&[("records/2020/three.json", "{}")]);
     store.apply(MAY_WRITE, &save, "Kept").unwrap();
-    assert_eq!(store.read("flights/2020/three.json").unwrap()[0].text, "{}");
+    assert_eq!(store.read("records/2020/three.json").unwrap()[0].text, "{}");
     assert_eq!(fs::read_to_string(&private).unwrap(), "private");
     is_the_servers(root.path(), &server);
 }
@@ -581,7 +585,7 @@ fn a_directory_by_another_name_is_the_same_one() {
     let root = tempdir().unwrap();
     let (real, link) = (root.path().join("real"), root.path().join("link"));
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let url = "https://git.invalid/logbook.git";
+    let url = "https://git.invalid/data.git";
     let place = store(&real.join("store"), url).place;
     let _held = place.enter();
     for other in [link.join("store"), real.join("store/../store")] {
@@ -643,8 +647,8 @@ fn a_refresh_tried_again_does_not_fetch_what_is_here() {
 // An app killed during a write. The process that is killed is this test's own
 // program, told by its environment to be that one.
 
-const KILLED_IN: &str = "PILOT_LOGBOOK_GIT_KILLED_IN";
-const KILLED_FOR: &str = "PILOT_LOGBOOK_GIT_KILLED_FOR";
+const KILLED_IN: &str = "GIT_DATA_STORE_KILLED_IN";
+const KILLED_FOR: &str = "GIT_DATA_STORE_KILLED_FOR";
 
 /// In the process to be killed: the store it is to use.
 fn to_be_killed() -> Option<GitStore> {
@@ -717,20 +721,20 @@ fn on_a_full_disk(test: &str, root: &Path, server: &Server, killed: bool) -> Out
         .unwrap()
 }
 
-/// Another device's change is too large for the disk, and then so is the
-/// pilot's. The copy is left as it was, offline too, whether the refresh fails
+/// Another device's change is too large for the disk, and then so is this
+/// one's. The copy is left as it was, offline too, whether the refresh fails
 /// there or the app is killed there and started again.
 #[test]
-fn a_full_disk_leaves_the_logbook_as_it_was() {
-    let name = "a_full_disk_leaves_the_logbook_as_it_was";
+fn a_full_disk_leaves_the_copy_as_it_was() {
+    let name = "a_full_disk_leaves_the_copy_as_it_was";
     if let Some(store) = to_be_killed() {
         let as_it_was = || {
             let read = store.read(ALL).unwrap();
             let read: Vec<_> = read.iter().map(|f| (&*f.path, &*f.text)).collect();
             let paths = [
                 "README.md",
-                "flights/2020/one.json",
-                "flights/2021/two.json",
+                "records/2020/one.json",
+                "records/2021/two.json",
             ];
             assert_eq!(read, paths.map(|path| (path, FIRST)));
             assert!(store.version().unwrap().contains("The first"));
@@ -972,7 +976,7 @@ fn blob_id(server: &Server, text: &str) -> String {
 }
 
 /// Damage that a refresh does not come upon, and a save does: the history
-/// behind the last commit. Until a refresh mends it the logbook still reads.
+/// behind the last commit. Until a refresh mends it the copy still reads.
 #[test]
 fn damage_that_a_save_finds_is_mended_by_the_next_refresh() {
     let server = Server::start();
@@ -1142,7 +1146,7 @@ fn the_current_directory_can_be_gone() {
     is_the_servers(&kept, &server);
 }
 
-// Saves kept here, and sent later (#411).
+// Saves kept here, and sent later (pilot-logbook#411).
 
 /// Keep a save that the server hangs up on, so that it waits; then refresh,
 /// which says it was not sent. The push is then taken never to land, as a
@@ -1305,7 +1309,7 @@ fn a_save_after_the_branch_moved_is_planned_again_with_every_act_in_order() {
 }
 
 /// A save kept with no token waits, and asks nothing of the server. One
-/// planned again whose records the page found on the server already is
+/// planned again whose records the application found on the server already is
 /// dropped, as sent: then nothing waits, and the server held it all when it
 /// was last fetched.
 #[test]
@@ -1438,7 +1442,7 @@ fn a_save_whose_commit_the_copy_lost_and_the_server_has_is_sent_once() {
 }
 
 /// The server's branch put back by force to a commit that is not on the one
-/// the saves were made on: a refresh drops neither, they wait for the pilot,
+/// the saves were made on: a refresh drops neither, they wait for the person,
 /// and a send is `MovedOn` and leaves the server as it is.
 #[test]
 fn saves_waiting_outlive_a_branch_put_back_by_force() {
@@ -2161,7 +2165,7 @@ fn saves_waiting_beside_a_copy_that_cant_be_read_are_said() {
 #[test]
 fn a_copy_of_a_repository_with_no_commit_is_changed_elsewhere_once_it_has_one() {
     let server = Server::start();
-    let empty = server.url().replace("logbook.git", "empty.git");
+    let empty = server.url().replace("data.git", "empty.git");
     let root = tempdir().unwrap();
     let over_it = store(root.path(), &empty);
     refresh(&over_it).unwrap();
@@ -2170,7 +2174,7 @@ fn a_copy_of_a_repository_with_no_commit_is_changed_elsewhere_once_it_has_one() 
     assert!(over_it.changed_elsewhere(MAY_READ).unwrap());
 }
 
-// Mending damage, and packing, without losing saves waiting (#412).
+// Mending damage, and packing, without losing saves waiting (pilot-logbook#412).
 
 /// A send that pushed and could not note it (the file could not be written,
 /// or the app was stopped), and then `start_again` with no refresh between:
@@ -2596,9 +2600,9 @@ fn files_of(directory: &Path, within: &Path) -> Vec<PathBuf> {
 
 /// Each file of a copy damaged in turn, as a failing disk might, while two
 /// saves wait, one in a pack of the copy's own and one loose (the two limits
-/// recorded on #120 on 2026-12-14). Nothing hangs, nothing is taken for the
-/// system's fault, and refreshing mends it: each save is sent, or planned
-/// again and sent, once.
+/// recorded on pilot-logbook#120 on 2026-12-14). Nothing hangs, nothing is
+/// taken for the system's fault, and refreshing mends it: each save is sent,
+/// or planned again and sent, once.
 #[test]
 fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
     let server = Server::start();

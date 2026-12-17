@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! A git server over HTTP for the tests: `git http-backend` (git's own CGI)
 //! behind a small HTTP/1.1 server, one thread a connection and one request a
 //! connection. It answers a token as GitHub does: one it does not know is a
@@ -12,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
-use pilot_logbook_json::changeset::{Changeset, StoredFile};
+use git_data_store_changeset::{Changeset, StoredFile};
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::ServerConfig;
@@ -59,7 +63,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// A server of two repositories: `logbook.git`, with a commit of some
+    /// A server of two repositories: `data.git`, with a commit of some
     /// files, and `empty.git`. Its threads end with the test's process.
     pub fn start() -> Server {
         Server::start_with(Box::new(|stream| Ok(Box::new(stream))))
@@ -67,7 +71,7 @@ impl Server {
 
     pub fn start_with(accept: Accept) -> Server {
         let root = tempdir().unwrap();
-        for name in ["logbook.git", "empty.git"] {
+        for name in ["data.git", "empty.git"] {
             let repo = root.path().join(name);
             git(
                 &repo,
@@ -88,8 +92,8 @@ impl Server {
         };
         let files = [
             "README.md",
-            "flights/2020/one.json",
-            "flights/2021/two.json",
+            "records/2020/one.json",
+            "records/2021/two.json",
         ];
         commit(
             &server.repo(),
@@ -111,11 +115,11 @@ impl Server {
     }
 
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/logbook.git", self.port)
+        format!("http://127.0.0.1:{}/data.git", self.port)
     }
 
     pub fn repo(&self) -> PathBuf {
-        self.shared.root.path().join("logbook.git")
+        self.shared.root.path().join("data.git")
     }
 
     /// The branch moves on by one commit of one file, without a push.
