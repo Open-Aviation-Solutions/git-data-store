@@ -1,0 +1,37 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: CI
+
+# Runs on a pull request only, and not while it is a draft, as pilot-logbook's
+# does: it runs when the pull request is opened, pushed to, reopened or marked
+# ready. Not on a push to `main`, which would repeat the pull request's run;
+# the Release workflow runs `make check` again before it publishes. The draft
+# test is on the job, not the trigger, so that a skipped job reads as passed
+# for the required `check` status. A skipped draft run means no check ran.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A push to a pull request's branch cancels the run the last one started. The
+# draft state is in the key so that a draft's skipped run cannot cancel the
+# run of `ready_for_review`.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: make check
