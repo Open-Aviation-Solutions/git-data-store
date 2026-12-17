@@ -1,0 +1,100 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Release
+
+# Merging a pull request that changes the workspace's `version` releases that
+# version of both crates: each published to crates.io, then the commit tagged
+# `v<version>`. Only a push to `main` runs this, and `main` changes only through
+# a pull request with CI passing, so nothing on another branch, and no tag
+# pushed by hand, can release.
+on:
+  push:
+    branches: [main]
+
+# One release at a time, in the order of the pushes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # In the order they are published: a crate before any that depends on it.
+  CRATES: git-data-store-changeset git-data-store
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      missing: ${{ steps.version.outputs.missing }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Which crates are not on crates.io at the workspace's version yet?
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '[.packages[].version] | unique | if length == 1 then .[0] else error("the crates differ in version") end')
+          missing=
+          for crate in $CRATES; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'git-data-store release workflow (github.com/Open-Aviation-Solutions/git-data-store)' \
+              "https://crates.io/api/v1/crates/$crate/$version")
+            case "$status" in
+              200) ;;
+              404) missing="$missing $crate" ;;
+              *) echo "crates.io answered $status for $crate $version."; exit 1 ;;
+            esac
+          done
+          missing=${missing# }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          echo "Version $version, not on crates.io yet: ${missing:-none}."
+
+  publish:
+    needs: version
+    if: needs.version.outputs.missing != ''
+    runs-on: ubuntu-latest
+    # GitHub runs this job only on `main`, the one ref the environment allows,
+    # and crates.io's trusted publisher accepts only this environment.
+    environment: release
+    permissions:
+      # To push the version's tag.
+      contents: write
+      # For crates.io's trusted publishing, which exchanges this job's OIDC
+      # token for a short-lived publishing token: no secret is stored.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - run: make check
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      # Only those missing, so that a run that stopped between the two
+      # publishes the rest when it is run again.
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          MISSING: ${{ needs.version.outputs.missing }}
+        run: |
+          for crate in $MISSING; do
+            cargo publish --locked -p "$crate"
+          done
+
+      - name: Tag the release
+        env:
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "$TAG"

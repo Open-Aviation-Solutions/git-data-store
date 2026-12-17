@@ -1,0 +1,15 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "git-data-store"
+description = "An application's data kept in a git repository: a bare copy in a directory, read and changed offline, fetched and pushed over HTTPS."
+version.workspace = true
+edition.workspace = true
+# What gitoxide needs, which the store's code brings.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+include = ["/src", "/tests", "/LICENSE"]
