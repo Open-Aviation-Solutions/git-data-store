@@ -19,6 +19,7 @@ mod files;
 mod pack;
 mod packing;
 mod protocol;
+mod replay;
 mod repository;
 mod save;
 mod transport;
@@ -26,6 +27,8 @@ mod waiting;
 
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
@@ -44,6 +47,8 @@ pub use files::Files;
 pub use git_data_store_changeset::{
     pattern_covers, pattern_matches, pattern_prefix, Changeset, StoredFile,
 };
+
+pub use replay::{Held, Replay, Replayed, Replays, REPLAY_ROUNDS};
 
 use copies::Place;
 use protocol::{Answer, Refs};

@@ -10,7 +10,9 @@ use std::path::Path;
 use tempfile::tempdir;
 
 use crate::testing::{digits, fetched, git, refresh, stopped_at, store, writes, Server, MAY_WRITE};
-use crate::{forget_copy, Error, GitStore, Settings, Waiting};
+use crate::{
+    forget_copy, Error, Files, GitStore, Replay, Replayed, Settings, Waiting, WaitingSave,
+};
 
 const ALL: &str = "**";
 
@@ -132,6 +134,14 @@ fn what_a_copy_started_here_saves_is_packed_now_and_then() {
     assert_eq!(store.read("a/b/c/*.json").unwrap().len(), saves);
 }
 
+struct NeverAsked;
+
+impl Replay for NeverAsked {
+    fn replay(&mut self, _: &Files, save: &WaitingSave) -> Replayed {
+        panic!("asked to replay {save:?}")
+    }
+}
+
 /// Every call that would ask a server is `NoRepository`, with or without a
 /// copy, and leaves what is here as it was.
 #[test]
@@ -139,6 +149,7 @@ fn a_store_with_no_repository_asks_no_server() {
     let root = tempdir().unwrap();
     let store = on_device(root.path());
     is_no_repository(store.refresh(MAY_WRITE, &mut |_| {}));
+    is_no_repository(store.replay(MAY_WRITE, 1, &mut NeverAsked));
     assert!(beside(root.path()).is_empty());
 
     store.start().unwrap();
