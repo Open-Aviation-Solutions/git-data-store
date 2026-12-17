@@ -55,15 +55,18 @@ impl Repository {
         })
     }
 
-    /// Make one that is bare, with no commit, and note whose copy it is.
-    pub fn init(directory: &Path, url: &str) -> Result<Repository> {
+    /// Make one that is bare, with no commit, and note whose copy it is: a
+    /// repository's, or with none, one started on the device.
+    pub fn init(directory: &Path, url: Option<&str>) -> Result<Repository> {
         for part in ["objects/info", "objects/pack", "refs/heads"] {
             fs::create_dir_all(directory.join(part))?;
         }
         let mut origin = gix_config::File::default();
-        origin
-            .set_raw_value_by("remote", "origin", "url", url)
-            .map_err(|error| Error::Other(error.to_string()))?;
+        if let Some(url) = url {
+            origin
+                .set_raw_value_by("remote", "origin", "url", url)
+                .map_err(|error| Error::Other(error.to_string()))?;
+        }
         let core = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
         fs::write(directory.join("config"), format!("{core}{origin}"))?;
         let repo = Repository::open(directory)?;
@@ -79,10 +82,14 @@ impl Repository {
     /// Whether this is a copy of the repository at an address (`.git` or not,
     /// `same_repository`), and git would
     /// have it so: the copy's own configuration can have git take one address
-    /// for another (`insteadOf`).
-    pub fn is_of(&self, url: &str) -> bool {
+    /// for another (`insteadOf`). With no address, whether it is one started
+    /// on the device: one with no address of its own.
+    pub fn is_of(&self, url: Option<&str>) -> bool {
         self.config().is_ok_and(|config| {
             let origin = config.raw_value_by("remote", "origin", "url");
+            let Some(url) = url else {
+                return origin.is_err();
+            };
             origin.is_ok_and(|origin| {
                 std::str::from_utf8(&origin).is_ok_and(|origin| same_repository(origin, url))
             }) && !rewritten(&config, url, "insteadOf")

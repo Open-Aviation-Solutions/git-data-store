@@ -409,7 +409,7 @@ pub fn store(root: &Path, url: &str) -> GitStore {
     GitStore::new(
         root,
         Settings {
-            repo_url: url.to_string(),
+            repo_url: Some(url.to_string()),
             author_name: "Made Up".to_string(),
             author_email: "made-up@example.invalid".to_string(),
         },

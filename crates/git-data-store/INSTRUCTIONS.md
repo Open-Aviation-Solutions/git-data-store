@@ -28,8 +28,9 @@ server's branch and the saves kept here and not yet sent. Where the server's bra
 fetched is a second ref, `refs/remotes/origin/<branch>`. A refresh and a save put what they
 bring in git's storage, beside what is there, and move the branch last. So one that fails or
 is killed, on a full disk too, leaves the files as they were, with nothing to undo. **Keep it
-so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`),
-`start_again`, and `GitStore::saves` finishing a write its journal names, moves the branch.**
+so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`,
+`commit_here`), `start_again`, and `GitStore::saves` finishing a write its journal names, moves
+the branch.**
 Where both refs move, `refs/remotes/origin/<branch>` is written first and the branch last.
 `apply` (`save`) and a fresh copy (`show`) need no journal for it: between the two the server's
 has all that is shown and nothing waits, which is a state that needs nothing put right. The
@@ -73,11 +74,40 @@ others are journaled ("A write stopped part-way", below).
   from, so one worked out before another client's refresh would be made over what that
   brought (decided on pilot-logbook#395).
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
-  it, as `apply` does. With no copy there are no files.
+  it, as `apply` does. With no copy there are no files. A copy started on the device and a
+  repository's are never taken for each other (below).
 - **One process to a directory.** Within it every use of the copy waits for the others
   (`Place::enter`), whichever path it is named by, which is what makes a `.lock` file found
   there one left by a kill, and safe to remove. `changed_elsewhere` does not hold it
   while it asks the server.
+
+## A copy started on the device (git-data-store#3)
+
+Settings with no address (`repo_url: None`) are for a copy with no repository: `start` makes
+it, and its commits are its history until a repository is connected. Decided on
+git-data-store#3:
+
+- **Nothing waits.** `keep` is a commit and the branch moved to it (`commit_here`), the one
+  step that shows, so it needs no journal; its act is not kept, and `waiting.json` is not
+  written. `waiting` answers nothing waiting, and `start_again` nothing to plan again.
+- **No commit of the store's own.** `start` makes the copy on `main` with no commit, apart
+  (`candidate`) and renamed into place, so a kill leaves none or a whole one. The first save
+  is the first commit. Until then the copy is held (`holds_repository`) but not usable
+  (`exists`), and reads as no files.
+- **Told apart by what it lacks** (`started_here`): no `remote.origin.url` in its configuration,
+  no `refs/remotes/origin/<branch>`, and no `waiting.json`, all of which a repository's copy has.
+  So a repository's copy whose configuration is lost is still mended by a refresh. Its layout
+  is the store's own (`copy/` with `keeps-saves`, `packing`, `damaged`), so that connecting a
+  repository later moves nothing.
+- **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
+  answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
+  address alone.
+- **Never taken for a repository's, or the other way round.** A refresh with an address over a
+  copy started here is refused (`not_started_here`): it would put the repository's copy in its
+  place, and the history would be lost. Connecting a repository is a call of its own
+  (pilot-training#17, pilot-logbook#408), not a refresh. A store with no address reads no
+  repository's copy, and `start` is refused over one, or where a repository's `waiting.json`
+  is kept with no copy.
 
 ## Damage, and an app killed during a write
 
