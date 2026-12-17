@@ -25,7 +25,8 @@ rules, and any user interface.
 ## The two crates
 
 Released together, at the workspace's one version (`Cargo.toml`'s
-`[workspace.package]`):
+`[workspace.package]`), and the store takes the changeset crate by exactly that
+version (`=0.2.0`), so that a version of the store settles both:
 
 - **`git-data-store`** (`crates/git-data-store`): the store. Its
   `rust-version` is what gitoxide needs. How it works, what holds, and what to
@@ -81,11 +82,16 @@ device, the file of waiting saves, and the commits a save makes. Consumers
 take the crates by a caret range (`^0.2.0`), not pinned exactly, so that a
 build with several of them has one copy of each; a cargo update then takes up
 patches but not a breaking release, which each consumer moves to in a pull
-request of its own.
+request of its own. The exception is pilot-logbook-tauri, an app that nothing
+else depends on: it takes `git-data-store` by an exact version, the one its
+page's release was tested with, so that cargo has one choice for each crate
+(decided on pilot-logbook#440).
 
 ### Releases
 
 - **0.1.0**: the store as pilot-logbook had it, moved here (pilot-logbook#440).
+- **0.1.1**: the same code, with the store taking the changeset crate by exactly its
+  own version (pilot-logbook#440).
 - **0.2.0**: a copy started on the device with no repository (git-data-store#3):
   `Settings::repo_url` is an `Option`, `GitStore::start`, and `Error::NoRepository`.
 - **0.3.0** (planned): the replay driver, `GitStore::replay`, with pilot-training's
@@ -94,9 +100,12 @@ request of its own.
 ## Releasing
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
-`git-data-store`'s dependency on `git-data-store-changeset` (its `version`,
-beside the path) raised to match, and merge it: that is the release, of both
-crates. On each push to `main`, the Release
+`git-data-store`'s dependency on `git-data-store-changeset` (the `=` version
+beside the path, in `crates/git-data-store/Cargo.toml`) raised to match, and
+`Cargo.lock` with them. With the `=` left behind cargo cannot resolve the
+workspace, so `make check` fails. Merging it is the release, of both crates.
+
+On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io which of the crates
 it does not hold at that version yet. When any is missing, it runs
 `make check`, publishes those missing through trusted publishing (no crates.io
