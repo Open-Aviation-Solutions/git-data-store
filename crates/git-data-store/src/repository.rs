@@ -247,19 +247,6 @@ impl Repository {
     pub(crate) fn loose(&self) -> gix_odb::loose::Store {
         gix_odb::loose::Store::at(self.directory.join("objects"), SHA1)
     }
-
-    /// Whether git's storage holds a commit, shown by a ref or not.
-    pub fn holds_commits(&self) -> Result<bool> {
-        use gix_odb::Header;
-        for id in self.objects.iter()? {
-            let id = id.map_err(|error| Error::Damaged(error.to_string()))?;
-            let header = self.objects.try_header(&id)?;
-            if header.is_some_and(|header| header.kind() == Kind::Commit) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 }
 
 /// Whether anything in a copy says that it is a repository's: an address in

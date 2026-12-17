@@ -90,10 +90,10 @@ git-data-store#3:
 - **Nothing waits.** `keep` is a commit and the branch moved to it (`commit_here`), the one
   step that shows, so it needs no journal; its act is not kept, and `waiting.json` is not
   written. `waiting` answers nothing waiting, and `start_again` nothing to plan again.
-- **No commit of the store's own.** `start` makes the copy on `main` with no commit, apart
-  (`candidate`) and renamed into place, so a kill leaves none or a whole one. The first save
-  is the first commit. Until then the copy is held (`holds_repository`) but not usable
-  (`exists`), and reads as no files.
+- **`start` makes an empty first commit**, on `main`, and the saves are on it. So the branch of
+  a copy started here always has a commit, and one that is missing is always damage: a read or a
+  save is then `Damaged`, and no new history starts beside the saves. The copy is made apart
+  (`candidate`) and renamed into place, so a kill leaves none or a whole one.
 - **Which a copy is, in one place** (`GitStore::copy_here`), by what is on the disk:
   - **a repository's**: any positive evidence of a repository, read each alone so that damage
     elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
@@ -102,21 +102,19 @@ git-data-store#3:
   - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
     a store with no address answers `Damaged`, as there is nothing to fetch it again from.
 
-  Only what is there counts, never what fails to be read: so a copy started here whose `HEAD`
+  Damage to what is there doesn't count: so a copy started here whose `HEAD`
   or configuration is damaged, or that can't be opened, is still one started here and never
   replaced, while a repository's copy whose configuration is lost still has its server's ref,
   or its saves waiting, and is mended. A repository's copy made before saves were kept
   (`made_before_saves_were_kept`) has no `keeps-saves`, so with its configuration lost it is
   damaged, not started here. The layout is the store's own (`copy/` with `keeps-saves`,
   `packing`, `damaged`), with no marker of its own, so that connecting a repository later
-  moves nothing.
+  moves nothing. Where the disk won't say whether one of these files is there, the call fails:
+  it is not taken to be absent (`try_exists`, never `exists`), so a disk error never has a
+  refresh replace a copy started here, nor `start` pass over a `waiting.json`.
 - **Synced when started.** There is no server to fetch a copy started here again from, so
-  `start` syncs its `config`, `HEAD`, `keeps-saves` and directories before it is renamed into
-  place, and the store's directory after.
-- **A root commit is the first save, and only that** (`commit_here`): with the branch at no
-  commit, a save is refused as `Damaged` if git's storage already holds a commit, as when the
-  branch was lost, so that no new history starts beside the saves. `holds_repository` says
-  the same: such a copy is not held.
+  `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
+  renamed into place, and the store's directory after.
 - **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
   answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
   address alone.

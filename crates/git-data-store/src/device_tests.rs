@@ -47,11 +47,13 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     let store = on_device(root.path());
     assert!(!store.holds_repository());
     store.start().unwrap();
-    // Started, with no commit: nothing to read yet.
-    assert!(store.holds_repository() && !store.exists());
+    // Started, with an empty commit: nothing to read yet.
+    assert!(store.holds_repository() && store.exists());
     assert!(store.read(ALL).unwrap().is_empty());
     assert!(store.list(ALL).unwrap().is_empty());
     assert_eq!(beside(root.path()), ["copy"]);
+    let copy = root.path().join("copy");
+    let started = git(&copy, &["rev-parse", "main"]);
 
     let first = store
         .keep(
@@ -79,10 +81,10 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     assert_eq!(read, [("a/one.json", "{}"), ("b.json", "[]")]);
     assert!(store.version().unwrap().ends_with("Second"));
 
-    // The first save is the first commit, and the branch the one ref.
-    let copy = root.path().join("copy");
-    let roots = git(&copy, &["rev-list", "--max-parents=0", "HEAD"]);
-    assert_eq!(roots, first.commit);
+    // The saves are on the commit `start` made, and the branch is the one ref.
+    let commits = git(&copy, &["rev-list", "HEAD"]);
+    let commits: Vec<_> = commits.lines().collect();
+    assert_eq!(commits, [&second.commit, &first.commit, &started]);
     let refs = git(
         &copy,
         &["for-each-ref", "--format=%(refname) %(objectname)"],
@@ -245,8 +247,8 @@ fn forgetting_removes_a_copy_started_here() {
     assert!(store.read(ALL).unwrap().is_empty());
 }
 
-/// A copy started here with two saves, the second left loose or packed.
-fn started_with_saves(root: &Path, packed: bool) -> (GitStore, String) {
+/// A copy started here with two saves.
+fn started_with_saves(root: &Path) -> (GitStore, String) {
     let store = on_device(root);
     store.start().unwrap();
     store
@@ -255,9 +257,6 @@ fn started_with_saves(root: &Path, packed: bool) -> (GitStore, String) {
     let second = store
         .keep(None, &writes(&[("b.json", "{}")]), "Second", "", None)
         .unwrap();
-    if packed {
-        git(&root.join("copy"), &["repack", "-a", "-d", "-q"]);
-    }
     (store, second.commit)
 }
 
@@ -275,7 +274,8 @@ fn a_copy_started_here_is_whole_when_start_answers() {
     assert_eq!(git(&copy, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert!(git(&copy, &["config", "--list", "--local"]).contains("core.bare=true"));
     assert!(copy.join(crate::KEEPS_SAVES).exists());
-    assert!(copy.join("objects/pack").is_dir() && copy.join("refs/heads").is_dir());
+    assert_eq!(git(&copy, &["ls-tree", "-r", "main"]), "");
+    assert_eq!(git(&copy, &["fsck", "--strict"]), "");
     assert_eq!(beside(root.path()), ["copy"]);
 }
 
@@ -287,7 +287,7 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
     let evidence = ["address", "server's ref", "packed ref", "saves waiting"];
     for what in evidence {
         let root = tempdir().unwrap();
-        let (_, commit) = started_with_saves(root.path(), false);
+        let (_, commit) = started_with_saves(root.path());
         let copy = root.path().join("copy");
         match what {
             "address" => drop(git(
@@ -324,7 +324,7 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
 
     // Started here: `keeps-saves` and nothing of a repository's.
     let root = tempdir().unwrap();
-    let (store, commit) = started_with_saves(root.path(), false);
+    let (store, commit) = started_with_saves(root.path());
     assert!(store.holds_repository());
     assert_eq!(store.read(ALL).unwrap().len(), 2);
 
@@ -351,7 +351,7 @@ fn a_copy_started_here_that_cant_be_read_is_never_replaced() {
     let head = server.head();
     for damage in ["HEAD", "config", "objects"] {
         let root = tempdir().unwrap();
-        let (_, commit) = started_with_saves(root.path(), false);
+        let (_, commit) = started_with_saves(root.path());
         let copy = root.path().join("copy");
         match damage {
             "objects" => fs::remove_dir_all(copy.join("objects")).unwrap(),
@@ -387,20 +387,45 @@ fn a_copy_started_here_that_cant_be_read_is_never_replaced() {
     }
 }
 
-/// A copy started here whose branch is lost still holds its saves: the next
-/// save is refused, and does not start a history of its own beside them.
+/// `start` made the branch its first commit, so one that is missing is damage:
+/// nothing is read as if there were no files, and no new history is started.
 #[test]
-fn a_copy_started_here_whose_branch_is_lost_starts_no_new_history() {
-    for packed in [false, true] {
-        let root = tempdir().unwrap();
-        let (store, commit) = started_with_saves(root.path(), packed);
-        let copy = root.path().join("copy");
-        git(&copy, &["update-ref", "-d", "refs/heads/main"]);
-        assert!(!store.holds_repository() && !store.exists());
-        is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None));
-        assert_eq!(git(&copy, &["for-each-ref"]), "");
-        assert_eq!(git(&copy, &["cat-file", "-t", &commit]), "commit");
-    }
+fn a_copy_started_here_whose_branch_is_lost_is_damaged() {
+    let root = tempdir().unwrap();
+    let (store, _) = started_with_saves(root.path());
+    let copy = root.path().join("copy");
+    git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+    assert!(!store.holds_repository() && !store.exists());
+    is_damaged(store.read(ALL));
+    is_damaged(store.waiting());
+    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None));
+    assert_eq!(git(&copy, &["for-each-ref"]), "");
+}
+
+/// Where the disk won't say whether a file is there (here, a link that leads
+/// to itself), it is not taken to be absent.
+#[test]
+fn a_file_the_disk_wont_tell_of_is_not_taken_to_be_absent() {
+    let server = Server::start();
+    let unknown = |path: &Path| std::os::unix::fs::symlink(path, path).unwrap();
+    let root = tempdir().unwrap();
+    let (here, commit) = started_with_saves(root.path());
+    let copy = root.path().join("copy");
+    let keeps_saves = copy.join(crate::KEEPS_SAVES);
+    fs::remove_file(&keeps_saves).unwrap();
+    unknown(&keeps_saves);
+    let there = store(root.path(), &server.url());
+    assert!(refresh(&there).is_err());
+    let refused = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
+    assert!(refused.is_err());
+    assert!(here.read(ALL).is_err() && here.start().is_err());
+    assert_eq!(git(&copy, &["rev-parse", "main"]), commit);
+
+    // Nor is a copy started where a repository's saves may be kept.
+    let root = tempdir().unwrap();
+    unknown(&root.path().join("waiting.json"));
+    assert!(on_device(root.path()).start().is_err());
+    assert_eq!(beside(root.path()), ["waiting.json"]);
 }
 
 /// A repository's copy made before saves were kept (no `keeps-saves`, no
