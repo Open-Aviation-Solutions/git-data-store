@@ -94,11 +94,29 @@ git-data-store#3:
   (`candidate`) and renamed into place, so a kill leaves none or a whole one. The first save
   is the first commit. Until then the copy is held (`holds_repository`) but not usable
   (`exists`), and reads as no files.
-- **Told apart by what it lacks** (`started_here`): no `remote.origin.url` in its configuration,
-  no `refs/remotes/origin/<branch>`, and no `waiting.json`, all of which a repository's copy has.
-  So a repository's copy whose configuration is lost is still mended by a refresh. Its layout
-  is the store's own (`copy/` with `keeps-saves`, `packing`, `damaged`), so that connecting a
-  repository later moves nothing.
+- **Which a copy is, in one place** (`GitStore::copy_here`), by what is on the disk:
+  - **a repository's**: any positive evidence of a repository, read each alone so that damage
+    elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
+    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it;
+  - **started here**: `keeps-saves` in it, which `start` always writes, and none of that;
+  - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
+    a store with no address answers `Damaged`, as there is nothing to fetch it again from.
+
+  Only what is there counts, never what fails to be read: so a copy started here whose `HEAD`
+  or configuration is damaged, or that can't be opened, is still one started here and never
+  replaced, while a repository's copy whose configuration is lost still has its server's ref,
+  or its saves waiting, and is mended. A repository's copy made before saves were kept
+  (`made_before_saves_were_kept`) has no `keeps-saves`, so with its configuration lost it is
+  damaged, not started here. The layout is the store's own (`copy/` with `keeps-saves`,
+  `packing`, `damaged`), with no marker of its own, so that connecting a repository later
+  moves nothing.
+- **Synced when started.** There is no server to fetch a copy started here again from, so
+  `start` syncs its `config`, `HEAD`, `keeps-saves` and directories before it is renamed into
+  place, and the store's directory after.
+- **A root commit is the first save, and only that** (`commit_here`): with the branch at no
+  commit, a save is refused as `Damaged` if git's storage already holds a commit, as when the
+  branch was lost, so that no new history starts beside the saves. `holds_repository` says
+  the same: such a copy is not held.
 - **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
   answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
   address alone.
@@ -124,8 +142,8 @@ checked against its id (`Repository::read`), as gitoxide does not do so itself. 
 meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
 history behind the last commit. Until then what could be read still can.
 
-Only a save's objects, a pack of the copy's own, the two refs and the file of saves waiting
-are synced to the disk. What else a power cut damages is fetched again. A copy that is
+Only a save's objects, a pack of the copy's own, the two refs, the file of saves waiting and
+a copy started here (above) are synced to the disk. What else a power cut damages is fetched again. A copy that is
 replaced takes the commits of the saves waiting in it along: those the server has are then
 sent, and the others are to be planned again (`replace`). **A commit waiting here made on one
 that is not here is damage** (`GitStore::saves`), as with a pack whose index is gone: a save

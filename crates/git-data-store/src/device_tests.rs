@@ -244,3 +244,184 @@ fn forgetting_removes_a_copy_started_here() {
     store.start().unwrap();
     assert!(store.read(ALL).unwrap().is_empty());
 }
+
+/// A copy started here with two saves, the second left loose or packed.
+fn started_with_saves(root: &Path, packed: bool) -> (GitStore, String) {
+    let store = on_device(root);
+    store.start().unwrap();
+    store
+        .keep(None, &writes(&[("a.json", "{}")]), "First", "", None)
+        .unwrap();
+    let second = store
+        .keep(None, &writes(&[("b.json", "{}")]), "Second", "", None)
+        .unwrap();
+    if packed {
+        git(&root.join("copy"), &["repack", "-a", "-d", "-q"]);
+    }
+    (store, second.commit)
+}
+
+fn is_damaged<T: std::fmt::Debug>(answer: Result<T, Error>) {
+    assert!(matches!(answer, Err(Error::Damaged(_))), "{answer:?}");
+}
+
+/// What tells a copy started here from the rest is on the disk, whole, when
+/// `start` answers. That it is synced can't be seen without a power cut.
+#[test]
+fn a_copy_started_here_is_whole_when_start_answers() {
+    let root = tempdir().unwrap();
+    on_device(root.path()).start().unwrap();
+    let copy = root.path().join("copy");
+    assert_eq!(git(&copy, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert!(git(&copy, &["config", "--list", "--local"]).contains("core.bare=true"));
+    assert!(copy.join(crate::KEEPS_SAVES).exists());
+    assert!(copy.join("objects/pack").is_dir() && copy.join("refs/heads").is_dir());
+    assert_eq!(beside(root.path()), ["copy"]);
+}
+
+/// Each class of copy (`GitStore::copy_here`): one started here with any one
+/// thing of a repository's in it is a repository's to a store with no
+/// repository, and one with nothing of either is damaged.
+#[test]
+fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
+    let evidence = ["address", "server's ref", "packed ref", "saves waiting"];
+    for what in evidence {
+        let root = tempdir().unwrap();
+        let (_, commit) = started_with_saves(root.path(), false);
+        let copy = root.path().join("copy");
+        match what {
+            "address" => drop(git(
+                &copy,
+                &[
+                    "config",
+                    "remote.origin.url",
+                    "https://example.invalid/a.git",
+                ],
+            )),
+            "server's ref" => drop(git(
+                &copy,
+                &["update-ref", "refs/remotes/origin/main", &commit],
+            )),
+            "packed ref" => fs::write(
+                copy.join("packed-refs"),
+                format!("{commit} refs/remotes/origin/main\n"),
+            )
+            .unwrap(),
+            _ => fs::write(root.path().join("waiting.json"), "{}").unwrap(),
+        }
+        let store = on_device(root.path());
+        let refused = store.read(ALL).unwrap_err();
+        assert!(
+            refused.why().contains("a repository's"),
+            "{what}: {refused:?}"
+        );
+        assert!(store
+            .keep(None, &writes(&[("c.json", "")]), "Not", "", None)
+            .is_err());
+        assert!(store.start().is_err());
+        assert!(!store.holds_repository(), "{what}");
+    }
+
+    // Started here: `keeps-saves` and nothing of a repository's.
+    let root = tempdir().unwrap();
+    let (store, commit) = started_with_saves(root.path(), false);
+    assert!(store.holds_repository());
+    assert_eq!(store.read(ALL).unwrap().len(), 2);
+
+    // Neither: it can't be read as either, and with no repository nothing
+    // fetches it again.
+    fs::remove_file(root.path().join("copy").join(crate::KEEPS_SAVES)).unwrap();
+    is_damaged(store.read(ALL));
+    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Not", "", None));
+    is_damaged(store.start());
+    assert!(!store.holds_repository());
+    assert_eq!(
+        git(&root.path().join("copy"), &["rev-parse", "main"]),
+        commit
+    );
+}
+
+/// A copy started here that can't be read (a damaged `HEAD` or
+/// configuration, or no objects) is still one started here: a refresh with
+/// an address never replaces it, and with none it is `Damaged`, not a
+/// repository's.
+#[test]
+fn a_copy_started_here_that_cant_be_read_is_never_replaced() {
+    let server = Server::start();
+    let head = server.head();
+    for damage in ["HEAD", "config", "objects"] {
+        let root = tempdir().unwrap();
+        let (_, commit) = started_with_saves(root.path(), false);
+        let copy = root.path().join("copy");
+        match damage {
+            "objects" => fs::remove_dir_all(copy.join("objects")).unwrap(),
+            "config" => fs::write(copy.join("config"), "[[[ not git's").unwrap(),
+            file => fs::write(copy.join(file), "").unwrap(),
+        }
+        let there = store(root.path(), &server.url());
+        let refused = refresh(&there).unwrap_err();
+        assert!(
+            refused.why().contains("started on this device"),
+            "{damage}: {refused:?}"
+        );
+        let accepted = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
+        assert!(accepted.is_err());
+        assert_eq!(server.head(), head);
+
+        let here = on_device(root.path());
+        match damage {
+            // Its configuration is not read to save.
+            "config" => assert_eq!(here.read(ALL).unwrap().len(), 2),
+            _ => {
+                is_damaged(here.read(ALL));
+                is_damaged(here.keep(None, &writes(&[("c.json", "")]), "Not", "", None));
+            }
+        }
+        if damage == "HEAD" {
+            // Its saves are all still there.
+            fs::write(copy.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            assert_eq!(git(&copy, &["rev-parse", "main"]), commit);
+            assert_eq!(here.read(ALL).unwrap().len(), 2);
+        }
+        assert_eq!(beside(root.path()), ["copy"]);
+    }
+}
+
+/// A copy started here whose branch is lost still holds its saves: the next
+/// save is refused, and does not start a history of its own beside them.
+#[test]
+fn a_copy_started_here_whose_branch_is_lost_starts_no_new_history() {
+    for packed in [false, true] {
+        let root = tempdir().unwrap();
+        let (store, commit) = started_with_saves(root.path(), packed);
+        let copy = root.path().join("copy");
+        git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+        assert!(!store.holds_repository() && !store.exists());
+        is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None));
+        assert_eq!(git(&copy, &["for-each-ref"]), "");
+        assert_eq!(git(&copy, &["cat-file", "-t", &commit]), "commit");
+    }
+}
+
+/// A repository's copy made before saves were kept (no `keeps-saves`, no
+/// server's ref, no file of saves) whose configuration is lost is not taken
+/// for one started here: a refresh mends it, and a store with no repository
+/// finds it damaged.
+#[test]
+fn a_repositorys_old_copy_with_its_configuration_lost_is_not_taken_for_one_started_here() {
+    let server = Server::start();
+    let (there, root) = fetched(&server.url());
+    let version = there.version().unwrap();
+    let copy = root.path().join("copy");
+    fs::remove_file(copy.join(crate::KEEPS_SAVES)).unwrap();
+    git(&copy, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    fs::remove_file(root.path().join("waiting.json")).unwrap();
+    fs::write(copy.join("config"), "").unwrap();
+
+    let here = on_device(root.path());
+    is_damaged(here.read(ALL));
+    is_damaged(here.start());
+    refresh(&there).unwrap();
+    assert_eq!(there.version().unwrap(), version);
+    assert!(there.holds_repository());
+}

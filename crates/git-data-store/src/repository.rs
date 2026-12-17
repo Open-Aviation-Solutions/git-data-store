@@ -82,14 +82,10 @@ impl Repository {
     /// Whether this is a copy of the repository at an address (`.git` or not,
     /// `same_repository`), and git would
     /// have it so: the copy's own configuration can have git take one address
-    /// for another (`insteadOf`). With no address, whether it is one started
-    /// on the device: one with no address of its own.
-    pub fn is_of(&self, url: Option<&str>) -> bool {
+    /// for another (`insteadOf`).
+    pub fn is_of(&self, url: &str) -> bool {
         self.config().is_ok_and(|config| {
             let origin = config.raw_value_by("remote", "origin", "url");
-            let Some(url) = url else {
-                return origin.is_err();
-            };
             origin.is_ok_and(|origin| {
                 std::str::from_utf8(&origin).is_ok_and(|origin| same_repository(origin, url))
             }) && !rewritten(&config, url, "insteadOf")
@@ -251,6 +247,51 @@ impl Repository {
     pub(crate) fn loose(&self) -> gix_odb::loose::Store {
         gix_odb::loose::Store::at(self.directory.join("objects"), SHA1)
     }
+
+    /// Whether git's storage holds a commit, shown by a ref or not.
+    pub fn holds_commits(&self) -> Result<bool> {
+        use gix_odb::Header;
+        for id in self.objects.iter()? {
+            let id = id.map_err(|error| Error::Damaged(error.to_string()))?;
+            let header = self.objects.try_header(&id)?;
+            if header.is_some_and(|header| header.kind() == Kind::Commit) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Whether anything in a copy says that it is a repository's: an address in
+/// its configuration, or a ref of where the server's branch was, in a file of
+/// its own or among the packed refs. Each is read alone, so that damage to
+/// the rest of the copy hides neither.
+pub(crate) fn shows_a_repository(directory: &Path) -> bool {
+    let config = gix_config::File::from_path_no_includes(
+        directory.join("config"),
+        gix_config::Source::Local,
+    );
+    let addressed =
+        config.is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_ok());
+    let packed = fs::read(directory.join("packed-refs")).is_ok_and(|refs| {
+        refs.windows(SERVER_REFS.len())
+            .any(|name| name == SERVER_REFS.as_bytes())
+    });
+    addressed || packed || holds_a_file(&directory.join(SERVER_REFS))
+}
+
+/// Where the refs of the server's branches are.
+const SERVER_REFS: &str = "refs/remotes/origin/";
+
+fn holds_a_file(directory: &Path) -> bool {
+    fs::read_dir(directory).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                !is_directory || holds_a_file(&entry.path())
+            })
+        })
+    })
 }
 
 /// Have the disk hold which files a directory has.
