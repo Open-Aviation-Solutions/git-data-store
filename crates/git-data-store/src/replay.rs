@@ -29,13 +29,16 @@ pub trait Replay {
 pub enum Replayed {
     /// It fits: to be kept in the save's place. `intent` is what is kept as
     /// its `act`, the same again unless the application changed it. With a
-    /// changeset that changes nothing, it is dropped, as `SentAlready`.
+    /// changeset that changes nothing, it is dropped, as `SentAlready`; with
+    /// one the store refuses, it is held, as `Held`.
     Keep {
         changeset: Changeset,
         message: String,
         intent: String,
     },
     /// There is nothing to do, or the records with its ids are there already.
+    /// It is dropped once the saves kept before it are sent, as that may be so
+    /// only because of them; until then it waits.
     SentAlready,
     /// It no longer fits, and why. It waits, and so does every save after it,
     /// none of which is asked about: each was made over files that had it.
@@ -48,7 +51,8 @@ pub struct Replays {
     /// The save that no longer fits, which every save after it waits behind.
     pub held: Option<Held>,
     /// Why the saves kept again were not sent, if they were not: they are
-    /// commits here, shown and waiting. `MovedOn` where the rounds ran out.
+    /// commits here, shown and waiting, and any with nothing to do wait to be
+    /// asked about again. `MovedOn` where the rounds ran out.
     pub not_sent: Option<Error>,
 }
 
@@ -57,7 +61,7 @@ pub struct Replays {
 pub struct Held {
     /// The store's name for it (`WaitingSave::id`).
     pub save: String,
-    /// Why, as the application said.
+    /// Why, as the application said, or the store of its changeset.
     pub why: String,
 }
 
@@ -71,7 +75,9 @@ impl GitStore {
     /// asked, or the disk failed. No save is lost by it, and `waiting` says
     /// how each then stands. It is also one, with no save asked about:
     /// - while a push is in doubt (`Waiting::in_doubt`), as `start_again` is
-    ///   refused: `send` first, and replay if that is `MovedOn`;
+    ///   refused. A save kept while the server could not be reached leaves
+    ///   one. `send` first; if that succeeds or is `MovedOn`, replay what
+    ///   still waits;
     /// - while the saves and the copy disagree (`Waiting::disagreement`), as
     ///   the person decides that: `start_again`, once they have, then replay.
     pub fn replay(&self, token: &str, rounds: u32, app: &mut impl Replay) -> Result<Replays> {
@@ -88,36 +94,58 @@ impl GitStore {
     fn replay_once(&self, token: &str, app: &mut impl Replay) -> Result<Replays> {
         self.refresh(token, &mut |_| {})?;
         // `start_again` would settle it by dropping commits no save names.
-        if let Some(why) = self.waiting()?.disagreement {
+        let waiting = self.waiting()?;
+        if let Some(why) = waiting.disagreement {
             return Err(Error::Other(format!(
                 "{why}: start again from the server's records first"
             )));
         }
+        // A repository with no commit has nowhere to start again from.
+        if waiting.saves.is_empty() {
+            return Ok(Replays::default());
+        }
         let mut held = None;
+        let mut dropped = Vec::new();
         // Refused while a push is in doubt.
         for save in self.start_again()? {
             let replayed = {
                 let _held = self.place.enter();
                 app.replay(&self.shown_files()?, &save)
             };
-            match replayed {
+            let refused = match replayed {
                 Replayed::Keep {
                     changeset,
                     message,
                     intent,
                 } if !changeset.is_empty() => {
                     // With no token: they are sent together, below.
-                    self.keep(None, &changeset, &message, &intent, Some(&save.id))?;
+                    match self.keep(None, &changeset, &message, &intent, Some(&save.id)) {
+                        Ok(_) => None,
+                        // A changeset refused, or the disk's: the store doesn't
+                        // say which. Held, the save waits, and those before it go.
+                        Err(Error::Other(why)) => Some(why),
+                        Err(error) => return Err(error),
+                    }
                 }
-                Replayed::Keep { .. } | Replayed::SentAlready => self.sent_already(&save.id)?,
-                Replayed::Held(why) => {
-                    held = Some(Held { save: save.id, why });
-                    break;
+                Replayed::Keep { .. } | Replayed::SentAlready => {
+                    dropped.push(save.id.clone());
+                    None
                 }
+                Replayed::Held(why) => Some(why),
+            };
+            if let Some(why) = refused {
+                held = Some(Held { save: save.id, why });
+                break;
             }
         }
         // With none kept, nothing is asked of the server.
         let not_sent = self.send(token).err();
+        // Not before: they may rest on saves that were kept here alone.
+        if not_sent.is_none() {
+            for id in &dropped {
+                self.sent_already(id)?;
+            }
+        }
         Ok(Replays { held, not_sent })
     }
 }

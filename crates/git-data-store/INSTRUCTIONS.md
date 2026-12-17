@@ -251,8 +251,16 @@ and the next replay goes on from it.
 
 - **The first save that no longer fits is held, and every save after it**, which the
   application is not asked about: each was made over files that had it. Those before it are sent.
-- **A push in doubt stops it**, as `start_again` is refused. `send` settles one, by sending
-  again, so an application with one in doubt sends first and replays if that is `MovedOn`.
+  A save whose changeset the store refuses is held too. The store answers that as it answers
+  a full disk (`Error::Other`), so a save the disk failed is held as well: it still waits, and
+  the next replay asks about it again.
+- **A save with nothing to do is dropped only once the push is taken.** It may have nothing to
+  do because of a save kept before it, which is here alone until then and may be held in the
+  next round.
+- **A push in doubt stops it**, as `start_again` is refused. That is the ordinary case of a
+  save kept with a token while the server could not be reached. `send` settles it, by sending
+  again, so the application sends first; if that succeeds or is `MovedOn`, it replays what
+  still waits, as `send` sends only the saves that are commits here.
 - **A disagreement stops it** before `start_again`, which would drop commits that no save names:
   that is the person's to decide. Once they have, the application calls `start_again` itself,
   then `replay`.
