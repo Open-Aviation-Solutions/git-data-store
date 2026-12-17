@@ -37,8 +37,9 @@ is a minor version, so take them by a caret range, as
 
 ## Status
 
-Not yet released: `0.1.0` will be the store as pilot-logbook has it, moved here
-without anything of the logbook's.
+`0.1.0` is the store as pilot-logbook had it, moved here without anything of
+the logbook's. `0.1.1` is the same code: its `git-data-store` takes
+`git-data-store-changeset` by exactly that version.
 
 ## Reporting a problem, and contributing
 

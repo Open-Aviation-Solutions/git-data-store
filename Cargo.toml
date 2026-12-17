@@ -9,7 +9,7 @@ members = ["crates/git-data-store", "crates/git-data-store-changeset"]
 # The two crates are released together, at one version (INSTRUCTIONS.md,
 # "Releasing"). Each keeps its own `rust-version`.
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MPL-2.0"
 repository = "https://github.com/Open-Aviation-Solutions/git-data-store"
