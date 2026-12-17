@@ -9,7 +9,8 @@
 //! that was whole when it was put there. These moves are not synced to the
 //! disk: a copy that a power cut damaged is fetched again (`GitStore::refresh`),
 //! and what was saved here and not sent is in the synced file beside it
-//! (`waiting.rs`) before a copy is replaced.
+//! (`waiting.rs`) before a copy is replaced. A copy started on the device,
+//! which has no server, is synced by `GitStore::start` itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

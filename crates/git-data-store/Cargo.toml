@@ -18,7 +18,7 @@ include = ["/src", "/tests", "/LICENSE"]
 # For the files' patterns and the changeset a save answers with. Released
 # with this crate, at the same version, and taken by exactly that one: raise it
 # with the workspace's `version`, or cargo refuses to resolve the two.
-git-data-store-changeset = { path = "../git-data-store-changeset", version = "=0.1.1" }
+git-data-store-changeset = { path = "../git-data-store-changeset", version = "=0.2.0" }
 # gitoxide's smaller crates and not `gix` itself, which brings those that start
 # programs (credential helpers, filters, ssh) and that read the machine's
 # configuration. These are of one release of it, and move together: each has a

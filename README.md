@@ -39,7 +39,11 @@ is a minor version, so take them by a caret range, as
 
 `0.1.0` is the store as pilot-logbook had it, moved here without anything of
 the logbook's. `0.1.1` is the same code: its `git-data-store` takes
-`git-data-store-changeset` by exactly that version.
+`git-data-store-changeset` by exactly that version. `0.2.0` adds a copy started
+on the device with no repository (settings with no address, and
+`GitStore::start`), whose commits are its history until a repository is
+connected. The replay of saves made offline (`GitStore::replay`) is planned for
+`0.3.0`.
 
 ## Reporting a problem, and contributing
 

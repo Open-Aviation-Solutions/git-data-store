@@ -191,10 +191,11 @@ fn written(object: &impl WriteTo) -> Result<Vec<u8>> {
 /// Make the commit in git's storage, where nothing shows it, and have the disk
 /// hold it all. Answers its id, and what was made for it. `times` are when it
 /// is authored, which for a save planned again is when it was first saved, and
-/// when it is committed.
+/// when it is committed. With no `base`, it is the first commit of a copy
+/// started on the device.
 pub(crate) fn commit(
     repo: &Repository,
-    base: ObjectId,
+    base: Option<ObjectId>,
     changeset: &Changeset,
     message: &str,
     settings: &Settings,
@@ -205,20 +206,27 @@ pub(crate) fn commit(
     if message.contains('\0') {
         return Err(Error::Other("the commit's message holds a NUL".to_string()));
     }
-    let (tree, behind, _) = repo.commit(base)?;
-    // Nothing here needs what is behind the last commit. But a copy that lacks
-    // it is damaged, and the server may yet send what changes it.
-    for commit in behind {
-        repo.commit(commit)?;
-    }
+    let tree = match base {
+        Some(base) => {
+            let (tree, behind, _) = repo.commit(base)?;
+            // Nothing here needs what is behind the last commit. But a copy
+            // that lacks it is damaged, and the server may yet send what
+            // changes it.
+            for commit in behind {
+                repo.commit(commit)?;
+            }
+            Some(tree)
+        }
+        None => None,
+    };
     let mut save = Save {
         repo,
         made: Vec::new(),
     };
-    let tree = save.directory("", Some(tree), by_directory(changeset)?)?;
+    let tree = save.directory("", tree, by_directory(changeset)?)?;
     let commit = written(&Commit {
         tree: tree.expect("the top directory, which is kept when empty"),
-        parents: [base].into_iter().collect(),
+        parents: base.into_iter().collect(),
         author,
         committer,
         encoding: None,

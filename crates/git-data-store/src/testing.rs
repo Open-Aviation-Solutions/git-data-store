@@ -78,6 +78,8 @@ impl Server {
                 &["init", "--quiet", "--bare", "--initial-branch=main"],
             );
             git(&repo, &["config", "http.receivepack", "true"]);
+            // Or git tidies its packs in the background after a push, under a test's `fsck`.
+            git(&repo, &["config", "receive.autogc", "false"]);
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Server {
@@ -409,7 +411,7 @@ pub fn store(root: &Path, url: &str) -> GitStore {
     GitStore::new(
         root,
         Settings {
-            repo_url: url.to_string(),
+            repo_url: Some(url.to_string()),
             author_name: "Made Up".to_string(),
             author_email: "made-up@example.invalid".to_string(),
         },

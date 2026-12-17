@@ -26,7 +26,7 @@ rules, and any user interface.
 
 Released together, at the workspace's one version (`Cargo.toml`'s
 `[workspace.package]`), and the store takes the changeset crate by exactly that
-version (`=0.1.1`), so that a version of the store settles both:
+version (`=0.2.0`), so that a version of the store settles both:
 
 - **`git-data-store`** (`crates/git-data-store`): the store. Its
   `rust-version` is what gitoxide needs. How it works, what holds, and what to
@@ -79,13 +79,23 @@ While on `0.x`, a breaking release bumps the minor version (`0.2.0`), and a
 compatible one the patch. Breaking includes a change to the API and any change
 that could alter what a consumer stores or reads: the copy's layout on the
 device, the file of waiting saves, and the commits a save makes. Consumers
-take the crates by a caret range (`^0.1.0`), not pinned exactly, so that a
+take the crates by a caret range (`^0.2.0`), not pinned exactly, so that a
 build with several of them has one copy of each; a cargo update then takes up
 patches but not a breaking release, which each consumer moves to in a pull
 request of its own. The exception is pilot-logbook-tauri, an app that nothing
 else depends on: it takes `git-data-store` by an exact version, the one its
 page's release was tested with, so that cargo has one choice for each crate
 (decided on pilot-logbook#440).
+
+### Releases
+
+- **0.1.0**: the store as pilot-logbook had it, moved here (pilot-logbook#440).
+- **0.1.1**: the same code, with the store taking the changeset crate by exactly its
+  own version (pilot-logbook#440).
+- **0.2.0**: a copy started on the device with no repository (git-data-store#3):
+  `Settings::repo_url` is an `Option`, `GitStore::start`, and `Error::NoRepository`.
+- **0.3.0** (planned): the replay driver, `GitStore::replay`, with pilot-training's
+  `rust/api` (pilot-logbook#440, first planned for 0.2.0).
 
 ## Releasing
 

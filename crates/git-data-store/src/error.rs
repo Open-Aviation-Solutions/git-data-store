@@ -24,6 +24,9 @@ pub enum Error {
     Certificate(String),
     /// git could not use the copy here. A refresh fetches another in its place.
     Damaged(String),
+    /// The settings name no repository, as for a copy started on the device
+    /// (`GitStore::start`): there is no server to ask, and nothing was sent.
+    NoRepository(String),
     Other(String),
 }
 
@@ -37,6 +40,7 @@ impl Error {
             | Error::Unreachable(why)
             | Error::Certificate(why)
             | Error::Damaged(why)
+            | Error::NoRepository(why)
             | Error::Other(why) => why,
         }
     }
@@ -58,6 +62,7 @@ impl Error {
             | Error::Unreachable(why)
             | Error::Certificate(why)
             | Error::Damaged(why)
+            | Error::NoRepository(why)
             | Error::Other(why) => *why = without_token(why, token),
         }
         self

@@ -28,8 +28,9 @@ server's branch and the saves kept here and not yet sent. Where the server's bra
 fetched is a second ref, `refs/remotes/origin/<branch>`. A refresh and a save put what they
 bring in git's storage, beside what is there, and move the branch last. So one that fails or
 is killed, on a full disk too, leaves the files as they were, with nothing to undo. **Keep it
-so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`),
-`start_again`, and `GitStore::saves` finishing a write its journal names, moves the branch.**
+so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`,
+`commit_here`), `start_again`, and `GitStore::saves` finishing a write its journal names, moves
+the branch.**
 Where both refs move, `refs/remotes/origin/<branch>` is written first and the branch last.
 `apply` (`save`) and a fresh copy (`show`) need no journal for it: between the two the server's
 has all that is shown and nothing waits, which is a state that needs nothing put right. The
@@ -73,11 +74,58 @@ others are journaled ("A write stopped part-way", below).
   from, so one worked out before another client's refresh would be made over what that
   brought (decided on pilot-logbook#395).
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
-  it, as `apply` does. With no copy there are no files.
+  it, as `apply` does. With no copy there are no files. A copy started on the device and a
+  repository's are never taken for each other (below).
 - **One process to a directory.** Within it every use of the copy waits for the others
   (`Place::enter`), whichever path it is named by, which is what makes a `.lock` file found
   there one left by a kill, and safe to remove. `changed_elsewhere` does not hold it
   while it asks the server.
+
+## A copy started on the device (git-data-store#3)
+
+Settings with no address (`repo_url: None`) are for a copy with no repository: `start` makes
+it, and its commits are its history until a repository is connected. Decided on
+git-data-store#3:
+
+- **Nothing waits.** `keep` is a commit and the branch moved to it (`commit_here`), the one
+  step that shows, so it needs no journal; its act is not kept, and `waiting.json` is not
+  written. `waiting` answers nothing waiting, and `start_again` nothing to plan again; but with
+  no copy and a repository's `waiting.json` left, `waiting` is refused, as `start` is.
+- **`start` makes an empty first commit**, on `main`, and the saves are on it. So the branch of
+  a copy started here always has a commit, and one that is missing is always damage: a read or a
+  save is then `Damaged`, and no new history starts beside the saves. The copy is made apart
+  (`candidate`) and renamed into place, so a kill leaves none or a whole one.
+- **Which a copy is, in one place** (`GitStore::copy_here`), by what is on the disk:
+  - **a repository's**: any positive evidence of a repository, read each alone so that damage
+    elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
+    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it;
+  - **started here**: `keeps-saves` in it, which `start` always writes, and none of that;
+  - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
+    a store with no address answers `Damaged`, as there is nothing to fetch it again from.
+
+  Damage to what is there doesn't count: so a copy started here whose `HEAD`
+  or configuration is damaged, or that can't be opened, is still one started here and never
+  replaced, while a repository's copy whose configuration is lost still has its server's ref,
+  or its saves waiting, and is mended. A repository's copy made before saves were kept
+  (`made_before_saves_were_kept`) has no `keeps-saves`, so with its configuration lost it is
+  damaged, not started here. The layout is the store's own (`copy/` with `keeps-saves`,
+  `packing`, `damaged`), with no marker of its own, so that connecting a repository later
+  moves nothing. Where the disk won't say whether one of these files is there, the call fails:
+  it is not taken to be absent (`try_exists`, never `exists`), so a disk error never has a
+  refresh replace a copy started here, nor `start` pass over a `waiting.json`.
+- **Synced when started.** There is no server to fetch a copy started here again from, so
+  `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
+  renamed into place, and the store's directory after; so does a `start` that finds one here,
+  as the one that made it may have been stopped before that.
+- **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
+  answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
+  address alone.
+- **Never taken for a repository's, or the other way round.** A refresh with an address over a
+  copy started here is refused (`not_started_here`): it would put the repository's copy in its
+  place, and the history would be lost. Connecting a repository is a call of its own
+  (pilot-training#17, pilot-logbook#408), not a refresh. A store with no address reads no
+  repository's copy, and `start` is refused over one, or where a repository's `waiting.json`
+  is kept with no copy.
 
 ## Damage, and an app killed during a write
 
@@ -94,8 +142,8 @@ checked against its id (`Repository::read`), as gitoxide does not do so itself. 
 meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
 history behind the last commit. Until then what could be read still can.
 
-Only a save's objects, a pack of the copy's own, the two refs and the file of saves waiting
-are synced to the disk. What else a power cut damages is fetched again. A copy that is
+Only a save's objects, a pack of the copy's own, the two refs, the file of saves waiting and
+a copy started here (above) are synced to the disk. What else a power cut damages is fetched again. A copy that is
 replaced takes the commits of the saves waiting in it along: those the server has are then
 sent, and the others are to be planned again (`replace`). **A commit waiting here made on one
 that is not here is damage** (`GitStore::saves`), as with a pack whose index is gone: a save
