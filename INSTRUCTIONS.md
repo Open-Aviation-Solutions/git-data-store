@@ -89,6 +89,9 @@ it does not hold at that version yet. When any is missing, it runs
 `make check`, publishes those missing through trusted publishing (no crates.io
 token is kept in the repository), `git-data-store-changeset` first, and tags
 the commit `v<version>`. Don't push version tags by hand: nothing runs on them.
+A run that failed part-way is finished by re-running its failed jobs: the
+publishing job asks crates.io again before each crate and skips one already
+there, and the tagging job leaves a tag that already names the commit.
 
 Only `main` can release. The publishing job runs in the `release` environment,
 which GitHub allows only on `main`, and crates.io's trusted publisher accepts

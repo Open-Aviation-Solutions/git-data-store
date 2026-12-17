@@ -64,8 +64,7 @@ jobs:
     # and crates.io's trusted publisher accepts only this environment.
     environment: release
     permissions:
-      # To push the version's tag.
-      contents: write
+      contents: read
       # For crates.io's trusted publishing, which exchanges this job's OIDC
       # token for a short-lived publishing token: no secret is stored.
       id-token: write
@@ -81,20 +80,56 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
 
-      # Only those missing, so that a run that stopped between the two
-      # publishes the rest when it is run again.
+      # Each crate the version job found missing, asked about again first: a
+      # re-run of this job after one crate went out skips that one rather than
+      # failing on it.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           MISSING: ${{ needs.version.outputs.missing }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           for crate in $MISSING; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'git-data-store release workflow (github.com/Open-Aviation-Solutions/git-data-store)' \
+              "https://crates.io/api/v1/crates/$crate/$VERSION")
+            case "$status" in
+              200) echo "$crate $VERSION is on crates.io already."; continue ;;
+              404) ;;
+              *) echo "crates.io answered $status for $crate $VERSION."; exit 1 ;;
+            esac
             cargo publish --locked -p "$crate"
           done
+
+  # Tags the commit this run published, in a job of its own so that a tag
+  # push that failed is retried by re-running the failed jobs, which publishes
+  # nothing again. A tag already there is left alone if it names this commit
+  # (made by hand, or by an earlier attempt), and stops the run if it names
+  # another. A push that publishes nothing tags nothing: tagging it would name
+  # a commit later than the one published.
+  tag:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      # To push the version's tag.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
 
       - name: Tag the release
         env:
           TAG: v${{ needs.version.outputs.version }}
         run: |
-          git tag "$TAG" "$GITHUB_SHA"
-          git push origin "$TAG"
+          # The commit the tag names: an annotated tag's peeled line if there
+          # is one, or else the tag's own.
+          tagged=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" \
+            | sort -k2 | tail -n 1 | cut -f1)
+          if [ -z "$tagged" ]; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "$TAG"
+          elif [ "$tagged" = "$GITHUB_SHA" ]; then
+            echo "$TAG names this commit already."
+          else
+            echo "$TAG names $tagged, not $GITHUB_SHA, the commit this run published. Move the tag by hand if it is wrong."
+            exit 1
+          fi
