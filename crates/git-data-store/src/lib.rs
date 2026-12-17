@@ -191,9 +191,11 @@ impl GitStore {
                     .to_string(),
             ));
         }
+        let root = self.place.copy.parent().unwrap_or(Path::new("."));
         match self.copy_here()? {
             CopyHere::None => {}
-            CopyHere::Started => return Ok(()),
+            // It may have been stopped before the rename was synced.
+            CopyHere::Started => return repository::sync(root),
             CopyHere::Repository => {
                 return Err(Error::Other(
                     "there is a copy of a repository here already".to_string(),
@@ -201,11 +203,7 @@ impl GitStore {
             }
             CopyHere::Damaged => return Err(damaged_with_no_repository()),
         }
-        if self.place.waiting.try_exists()? {
-            return Err(Error::Other(
-                "saves of a repository are kept here, and would be lost".to_string(),
-            ));
-        }
+        self.no_saves_kept()?;
         let apart = &self.place.apart;
         let made = (|| {
             let repo = Repository::init(apart, None)?;
@@ -226,10 +224,20 @@ impl GitStore {
             }
             step("start: made apart");
             self.place.replace()?;
-            let root = self.place.copy.parent().unwrap_or(Path::new("."));
             repository::sync(root)
         })();
         made.inspect_err(|_| self.drop_apart())
+    }
+
+    /// Refused where a repository's saves are kept, or may be: a store with no
+    /// repository neither starts over them nor says that none waits.
+    fn no_saves_kept(&self) -> Result<()> {
+        match self.place.waiting.try_exists()? {
+            true => Err(Error::Other(
+                "saves of a repository are kept here, and would be lost".to_string(),
+            )),
+            false => Ok(()),
+        }
     }
 
     /// What the copy here is, by what is on the disk (git-data-store#3), and
@@ -604,7 +612,13 @@ impl GitStore {
             &self.settings,
             (now, now),
         )?;
-        repo.set_branch(&branch, commit)?;
+        if let Err(error) = repo.set_branch(&branch, commit) {
+            // It may have moved all the same, as in `keep_here`.
+            if !matches!(repo.at(&branch), Ok(Some(at)) if at == commit) {
+                return Err(error);
+            }
+            log::warn!("the save is shown, and the disk may not hold it yet: {error}");
+        }
         Ok(commit.to_string())
     }
 
@@ -777,11 +791,14 @@ impl GitStore {
     /// Refused where the copy is another repository's. Where the copy can't
     /// be used (none, or its branch can't be read), the saves noted still
     /// wait, and with any, that the copy can't be read is the disagreement.
+    /// With no repository in the settings, refused where one's saves are kept.
     pub fn waiting(&self) -> Result<Waiting> {
         let _held = self.place.enter();
         self.own_files()?;
         let Some(url) = self.settings.repo_url.as_deref() else {
-            // A copy started here: its commits are its history.
+            // A copy started here: its commits are its history. With no copy,
+            // a repository's saves may be left.
+            self.no_saves_kept()?;
             return Ok(Waiting::default());
         };
         if !self.files().exists() {

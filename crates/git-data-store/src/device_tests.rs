@@ -215,8 +215,35 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
     // Nor started where a repository's saves are kept, with no copy.
     let root = tempdir().unwrap();
     fs::write(root.path().join("waiting.json"), "{}").unwrap();
-    assert!(on_device(root.path()).start().is_err());
+    let here = on_device(root.path());
+    assert!(here.start().is_err());
+    // Nor said to have none waiting, as it might then be forgotten.
+    let refused = here.waiting().unwrap_err();
+    assert!(
+        refused.why().contains("saves of a repository"),
+        "{refused:?}"
+    );
     assert_eq!(beside(root.path()), ["waiting.json"]);
+}
+
+/// The branch moved, and the sync of its directory after failed: the save
+/// was made, and is said to be.
+#[test]
+fn a_save_here_whose_branch_moved_and_was_not_synced_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().unwrap();
+    let store = on_device(root.path());
+    store.start().unwrap();
+    let copy = root.path().join("copy");
+    let set_mode = |mode| {
+        fs::set_permissions(copy.join("refs/heads"), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    // Written to, and not opened to be synced.
+    set_mode(0o300);
+    let kept = store.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None);
+    set_mode(0o755);
+    assert_eq!(git(&copy, &["rev-parse", "main"]), kept.unwrap().commit);
+    assert_eq!(store.read(ALL).unwrap().len(), 1);
 }
 
 #[test]
@@ -424,7 +451,8 @@ fn a_file_the_disk_wont_tell_of_is_not_taken_to_be_absent() {
     // Nor is a copy started where a repository's saves may be kept.
     let root = tempdir().unwrap();
     unknown(&root.path().join("waiting.json"));
-    assert!(on_device(root.path()).start().is_err());
+    let here = on_device(root.path());
+    assert!(here.start().is_err() && here.waiting().is_err());
     assert_eq!(beside(root.path()), ["waiting.json"]);
 }
 

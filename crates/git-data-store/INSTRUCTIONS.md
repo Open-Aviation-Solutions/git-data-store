@@ -89,7 +89,8 @@ git-data-store#3:
 
 - **Nothing waits.** `keep` is a commit and the branch moved to it (`commit_here`), the one
   step that shows, so it needs no journal; its act is not kept, and `waiting.json` is not
-  written. `waiting` answers nothing waiting, and `start_again` nothing to plan again.
+  written. `waiting` answers nothing waiting, and `start_again` nothing to plan again; but with
+  no copy and a repository's `waiting.json` left, `waiting` is refused, as `start` is.
 - **`start` makes an empty first commit**, on `main`, and the saves are on it. So the branch of
   a copy started here always has a commit, and one that is missing is always damage: a read or a
   save is then `Damaged`, and no new history starts beside the saves. The copy is made apart
@@ -114,7 +115,8 @@ git-data-store#3:
   refresh replace a copy started here, nor `start` pass over a `waiting.json`.
 - **Synced when started.** There is no server to fetch a copy started here again from, so
   `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
-  renamed into place, and the store's directory after.
+  renamed into place, and the store's directory after; so does a `start` that finds one here,
+  as the one that made it may have been stopped before that.
 - **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
   answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
   address alone.
