@@ -1,0 +1,128 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::path::{Path, PathBuf};
+
+use git_data_store_changeset::{pattern_matches, pattern_prefix, StoredFile};
+use gix_hash::ObjectId;
+use gix_object::tree::EntryMode;
+use gix_object::Kind;
+
+use crate::repository::Repository;
+use crate::{Error, Result};
+
+/// The stored files of one copy, to be read and not changed: those of the
+/// commit its branch is at, straight from git's storage.
+pub struct Files {
+    copy: PathBuf,
+}
+
+impl Files {
+    pub(crate) fn new(copy: &Path) -> Files {
+        Files {
+            copy: copy.to_path_buf(),
+        }
+    }
+
+    /// The files matching a pattern, with their text, by path. None where there
+    /// is no copy.
+    pub fn read(&self, pattern: &str) -> Result<Vec<StoredFile>> {
+        match self.open()? {
+            Some((repo, commit)) => read(&repo, commit, pattern),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The paths matching a pattern, in order; no file is read.
+    pub fn list(&self, pattern: &str) -> Result<Vec<String>> {
+        let Some((repo, commit)) = self.open()? else {
+            return Ok(Vec::new());
+        };
+        let found = find(&repo, commit, pattern)?;
+        Ok(found.into_iter().map(|(path, _)| path).collect())
+    }
+
+    /// Which version of the files these are, for display: the last commit's
+    /// short id and subject.
+    pub fn version(&self) -> Result<String> {
+        let (repo, commit) = self
+            .open()?
+            .ok_or_else(|| Error::Other("there is no copy here".to_string()))?;
+        let (_, _, message) = repo.commit(commit)?;
+        let subject = message.lines().next().unwrap_or_default();
+        Ok(format!("commit {:.7}: {subject}", commit.to_string()))
+    }
+
+    /// Whether this is a usable copy: one on a branch with a commit that can
+    /// be read.
+    pub(crate) fn exists(&self) -> bool {
+        let Ok(Some((repo, commit))) = self.open() else {
+            return false;
+        };
+        repo.commit(commit)
+            .is_ok_and(|(tree, ..)| repo.tree(tree).is_ok())
+    }
+
+    /// The copy and the commit its branch is at, if there is one.
+    fn open(&self) -> Result<Option<(Repository, ObjectId)>> {
+        if !self.copy.exists() {
+            return Ok(None);
+        }
+        let repo = Repository::open(&self.copy)?;
+        let commit = repo.at(&repo.branch()?)?;
+        Ok(commit.map(|commit| (repo, commit)))
+    }
+}
+
+/// A commit's files matching a pattern, with their text, by path.
+pub(crate) fn read(repo: &Repository, commit: ObjectId, pattern: &str) -> Result<Vec<StoredFile>> {
+    let mut data = Vec::new();
+    find(repo, commit, pattern)?
+        .into_iter()
+        .map(|(path, id)| {
+            let text = repo.read(id, Kind::Blob, &mut data)?;
+            let text = String::from_utf8_lossy(text).into_owned();
+            Ok(StoredFile { path, text })
+        })
+        .collect()
+}
+
+/// Whether it is an ordinary file. The repository can also hold links and
+/// other repositories (submodules), which are no stored files.
+pub(crate) fn is_file(mode: EntryMode) -> bool {
+    mode.is_blob()
+}
+
+fn find(repo: &Repository, commit: ObjectId, pattern: &str) -> Result<Vec<(String, ObjectId)>> {
+    let mut found = Vec::new();
+    let (tree, ..) = repo.commit(commit)?;
+    walk(repo, tree, "", pattern, &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+fn walk(
+    repo: &Repository,
+    tree: ObjectId,
+    directory: &str,
+    pattern: &str,
+    found: &mut Vec<(String, ObjectId)>,
+) -> Result<()> {
+    let prefix = pattern_prefix(pattern);
+    for entry in repo.tree(tree)? {
+        let name = String::from_utf8_lossy(&entry.filename);
+        let path = format!("{directory}{name}");
+        if is_file(entry.mode) {
+            if pattern_matches(pattern, &path) {
+                found.push((path, entry.oid));
+            }
+        } else if entry.mode.is_tree()
+            // Towards the pattern's directory, or within it.
+            && (prefix.starts_with(&path) || path.starts_with(&prefix))
+        {
+            walk(repo, entry.oid, &format!("{path}/"), pattern, found)?;
+        }
+    }
+    Ok(())
+}

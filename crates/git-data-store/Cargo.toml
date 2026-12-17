@@ -13,3 +13,51 @@ license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
 include = ["/src", "/tests", "/LICENSE"]
+
+[dependencies]
+# For the files' patterns and the changeset a save answers with. Released
+# with this crate, at the same version.
+git-data-store-changeset = { path = "../git-data-store-changeset", version = "0.1.0" }
+# gitoxide's smaller crates and not `gix` itself, which brings those that start
+# programs (credential helpers, filters, ssh) and that read the machine's
+# configuration. These are of one release of it, and move together: each has a
+# new minor version with nearly every one.
+gix-actor = "0.45"
+gix-config = { version = "0.63", features = ["sha1"] }
+gix-date = "0.19"
+gix-error = "0.5"
+gix-hash = { version = "0.29", features = ["sha1"] }
+gix-lock = "27"
+gix-object = { version = "0.67", features = ["sha1"] }
+gix-odb = { version = "0.88", features = ["sha1"] }
+gix-pack = { version = "0.78", default-features = false, features = ["pack-cache-lru-dynamic", "sha1", "streaming-input"] }
+gix-ref = { version = "0.70", features = ["sha1"] }
+gix-utils = { version = "0.5", features = ["progress"] }
+gix-validate = "0.13"
+gix-zlib = "0.4"
+log = "0.4"
+# For the file of saves waiting beside the copy (`src/waiting.rs`).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# For src/transport.rs alone.
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+# The versions and the TLS of Tauri's HTTP plugin (`tauri-plugin-http`) on each
+# platform, so that an app built with Tauri builds one copy of each. On iOS it
+# is the system's, so that the app has no encryption of its own to declare.
+# Everywhere else it is rustls with its roots bundled (webpki-roots), which
+# needs nothing of Android: neither its certificate files nor its verifier,
+# which would need the JVM. reqwest 0.13 brings that verifier in, so it is
+# taken up only with the plugin.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rustls = { version = "0.23", default-features = false }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+tempfile = "3"
