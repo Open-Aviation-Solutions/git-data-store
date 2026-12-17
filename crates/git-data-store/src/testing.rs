@@ -78,6 +78,8 @@ impl Server {
                 &["init", "--quiet", "--bare", "--initial-branch=main"],
             );
             git(&repo, &["config", "http.receivepack", "true"]);
+            // Or git tidies its packs in the background after a push, under a test's `fsck`.
+            git(&repo, &["config", "receive.autogc", "false"]);
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Server {
