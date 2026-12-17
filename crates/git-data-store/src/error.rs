@@ -1,0 +1,130 @@
+use std::{fmt, io};
+
+/// What went wrong, with why: in the server's or git's words where there are
+/// any. The token is never in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The repository is not where the copy is, so a save was not made. Refresh,
+    /// work the save out again, and try again.
+    MovedOn(String),
+    /// The repository was reached and refused the save: a hook, a protected
+    /// branch, a token that may not write.
+    NotTaken(String),
+    /// Anything but a save was refused for its token (HTTP status 401 or 403).
+    TokenRefused(String),
+    /// The server was not reached, or stopped answering, or what answered did
+    /// not speak TLS with us.
+    Unreachable(String),
+    /// The server's certificate does not hold: it was reached, and may not be
+    /// the one it says it is. Nothing was sent to it.
+    Certificate(String),
+    /// git could not use the copy here. A refresh fetches another in its place.
+    Damaged(String),
+    Other(String),
+}
+
+impl Error {
+    /// Why, without which kind of failure it was.
+    pub fn why(&self) -> &str {
+        match self {
+            Error::MovedOn(why)
+            | Error::NotTaken(why)
+            | Error::TokenRefused(why)
+            | Error::Unreachable(why)
+            | Error::Certificate(why)
+            | Error::Damaged(why)
+            | Error::Other(why) => why,
+        }
+    }
+
+    /// Of an `io::Error` met in the copy: damage, or the system's.
+    pub(crate) fn over_the_copy(error: io::Error) -> Error {
+        match is_the_systems(&error) {
+            true => Error::Other(error.to_string()),
+            false => Error::Damaged(error.to_string()),
+        }
+    }
+
+    /// The same, should the server's words in it repeat the token.
+    pub(crate) fn without(mut self, token: &str) -> Error {
+        match &mut self {
+            Error::MovedOn(why)
+            | Error::NotTaken(why)
+            | Error::TokenRefused(why)
+            | Error::Unreachable(why)
+            | Error::Certificate(why)
+            | Error::Damaged(why)
+            | Error::Other(why) => *why = without_token(why, token),
+        }
+        self
+    }
+}
+
+/// The server's words in one line, without the token.
+pub(crate) fn without_token(words: &str, token: &str) -> String {
+    let words = words.replace(char::is_control, " ");
+    match token {
+        "" => words,
+        token => words.replace(token, "(the token)"),
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.why())
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// For what reads from the server through `Read`, or writes to it through
+/// `Write`. `raised` finds it again.
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        io::Error::other(error)
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        raised(&error).unwrap_or_else(|| Error::Other(error.to_string()))
+    }
+}
+
+/// gitoxide's own failure, over the copy here or what was fetched into it.
+impl From<gix_error::Error> for Error {
+    fn from(error: gix_error::Error) -> Self {
+        if let Some(raised) = error.iter_errors().find_map(raised) {
+            return raised;
+        }
+        let why = error
+            .iter_errors()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        match error.iter_errors().any(is_the_systems) {
+            true => Error::Other(why),
+            false => Error::Damaged(why),
+        }
+    }
+}
+
+/// An error of ours that came by way of an `io::Error`.
+fn raised(error: &(dyn std::error::Error + 'static)) -> Option<Error> {
+    let held = error.downcast_ref::<io::Error>()?.get_ref()?;
+    held.downcast_ref::<Error>().cloned()
+}
+
+/// Whether the system failed (a full disk, say), and not what is kept here or
+/// was sent. It is told by the kind of error, as gitoxide and what it uses make
+/// `io::Error`s of their own, some of them of the system's without its number.
+fn is_the_systems(error: &(dyn std::error::Error + 'static)) -> bool {
+    use io::ErrorKind::*;
+    error.downcast_ref::<io::Error>().is_some_and(|error| {
+        let about_what_was_read = matches!(
+            error.kind(),
+            NotFound | NotADirectory | IsADirectory | InvalidData | InvalidInput | UnexpectedEof
+        );
+        !about_what_was_read && error.kind() != Other
+    })
+}

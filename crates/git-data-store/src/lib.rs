@@ -1,14 +1,1355 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//! The pilot's data repository as a bare git copy in a directory, fetched and
+//! pushed with gitoxide, its files read straight from git's storage: the half of
+//! the storage adapter that moves bytes, as the page's `GitFileStore`
+//! (`web/src/git/files.ts`) does in a browser. What the files mean is
+//! `pilot-logbook-json`'s.
+//!
+//! Every call waits for the disk, and those given a token for the network too:
+//! none is for a thread that must not block. They can be made from any thread,
+//! and from within tokio. Calls over one directory wait for each other, within
+//! this process alone: no two processes may use one directory.
 
-//! An application's data kept in a git repository: a bare copy of the
-//! repository in a directory, read and changed offline, and fetched and
-//! pushed over HTTPS.
-//!
-//! Each save is a changeset of files to write and delete, committed to the
-//! copy and kept waiting until it is sent. The files' types and patterns are
-//! in `git-data-store-changeset`, which needs neither git nor the network.
-//!
-//! The store itself is still to come: it moves here from pilot-logbook's
-//! `rust/git` (pilot-logbook#440).
+mod copies;
+mod error;
+mod files;
+mod pack;
+mod packing;
+mod protocol;
+mod repository;
+mod save;
+mod transport;
+mod waiting;
+
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod transport_tests;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use gix_hash::ObjectId;
+use pilot_logbook_json::changeset::{Changeset, StoredFile};
+
+pub use error::Error;
+pub use files::Files;
+
+use copies::Place;
+use protocol::{Answer, Refs};
+use repository::Repository;
+use transport::{Connection, Service};
+use waiting::{Entry, Journal, Record, Unconfirmed, Writer};
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Told how far a refresh has come, in words, as it goes.
+pub type Progress<'a> = &'a mut dyn FnMut(&str);
+
+/// Which repository, and whose name its commits are made in. Its address is
+/// where git goes, and where a token is sent, whatever the copy's own
+/// configuration says. It holds no token: each call that needs one is given it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub repo_url: String,
+    pub author_name: String,
+    pub author_email: String,
+}
+
+/// A save that `keep` made here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// The store's name for the save, which `keep` is given back when the save
+    /// is planned again.
+    pub save: String,
+    /// Its commit here.
+    pub commit: String,
+    /// Why it was not sent, if it was not. It waits here, and is shown.
+    pub not_sent: Option<Error>,
+}
+
+/// What is kept here and not yet on the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// In the order they were first saved.
+    pub saves: Vec<WaitingSave>,
+    /// When the server's branch was last fetched, in seconds since 1970.
+    pub fetched: Option<i64>,
+    /// When the server last held every save made here, as far as is known.
+    pub backed_up: Option<i64>,
+    /// Why the saves waiting and the copy disagree, if they do, as after a
+    /// `waiting.json` brought back from a backup, or lost: what was not written
+    /// by a write the store journals. Nothing is then sent, kept or moved, and
+    /// the pilot decides (#414): `start_again` drops what is shown since the
+    /// server's branch was last fetched, and hands back the saves.
+    pub disagreement: Option<String>,
+    /// Whether a send may have reached the server, or may still, and nothing
+    /// has said yet whether it did (`unconfirmed` in the file): `start_again`
+    /// is refused until a refresh finds the server's branch moved from where
+    /// the push would move it from, or a send is taken.
+    pub in_doubt: bool,
+}
+
+/// A save kept here and not yet on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingSave {
+    /// The store's name for it, the same as `Kept::save`.
+    pub id: String,
+    /// What it did, as the page gave it to `keep`.
+    pub act: String,
+    /// When the pilot first saved it, in seconds since 1970.
+    pub saved: i64,
+    /// Whether it is a commit here, to be sent. If not, it is to be planned
+    /// again from the records, and kept again by `keep`, naming it.
+    pub committed: bool,
+}
+
+/// The data repository's copy, in a directory of the store's own.
+///
+/// What is read is the commit its one branch is at: the logbook here, which is
+/// the server's branch and the saves kept here and not yet sent. Where the
+/// server's branch was last known to be is a second ref. A refresh and a save
+/// put what they bring in git's storage beside what is there, and then move
+/// the branch, as their last step: until then the copy reads as it was.
+///
+/// `apply` is a commit and a push, and refused while saves wait. `keep` is a
+/// commit here, kept with what the page says it did, and then a push of every
+/// save waiting; one that is not sent waits, and is shown. A copy that is
+/// damaged can be fetched again: the saves that waited in it are then sent,
+/// if the server has them, and to be planned again if not.
+pub struct GitStore {
+    settings: Settings,
+    place: Place,
+}
+
+/// A file inside the copy, there when a save failed at what the copy holds. A
+/// refresh then replaces the copy, which it might not find damaged itself.
+const DAMAGED: &str = "damaged";
+
+/// A file inside the copy, there when it was made, or taken up, by a store
+/// that keeps saves beside it: one with no server's ref is then not taken to
+/// be the server's, as one made before is (`made_before_saves_were_kept`).
+const KEEPS_SAVES: &str = "keeps-saves";
+
+impl GitStore {
+    /// `root` is made if it is not there. What an app that was killed left in
+    /// it is cleared up by whatever is asked first.
+    pub fn new(root: impl AsRef<Path>, settings: Settings) -> Self {
+        GitStore {
+            settings,
+            place: Place::new(root.as_ref()),
+        }
+    }
+
+    fn files(&self) -> Files {
+        Files::new(&self.place.copy)
+    }
+
+    /// The files here, unless they are another repository's: another client's
+    /// refresh may have replaced the settings' own.
+    fn own_files(&self) -> Result<Files> {
+        let copy = Repository::open(&self.place.copy);
+        if copy.is_ok_and(|repo| !repo.is_of(&self.settings.repo_url)) {
+            return Err(Error::Other(
+                "the copy here is now another repository's".to_string(),
+            ));
+        }
+        Ok(self.files())
+    }
+
+    /// The files here, once what a kill left is put right (`saves`), so that
+    /// nothing is read, and planned on, that is no longer to be shown.
+    /// Refused while the branch shows saves to be planned again, as when the
+    /// disk would not let `start_again` move it off them. Saves that can't be
+    /// read leave the files to be read as they are: nothing is known to put
+    /// right.
+    fn shown_files(&self) -> Result<Files> {
+        let files = self.own_files()?;
+        if !files.exists() {
+            return Ok(files);
+        }
+        let saves = Repository::open(&self.place.copy).and_then(|repo| self.saves(&repo));
+        match saves {
+            Ok(saves) if saves.shows_dropped() => Err(Error::Other(
+                "the logbook here still shows saves that are to be planned again, and \
+                 could not be moved off them: try again"
+                    .to_string(),
+            )),
+            Ok(_) => Ok(files),
+            Err(error) => {
+                log::warn!("could not put right the saves waiting before a read: {error}");
+                Ok(files)
+            }
+        }
+    }
+
+    /// The files matching a pattern, with their text, by path. Like `list` and
+    /// `version`, refused where the copy is another repository's.
+    pub fn read(&self, pattern: &str) -> Result<Vec<StoredFile>> {
+        let _held = self.place.enter();
+        self.shown_files()?.read(pattern)
+    }
+
+    /// The paths matching a pattern, in order; no file is read.
+    pub fn list(&self, pattern: &str) -> Result<Vec<String>> {
+        let _held = self.place.enter();
+        self.shown_files()?.list(pattern)
+    }
+
+    /// Whether there is a usable copy here: one on a branch with a commit.
+    pub fn exists(&self) -> bool {
+        let _held = self.place.enter();
+        self.files().exists()
+    }
+
+    /// Whether there is a usable copy here of the settings' repository, and
+    /// not another's.
+    pub fn holds_repository(&self) -> bool {
+        let _held = self.place.enter();
+        self.is_of_repository() && self.files().exists()
+    }
+
+    /// Which version of the files these are, for display.
+    pub fn version(&self) -> Result<String> {
+        let _held = self.place.enter();
+        self.shown_files()?.version()
+    }
+
+    /// Whether the branch is elsewhere on the server than here. It only asks,
+    /// and nothing waits for it. Not asked of a copy of another repository
+    /// than the settings name, nor with no copy: a refresh would replace that
+    /// one, not bring it up to date.
+    ///
+    /// While saves wait here, or disagree with the copy, it is asked of where
+    /// the server's branch was last fetched, and not of what is shown. A copy
+    /// of a repository with no commit has changed once the server has one.
+    pub fn changed_elsewhere(&self, token: &str) -> Result<bool> {
+        let (branch, known) = {
+            let _held = self.place.enter();
+            if !self.is_of_repository() {
+                return Ok(false);
+            }
+            let repo = Repository::open(&self.place.copy)?;
+            let branch = repo.branch()?;
+            // A copy of a repository that had no commit: none waits on it.
+            if repo.at(&branch)?.is_none() {
+                (branch, None)
+            } else {
+                let saves = self.saves(&repo)?;
+                let known = match saves.chain.is_empty() && saves.disagreement.is_none() {
+                    true => saves.tip,
+                    false => saves.origin.unwrap_or(saves.tip),
+                };
+                (saves.branch, Some(known))
+            }
+        };
+        let now = remote_branch(&self.settings.repo_url, token, &branch)?;
+        Ok(now.is_some() && now != known)
+    }
+
+    /// Bring the files up to date with the repository: into the copy here when
+    /// it is that repository's, or else (none, another's, or one that is
+    /// damaged) as a fresh copy, which takes its place once it is whole. One
+    /// that fails leaves the files as they were. A repository with no commit is
+    /// refused, unless there are no files here for it to replace.
+    ///
+    /// A save is not checked against the files it was worked out from. This
+    /// relies on one client using the copy at a time, which refreshes, reads
+    /// and saves in one go; nothing here enforces it.
+    ///
+    /// Saves waiting here are never dropped. They stay shown, on the records
+    /// they were made on, until they are sent or `start_again`; but those the
+    /// server turns out to have already are shown as its. A copy that is
+    /// replaced takes their commits with it, and those the server does not
+    /// have are then to be planned again. Where the saves and the copy
+    /// disagree (`Waiting::disagreement`), only where the server's branch is
+    /// is noted.
+    pub fn refresh(&self, token: &str, on_progress: Progress) -> Result<()> {
+        let _held = self.place.enter();
+        if self.is_usable() && self.update(token, on_progress)? {
+            return Ok(());
+        }
+        self.clone_apart(token, on_progress)?;
+        // Files that can't be listed may still be there to save.
+        let none_here = self.files().list("**").is_ok_and(|paths| paths.is_empty());
+        if !none_here && !Files::new(&self.place.apart).exists() {
+            self.drop_apart();
+            return Err(no_commit());
+        }
+        self.replace()
+    }
+
+    /// Refresh, but only if `accept` takes what was fetched: it is given the
+    /// files, and its error is the one returned. When the files here are
+    /// another repository's, damaged, or there are none, the ones fetched are
+    /// kept apart until accepted, so a refusal, or a fetch that fails, leaves
+    /// the ones here as they were. When they are this repository's already,
+    /// they are brought up to date where they are, and stay whatever `accept`
+    /// says.
+    ///
+    /// Everything else asked of this directory waits until `accept` answers,
+    /// so it must ask nothing of a store itself.
+    pub fn refresh_if<E: From<Error>>(
+        &self,
+        token: &str,
+        accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
+        on_progress: Progress,
+    ) -> std::result::Result<(), E> {
+        let _held = self.place.enter();
+        if self.is_usable() && self.update(token, on_progress)? {
+            return accept(&self.files());
+        }
+        self.clone_apart(token, on_progress)?;
+        let fetched = Files::new(&self.place.apart);
+        let taken = match fetched.exists() {
+            true => accept(&fetched),
+            false => Err(no_commit().into()),
+        };
+        match taken {
+            Ok(()) => Ok(self.replace()?),
+            Err(refused) => {
+                self.drop_apart();
+                Err(refused)
+            }
+        }
+    }
+
+    /// Write and delete as the changeset says, as one commit that is pushed: all
+    /// of it is kept, or none. `MovedOn` if the repository is not where the copy
+    /// is. Answers the commit's id. Refused while saves made by `keep` wait to
+    /// be sent, as it would be made on them, and while the saves and the copy
+    /// disagree.
+    ///
+    /// A write takes the place of a link, and is refused where a directory is,
+    /// or beneath what is not one. A delete of what is not there is refused.
+    /// There is nothing to prune, as git holds no empty directories.
+    pub fn apply(&self, token: &str, changeset: &Changeset, message: &str) -> Result<String> {
+        let _held = self.place.enter();
+        self.is_ours()?;
+        let saved = self.noting_damage(self.save(token, changeset, message))?;
+        self.pack_loose();
+        Ok(saved)
+    }
+
+    fn save(&self, token: &str, changeset: &Changeset, message: &str) -> Result<String> {
+        let repo = Repository::open(&self.place.copy)?;
+        let saves = self.saves(&repo)?;
+        saves.settled()?;
+        if !saves.chain.is_empty() {
+            return Err(Error::Other(
+                "saves made here are waiting to be sent: send them first".to_string(),
+            ));
+        }
+        let (branch, base) = (&saves.branch, saves.tip);
+        let url = &self.settings.repo_url;
+        self.pushes_to_settings(&repo)?;
+        let now = gix_date::Time::now_local_or_utc();
+        let (commit, made) =
+            save::commit(&repo, base, changeset, message, &self.settings, (now, now))?;
+        push(url, token, branch, base, commit, &made)?;
+        step("apply: pushed");
+        // The save is kept, whatever becomes of this: the copy reads as before
+        // it until the next refresh. Where the server's branch is first, then
+        // the branch: between the two, the server's has all that is shown,
+        // and nothing waits, which needs nothing put right (`saves`).
+        let noted = repo.set_ref(&server_ref(branch), commit);
+        step("apply: origin moved");
+        if let Err(error) = noted.and_then(|()| repo.set_branch(branch, commit)) {
+            log::warn!("could not show a save that was pushed: {error}");
+        }
+        Ok(commit.to_string())
+    }
+
+    /// Write and delete as the changeset says, as one commit here, kept with
+    /// `act`, what the page says the save did, which is not read. Then send
+    /// it, with every save waiting before it, as `send` does. One that is not
+    /// sent waits here, and is shown: `Kept::not_sent` says why. An error is
+    /// a save not made, as `apply`'s are, and leaves the copy as it was; but
+    /// for one where the branch could not be moved and then could not be
+    /// read: the next use settles that by where it is, and `waiting` says.
+    ///
+    /// `planned_again` names a save waiting to be planned again, which this
+    /// takes the place of: its commit is authored when it was first saved, and
+    /// committed now. Refused while the saves and the copy disagree. With no
+    /// token (the sign-in ended, or could not be renewed offline), nothing is
+    /// sent, and `not_sent` says so.
+    pub fn keep(
+        &self,
+        token: Option<&str>,
+        changeset: &Changeset,
+        message: &str,
+        act: &str,
+        planned_again: Option<&str>,
+    ) -> Result<Kept> {
+        let _held = self.place.enter();
+        self.is_ours()?;
+        let kept = self.keep_here(changeset, message, act, planned_again);
+        let (repo, mut saves, save, commit) = self.noting_damage(kept)?;
+        let not_sent = match token {
+            Some(token) => {
+                let sent = self.send_waiting(&repo, token, &mut saves);
+                self.noting_damage(sent).err()
+            }
+            None => Some(Error::Other(
+                "there was no token to send it with".to_string(),
+            )),
+        };
+        drop(repo);
+        self.pack_loose();
+        Ok(Kept {
+            save,
+            commit: commit.to_string(),
+            not_sent,
+        })
+    }
+
+    /// Pack what saves left loose, now and then (`packing.rs`). A save is
+    /// made whatever becomes of it.
+    fn pack_loose(&self) {
+        let packed = Repository::open(&self.place.copy)
+            .and_then(|repo| packing::pack_loose(&repo, &self.place.packing, packing::LOOSE));
+        if let Err(error) = packed {
+            log::warn!("could not pack what saves left loose: {error}");
+        }
+    }
+
+    fn keep_here(
+        &self,
+        changeset: &Changeset,
+        message: &str,
+        act: &str,
+        planned_again: Option<&str>,
+    ) -> Result<(Repository, Saves, String, ObjectId)> {
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        let origin = saves.settled()?;
+        let before = saves.record.saves.clone();
+        let again = match planned_again {
+            None => None,
+            Some(id) => {
+                let mut found = saves.record.saves.iter_mut();
+                let found = found.find(|save| save.id == id && save.commit.is_none());
+                Some(found.ok_or_else(|| {
+                    Error::Other(format!("no save {id} is waiting to be planned again"))
+                })?)
+            }
+        };
+        let now = gix_date::Time::now_local_or_utc();
+        let authored = again.as_ref().map_or(now, |save| save.saved.into());
+        let times = (authored, now);
+        let (commit, _) =
+            save::commit(&repo, saves.tip, changeset, message, &self.settings, times)?;
+        let id = match again {
+            Some(save) => {
+                save.commit = Some(commit.to_string());
+                save.act = act.to_string();
+                save.id.clone()
+            }
+            None => {
+                saves.record.saves.push(Entry {
+                    id: commit.to_string(),
+                    saved: now.into(),
+                    commit: Some(commit.to_string()),
+                    act: act.to_string(),
+                });
+                commit.to_string()
+            }
+        };
+        // The saves as they will be, with the journal, then the branch, then
+        // the saves without it. A kill between leaves the save made if the
+        // branch is at its commit, and not made if not (`Record::settle`).
+        let record = &mut saves.record;
+        record.journal = Some(journal(Writer::Keep, commit, origin, Some(before.clone())));
+        record.write(&self.place.waiting)?;
+        step("keep: journal written");
+        if let Err(error) = repo.set_branch(&saves.branch, commit) {
+            // gitoxide moves the branch, and then it is synced: it may have
+            // moved all the same. Where that can't be read, the journal is
+            // left for the next use to settle by where the branch is then.
+            step("keep: branch may not have moved");
+            match repo.at(&saves.branch) {
+                Ok(at) if at != Some(commit) => {
+                    record.saves = before;
+                    record.journal = None;
+                    if let Err(error) = record.write(&self.place.waiting) {
+                        log::warn!("could not undo a save not made; the next use will: {error}");
+                    }
+                    return Err(error);
+                }
+                Ok(_) => {}
+                Err(unread) => {
+                    log::warn!(
+                        "could not read whether the save was made; the next use will: {unread}"
+                    );
+                    return Err(error);
+                }
+            }
+            log::warn!("the save is shown, and the disk may not hold it yet: {error}");
+        }
+        step("keep: branch moved");
+        record.journal = None;
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note that a save was made; the next use will: {error}");
+        }
+        saves.tip = commit;
+        saves.shown = commit;
+        saves.chain.push(commit);
+        Ok((repo, saves, id, commit))
+    }
+
+    /// Send every save waiting here, as one push that moves the server's branch
+    /// on from where it was last fetched: never by force. `MovedOn` if it is
+    /// known to be elsewhere, or found to be: refresh, then `start_again`.
+    /// With none waiting, nothing is asked of the server. Refused while the
+    /// saves and the copy disagree.
+    pub fn send(&self, token: &str) -> Result<()> {
+        let _held = self.place.enter();
+        self.is_ours()?;
+        let sent = (|| {
+            let repo = Repository::open(&self.place.copy)?;
+            let mut saves = self.saves(&repo)?;
+            self.send_waiting(&repo, token, &mut saves)
+        })();
+        self.noting_damage(sent)
+    }
+
+    fn send_waiting(&self, repo: &Repository, token: &str, saves: &mut Saves) -> Result<()> {
+        let origin = saves.settled()?;
+        if saves.chain.is_empty() {
+            return Ok(());
+        }
+        if saves.base != origin {
+            return Err(moved_on());
+        }
+        self.pushes_to_settings(repo)?;
+        let made = save::sent_with(repo, &saves.chain)?;
+        let (branch, tip) = (&saves.branch, saves.tip);
+        // Noted before the push, as what becomes of a push is not always
+        // known, or noted: `start_again` waits until something says.
+        let pushing = Some(Unconfirmed {
+            base: origin.to_string(),
+            tip: tip.to_string(),
+        });
+        if saves.record.unconfirmed != pushing {
+            saves.record.unconfirmed = pushing;
+            saves.record.write(&self.place.waiting)?;
+            step("send: unconfirmed noted");
+        }
+        push(&self.settings.repo_url, token, branch, origin, tip, &made)?;
+        step("send: pushed");
+        // They are sent, whatever becomes of this. Until the journal is
+        // written they wait, the next send is `MovedOn`, and the next refresh
+        // finds them on the server.
+        let sent: BTreeSet<_> = saves.chain.drain(..).map(|id| id.to_string()).collect();
+        let record = &mut saves.record;
+        record.saves.retain(|save| {
+            save.commit
+                .as_ref()
+                .is_none_or(|commit| !sent.contains(commit))
+        });
+        if record.saves.is_empty() {
+            record.backed_up = Some(waiting::now());
+        }
+        record.unconfirmed = None;
+        record.journal = Some(journal(Writer::Send, tip, tip, None));
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note that the saves waiting were sent: {error}");
+            return Ok(());
+        }
+        step("send: journal written");
+        (saves.origin, saves.base) = (Some(tip), tip);
+        if let Err(error) = repo.set_ref(&server_ref(branch), tip) {
+            log::warn!("could not note where the server's branch is; the next use will: {error}");
+            return Ok(());
+        }
+        step("send: origin moved");
+        record.journal = None;
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note that a send was done; the next use will: {error}");
+        }
+        Ok(())
+    }
+
+    /// What is waiting here to be sent, and when the server was last fetched
+    /// and last held everything, and whether the saves and the copy disagree.
+    /// Refused where the copy is another repository's. Where the copy can't
+    /// be used (none, or its branch can't be read), the saves noted still
+    /// wait, and with any, that the copy can't be read is the disagreement.
+    pub fn waiting(&self) -> Result<Waiting> {
+        let _held = self.place.enter();
+        self.own_files()?;
+        if !self.files().exists() {
+            let record = Record::read(&self.place.waiting, &self.settings.repo_url)?;
+            let disagreement = (!record.saves.is_empty()).then(|| {
+                "the copy here can't be read, so the saves waiting here can't be checked \
+                 against it"
+                    .to_string()
+            });
+            return Ok(Waiting {
+                saves: record.saves.iter().map(waiting_save).collect(),
+                fetched: record.fetched,
+                backed_up: record.backed_up,
+                disagreement,
+                in_doubt: record.unconfirmed.is_some(),
+            });
+        }
+        let repo = Repository::open(&self.place.copy)?;
+        let saves = self.saves(&repo)?;
+        let record = saves.record;
+        Ok(Waiting {
+            saves: record.saves.iter().map(waiting_save).collect(),
+            fetched: record.fetched,
+            backed_up: record.backed_up,
+            disagreement: saves.disagreement,
+            in_doubt: record.unconfirmed.is_some(),
+        })
+    }
+
+    /// Start again from where the server's branch was last fetched: drop the
+    /// commits shown since, and keep the saves, every one to be planned again
+    /// from the records then shown. Answers them, in the order they were first
+    /// saved. Those whose commits the server's branch has, as it was last
+    /// fetched, were sent: they are dropped, and not answered. Refresh first,
+    /// to start from where the server's branch is now: a save whose commit is
+    /// not here stays committed until a refresh says whether the server has
+    /// it. Commits shown that no save names, as where
+    /// the saves and the copy disagree, are dropped too.
+    ///
+    /// Once the saves are noted, it answers them, even if the branch could not
+    /// be moved: until it is, nothing is read (`read`, `list`, `version`).
+    ///
+    /// Refused after a send that pushed, or may have, and did not note what
+    /// became of it, until a refresh finds the server's branch moved from
+    /// where the push would move it from, or a send is taken: what it sent
+    /// would be handed back, and sent twice.
+    pub fn start_again(&self) -> Result<Vec<WaitingSave>> {
+        let _held = self.place.enter();
+        self.is_ours()?;
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        if saves.record.unconfirmed.is_some() {
+            return Err(Error::Other(
+                "saves sent from here may have reached the server, or may still: refresh, or \
+                 send them again, first"
+                    .to_string(),
+            ));
+        }
+        let origin = saves.origin.ok_or_else(|| {
+            Error::Other("where the server's branch is is not known: refresh first".to_string())
+        })?;
+        let record = &mut saves.record;
+        let here = |save: &Entry| {
+            let commit = save.commit.as_deref().and_then(commit_id);
+            commit.filter(|id| repo.has(*id))
+        };
+        // Those the server's branch has, as far as it was last fetched, were
+        // sent, and are not to be planned again.
+        let committed: BTreeSet<_> = record.saves.iter().filter_map(here).collect();
+        let sent = reached(&repo, origin, &committed, None)?;
+        record
+            .saves
+            .retain(|save| !here(save).is_some_and(|id| sent.contains(&id)));
+        for save in &mut record.saves {
+            // One whose commit is not here waits for the next refresh to say
+            // whether the server has it.
+            if here(save).is_some() {
+                save.commit = None;
+            }
+        }
+        // The saves first, with the journal, then the branch: a kill between
+        // leaves it to the next use, which moves it before anything is read.
+        record.journal = Some(journal(Writer::StartAgain, origin, origin, None));
+        record.write(&self.place.waiting)?;
+        step("start again: journal written");
+        match move_refs(&repo, &saves.branch, origin, origin) {
+            Ok(()) => {
+                step("start again: branch moved");
+                record.journal = None;
+                if let Err(error) = record.write(&self.place.waiting) {
+                    log::warn!("could not note that the branch moved; the next use will: {error}");
+                }
+            }
+            Err(error) => {
+                log::warn!("could not show the server's branch; the next use will: {error}")
+            }
+        }
+        Ok(record.saves.iter().map(waiting_save).collect())
+    }
+
+    /// A save waiting to be planned again whose records the page found on the
+    /// server already, by the ids it made once (#413): it is dropped, as sent.
+    /// The store can't tell that by commits where the server has the save by
+    /// another (`replace`, after a push in doubt). One that is a commit here
+    /// is refused: it is sent, or handed back, by its commit. With none left
+    /// waiting, the server held them all when it was last fetched.
+    pub fn sent_already(&self, id: &str) -> Result<()> {
+        let _held = self.place.enter();
+        self.is_ours()?;
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        saves.settled()?;
+        let record = &mut saves.record;
+        let at = record
+            .saves
+            .iter()
+            .position(|save| save.id == id && save.commit.is_none())
+            .ok_or_else(|| Error::Other(format!("no save {id} is waiting to be planned again")))?;
+        record.saves.remove(at);
+        if record.saves.is_empty() {
+            record.backed_up = record.backed_up.max(record.fetched);
+        }
+        record.write(&self.place.waiting)
+    }
+
+    /// The saves kept here, held together with the copy. A write its journal
+    /// names is put right first: finished, or undone (`Record::settle`).
+    /// Nothing else is put right: where the two then disagree, that is said
+    /// (`Saves::disagreement`) and nothing is moved or dropped. They agree
+    /// where:
+    /// - the saves whose commits are here are those on the branch, one on the
+    ///   other, and they can be sent if the first is on where the server's
+    ///   branch was last fetched, and are `MovedOn` if not;
+    /// - with none, the server's has all that is shown: the branch is where
+    ///   it was last fetched, or behind it, as after a save that was pushed
+    ///   and could not be shown;
+    /// - a save whose commit is not here at all waits, committed, for the next
+    ///   refresh to say whether the server has it.
+    ///
+    /// A journal that the disk will not let it finish is finished in what is
+    /// answered (`tip`, `origin`), and said (`unfinished`): a write is refused
+    /// until it can be, and a read while the branch shows saves that
+    /// `start_again` dropped.
+    fn saves(&self, repo: &Repository) -> Result<Saves> {
+        let branch = repo.branch()?;
+        let mut shown = repo
+            .at(&branch)?
+            .ok_or_else(|| Error::Other("the copy here has no commit to save on".to_string()))?;
+        let mut origin = repo.at_ref(&server_ref(&branch))?;
+        let mut record = Record::read(&self.place.waiting, &self.settings.repo_url)?;
+        let mut tip = shown;
+        let mut unfinished = None;
+        if record.journal.is_some() {
+            let (at, there) = (shown.to_string(), origin.map(|id| id.to_string()));
+            let forward = record.settle(Some(&at), there.as_deref());
+            let finished = (|| {
+                if let Some(journal) = &forward {
+                    let (to_branch, to_origin) =
+                        (unread(&journal.branch)?, unread(&journal.origin)?);
+                    (tip, origin) = (to_branch, Some(to_origin));
+                    move_refs(repo, &branch, to_origin, to_branch)?;
+                    shown = to_branch;
+                }
+                record.write(&self.place.waiting)
+            })();
+            if let Err(error) = finished {
+                log::warn!("could not finish a write that was stopped; the next use will: {error}");
+                record.journal = forward;
+                unfinished = Some(error);
+            }
+        }
+
+        let mut named = BTreeSet::new();
+        for save in &record.saves {
+            if let Some(commit) = save.commit.as_deref() {
+                // One whose commit is not here waits for a refresh.
+                let id = unread(commit)?;
+                if repo.has(id) {
+                    named.insert(id);
+                }
+            }
+        }
+        if origin.is_none() && self.made_before_saves_were_kept(&record) {
+            // A copy made before saves were kept here, which is the server's.
+            match repo.set_ref(&server_ref(&branch), tip) {
+                Ok(()) => self.note_keeps_saves(&self.place.copy),
+                Err(error) => log::warn!("could not note where the server's branch is: {error}"),
+            }
+            origin = Some(tip);
+        }
+        let mut chain = Vec::new();
+        let mut at = tip;
+        while named.contains(&at) {
+            chain.push(at);
+            let (_, parents, _) = repo.commit(at)?;
+            let Some(parent) = parents.first() else {
+                chain.clear();
+                break;
+            };
+            at = *parent;
+        }
+        chain.reverse();
+        // A commit here made on one that is not is damage, not a save that
+        // went with a copy replaced: those are told by their own commits.
+        if !chain.is_empty() && !repo.has(at) {
+            return Err(repo.missing(at));
+        }
+        let disagreement = match origin {
+            _ if chain.len() != named.len() => {
+                Some("the copy does not show the saves waiting here as they were kept")
+            }
+            None => Some("where the server's branch was last fetched is not known"),
+            Some(origin) if named.is_empty() && !reaches(repo, origin, tip)? => {
+                Some("the copy shows commits that no save waiting here names")
+            }
+            Some(_) => None,
+        };
+        Ok(Saves {
+            record,
+            branch,
+            tip,
+            shown,
+            origin,
+            chain,
+            base: at,
+            disagreement: disagreement.map(str::to_string),
+            unfinished,
+        })
+    }
+
+    /// Whether the copy is one made before saves were kept here: none has
+    /// been noted beside it, it never had the file of them, and it was not
+    /// made, or taken up, by a store that keeps them (`KEEPS_SAVES`). Only
+    /// such a copy is taken to be the server's when where the server's branch
+    /// was is not known; any other is a disagreement.
+    fn made_before_saves_were_kept(&self, record: &Record) -> bool {
+        record.saves.is_empty()
+            && !self.place.waiting.exists()
+            && !self.place.copy.join(KEEPS_SAVES).exists()
+    }
+
+    /// Note in a copy that it is one this store keeps saves beside. One that
+    /// can't be noted is the same, as long as its server's ref is there.
+    fn note_keeps_saves(&self, copy: &Path) {
+        if let Err(error) = fs::write(copy.join(KEEPS_SAVES), "") {
+            log::warn!("could not note that the copy keeps saves: {error}");
+        }
+    }
+
+    /// Refused where there is no copy of the settings' repository.
+    fn is_ours(&self) -> Result<()> {
+        match self.is_of_repository() {
+            true => Ok(()),
+            false => Err(Error::Other(
+                "there is no copy here of the settings' repository: refresh first".to_string(),
+            )),
+        }
+    }
+
+    fn pushes_to_settings(&self, repo: &Repository) -> Result<()> {
+        match repo.pushes_to(&self.settings.repo_url)? {
+            true => Ok(()),
+            false => Err(Error::Other(
+                "the copy's configuration sends git to another address than the settings'"
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// Leave a note in the copy of damage a save met, as a refresh may not
+    /// come upon it.
+    fn noting_damage<T>(&self, done: Result<T>) -> Result<T> {
+        if matches!(done, Err(Error::Damaged(_))) {
+            let _ = fs::write(self.place.copy.join(DAMAGED), "");
+        }
+        done
+    }
+
+    /// Put the copy fetched apart in the place of the one here, and note when
+    /// it was fetched. The saves whose commits it has were sent. The others'
+    /// commits go with the old copy, and they are to be planned again. While
+    /// saves wait, or the old copy's journal is unfinished, that is journaled,
+    /// and a kill is put right by whether the copy in place is the new one
+    /// (`Record::settle`): finished, or undone, with the file as it was. So
+    /// the old copy's journal is never finished on the new copy, and is
+    /// carried, to be put right on the old one if that is still in place.
+    fn replace(&self) -> Result<()> {
+        let noted = (|| -> Result<(Record, Option<Record>, bool)> {
+            let mut record = Record::read(&self.place.waiting, &self.settings.repo_url)?;
+            let original = record.clone();
+            // A write the old copy did not finish: its refs no longer matter.
+            let old = Repository::open(&self.place.copy).ok();
+            let old = old.and_then(|repo| {
+                let branch = repo.branch().ok()?;
+                let at = |name: &str| repo.at_ref(name).ok().flatten().map(|id| id.to_string());
+                Some((at(&head(&branch)), at(&server_ref(&branch))))
+            });
+            let (at, there) = old.unwrap_or_default();
+            let unsettled = record.journal.is_some();
+            record.settle(at.as_deref(), there.as_deref());
+            let before = record.clone();
+
+            let apart = Repository::open(&self.place.apart)?;
+            let there = apart.branch().and_then(|branch| apart.at(&branch))?;
+            // A push that may still land keeps `start_again` waiting, but
+            // not on a copy undone, whose file is put back as it was.
+            let settled = there.is_none_or(|there| {
+                let unconfirmed = record.unconfirmed.as_ref();
+                unconfirmed.is_none_or(|push| push.settled_by(&there.to_string()))
+            });
+            let has = |commit: &str| commit_id(commit).is_some_and(|id| apart.has(id));
+            let committed = record.saves.iter().any(|save| save.commit.is_some());
+            record
+                .saves
+                .retain(|save| !save.commit.as_deref().is_some_and(has));
+            for save in &mut record.saves {
+                save.commit = None;
+            }
+            record.fetched = Some(waiting::now());
+            if record.saves.is_empty() {
+                record.backed_up = record.fetched;
+            }
+            if let Some(there) = there.filter(|_| committed || unsettled) {
+                let mut replacing =
+                    journal(Writer::Replace, there, there, Some(original.saves.clone()));
+                replacing.carried = original.journal.clone().map(Box::new);
+                record.journal = Some(replacing);
+                record.write(&self.place.waiting)?;
+                step("replace: journal written");
+            } else if unsettled {
+                // Else the next use would finish it on the new copy, and move
+                // its refs back towards the old one's commits.
+                before.write(&self.place.waiting)?;
+            } else {
+                return Ok((record, None, settled));
+            }
+            Ok((record, Some(original), settled))
+        })();
+        let (mut record, original, settled) = noted.inspect_err(|_| self.drop_apart())?;
+        if let Err(error) = self.place.replace() {
+            // The old copy stays, and so does the file as it was with it.
+            if let Some(original) = original {
+                if let Err(error) = original.write(&self.place.waiting) {
+                    log::warn!("could not undo the saves noted; the next use will: {error}");
+                }
+            }
+            return Err(error.into());
+        }
+        step("replace: copy replaced");
+        // The new copy's ref is where the server's branch is. Not before it is
+        // in place: a replace undone leaves this as it was.
+        record.unconfirmed = record.unconfirmed.filter(|_| !settled);
+        record.journal = None;
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note when the logbook was fetched: {error}");
+        }
+        Ok(())
+    }
+
+    /// Whether the copy here is of the repository the settings name.
+    fn is_of_repository(&self) -> bool {
+        Repository::open(&self.place.copy).is_ok_and(|repo| repo.is_of(&self.settings.repo_url))
+    }
+
+    fn is_usable(&self) -> bool {
+        self.is_of_repository() && self.files().exists() && !self.place.copy.join(DAMAGED).exists()
+    }
+
+    /// Fetch into the copy here, and note what was fetched (`fetched`).
+    /// Answers false for a copy that turns out to be damaged.
+    fn update(&self, token: &str, on_progress: Progress) -> Result<bool> {
+        let updated = (|| {
+            let repo = Repository::open(&self.place.copy)?;
+            let saves = self.saves(&repo)?;
+            if let Some(error) = saves.unfinished {
+                return Err(error);
+            }
+            let branch = &saves.branch;
+            let url = &self.settings.repo_url;
+            let Some((_, there)) = fetch(&repo, url, token, Some(branch), on_progress)? else {
+                return Err(Error::Other(format!(
+                    "the repository no longer has a branch named {branch}"
+                )));
+            };
+            files::read(&repo, there, "**")?;
+            self.fetched(&repo, saves, there)
+        })();
+        match updated {
+            Err(Error::Damaged(why)) => {
+                log::warn!("the logbook's copy is damaged, so another is fetched: {why}");
+                Ok(false)
+            }
+            updated => updated.map(|_| true),
+        }
+    }
+
+    /// Note a fetch of the server's branch, at `there`: the saves it has were
+    /// sent, and those whose commits were not here and it lacks are to be
+    /// planned again. Show it, unless saves wait on what is shown: not a
+    /// merge. Journaled, and finished by the next use if it is stopped.
+    ///
+    /// Where the saves and the copy disagree, only where the server's branch
+    /// is, and when, are noted: nothing is moved or dropped.
+    fn fetched(&self, repo: &Repository, saves: Saves, there: ObjectId) -> Result<()> {
+        let Saves {
+            mut record,
+            branch,
+            tip,
+            chain,
+            base,
+            disagreement,
+            ..
+        } = saves;
+        record.fetched = Some(waiting::now());
+        // A push that may still land, as the server's branch is where it
+        // would move it from, stays unconfirmed.
+        let there_now = there.to_string();
+        record.unconfirmed = record
+            .unconfirmed
+            .filter(|push| !push.settled_by(&there_now));
+        if disagreement.is_some() {
+            repo.set_ref(&server_ref(&branch), there)?;
+            if let Err(error) = record.write(&self.place.waiting) {
+                log::warn!("could not note when the logbook was fetched: {error}");
+            }
+            return Ok(());
+        }
+        let committed = record
+            .saves
+            .iter()
+            .filter_map(|save| save.commit.as_deref());
+        let committed: BTreeSet<ObjectId> = committed.filter_map(commit_id).collect();
+        let unknown: BTreeSet<_> = committed.iter().filter(|id| !chain.contains(id)).collect();
+        // What is behind where the saves were made on is the server's, unless
+        // some were not here, which could be anywhere on it.
+        let stop = unknown.is_empty().then_some(base);
+        let sent = reached(repo, there, &committed, stop)?;
+        record.saves.retain(|save| {
+            let commit = save.commit.as_deref().and_then(commit_id);
+            !commit.is_some_and(|id| sent.contains(&id))
+        });
+        for save in &mut record.saves {
+            let commit = save.commit.as_deref().and_then(commit_id);
+            if commit.is_some_and(|id| unknown.contains(&id)) {
+                save.commit = None;
+            }
+        }
+        let waits = chain.iter().any(|id| !sent.contains(id));
+        let shown = if waits { tip } else { there };
+        if record.saves.is_empty() {
+            record.backed_up = record.fetched;
+        }
+        record.journal = Some(journal(Writer::Refresh, shown, there, None));
+        record.write(&self.place.waiting)?;
+        step("refresh: journal written");
+        move_refs(repo, &branch, there, shown)?;
+        step("refresh: branch moved");
+        record.journal = None;
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note that a refresh was done; the next use will: {error}");
+        }
+        Ok(())
+    }
+
+    /// Clone to `place.apart`, and leave nothing there if that fails. The
+    /// server's own branch alone is fetched.
+    fn clone_apart(&self, token: &str, on_progress: Progress) -> Result<()> {
+        let url = &self.settings.repo_url;
+        let cloned = (|| {
+            let repo = Repository::init(&self.place.apart, url)?;
+            self.note_keeps_saves(&self.place.apart);
+            if let Some((branch, commit)) = fetch(&repo, url, token, None, on_progress)? {
+                repo.set_head(&branch)?;
+                show(&repo, &branch, commit)?;
+            }
+            Ok(())
+        })();
+        cloned.map_err(|error| {
+            self.drop_apart();
+            match error {
+                // It is not the copy here that failed.
+                Error::Damaged(why) => Error::Other(why),
+                error => error,
+            }
+        })
+    }
+
+    fn drop_apart(&self) {
+        if let Err(error) = copies::remove(&self.place.apart) {
+            log::warn!("could not drop a copy that was not taken; the next use will: {error}");
+        }
+    }
+}
+
+/// Remove the copy under `root`, whichever repository's it is: what signing
+/// out does to it.
+pub fn forget_copy(root: impl AsRef<Path>) -> Result<()> {
+    let place = Place::new(root.as_ref());
+    let _held = place.enter();
+    Ok(place.forget()?)
+}
+
+fn no_commit() -> Error {
+    Error::Other(
+        "the repository has no commit, so there is nothing to fetch. Make your logbook's \
+         repository from the template, which gives it its first"
+            .to_string(),
+    )
+}
+
+fn head(branch: &str) -> String {
+    format!("refs/heads/{branch}")
+}
+
+/// Where the server's branch was last known to be: the ref git would have.
+fn server_ref(branch: &str) -> String {
+    format!("refs/remotes/origin/{branch}")
+}
+
+/// The saves kept here, held together with the copy (`GitStore::saves`).
+struct Saves {
+    record: Record,
+    branch: String,
+    /// What is to be shown: what the next save is made on.
+    tip: ObjectId,
+    /// What the branch is at, which is the tip unless the disk would not let
+    /// a journaled write move it there.
+    shown: ObjectId,
+    /// Where the server's branch was last known to be, if it is known.
+    origin: Option<ObjectId>,
+    /// The commits waiting to be sent, from the oldest, ending at the tip.
+    chain: Vec<ObjectId>,
+    /// What the first of them was made on (the tip, with none). They can be
+    /// sent if it is the origin, and are `MovedOn` if not.
+    base: ObjectId,
+    /// Why the saves and the copy disagree, if they do: nothing is sent,
+    /// kept or moved until the pilot decides, by `start_again` (#414).
+    disagreement: Option<String>,
+    /// Why a journaled write could not be finished, if it could not.
+    unfinished: Option<Error>,
+}
+
+impl Saves {
+    /// Whether the branch is still where `start_again` was moving it off,
+    /// whose saves are to be planned again: what it shows is not to be read,
+    /// or planned on.
+    fn shows_dropped(&self) -> bool {
+        let journal = self.record.journal.as_ref();
+        journal.is_some_and(|journal| journal.writer == Writer::StartAgain)
+            && self.shown != self.tip
+    }
+
+    /// Where the server's branch was last fetched, unless the saves and the
+    /// copy disagree, or a journaled write is not finished: a write is
+    /// refused until then.
+    fn settled(&self) -> Result<ObjectId> {
+        if let Some(error) = &self.unfinished {
+            return Err(error.clone());
+        }
+        match (&self.disagreement, self.origin) {
+            (None, Some(origin)) => Ok(origin),
+            (why, _) => Err(Error::Other(format!(
+                "{}: start again from the server's records, or keep nothing here until then",
+                why.as_deref()
+                    .unwrap_or("where the server's branch is is not known")
+            ))),
+        }
+    }
+}
+
+/// A commit's id, as the file of saves waiting has it.
+fn commit_id(hex: &str) -> Option<ObjectId> {
+    ObjectId::from_hex(hex.as_bytes()).ok()
+}
+
+/// The same, refused if it is not one.
+fn unread(hex: &str) -> Result<ObjectId> {
+    commit_id(hex).ok_or_else(|| {
+        Error::Other("the saves waiting here can't be read: a commit's id".to_string())
+    })
+}
+
+fn journal(
+    writer: Writer,
+    branch: ObjectId,
+    origin: ObjectId,
+    undo: Option<Vec<Entry>>,
+) -> Journal {
+    Journal {
+        writer,
+        branch: branch.to_string(),
+        origin: origin.to_string(),
+        undo,
+        carried: None,
+    }
+}
+
+/// Move `refs/remotes/origin/<branch>`, then the branch, where they are not
+/// at these already.
+fn move_refs(repo: &Repository, branch: &str, origin: ObjectId, to: ObjectId) -> Result<()> {
+    if repo.at_ref(&server_ref(branch))? != Some(origin) {
+        repo.set_ref(&server_ref(branch), origin)?;
+    }
+    step("origin moved");
+    if repo.at(branch)? != Some(to) {
+        repo.set_branch(branch, to)?;
+    }
+    Ok(())
+}
+
+/// A point between two writes, where the tests stop a write as a kill would.
+#[cfg(test)]
+fn step(point: &str) {
+    testing::stop_at(point);
+}
+
+#[cfg(not(test))]
+fn step(_: &str) {}
+
+fn waiting_save(save: &Entry) -> WaitingSave {
+    WaitingSave {
+        id: save.id.clone(),
+        act: save.act.clone(),
+        saved: save.saved.seconds,
+        committed: save.commit.is_some(),
+    }
+}
+
+/// Whether a commit is `from` or behind it.
+fn reaches(repo: &Repository, from: ObjectId, commit: ObjectId) -> Result<bool> {
+    Ok(!reached(repo, from, &BTreeSet::from([commit]), None)?.is_empty())
+}
+
+/// Of these commits, those that are `from` or behind it. What is behind
+/// `stop` is not looked at, and nothing more once all are found.
+fn reached(
+    repo: &Repository,
+    from: ObjectId,
+    commits: &BTreeSet<ObjectId>,
+    stop: Option<ObjectId>,
+) -> Result<BTreeSet<ObjectId>> {
+    let wanted: BTreeSet<_> = commits.iter().filter(|id| repo.has(**id)).collect();
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut next = vec![from];
+    while found.len() < wanted.len() {
+        let Some(at) = next.pop() else { break };
+        if !seen.insert(at) {
+            continue;
+        }
+        if wanted.contains(&at) {
+            found.insert(at);
+        }
+        if Some(at) != stop {
+            next.extend(repo.commit(at)?.1);
+        }
+    }
+    Ok(found)
+}
+fn moved_on() -> Error {
+    Error::MovedOn("the repository has changed elsewhere since it was fetched".to_string())
+}
+
+/// Ask something of the server at `url`, with this token, which is in no error
+/// that comes of it.
+fn reach<T>(url: &str, token: &str, ask: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    Connection::new(url, token)
+        .and_then(|mut connection| ask(&mut connection))
+        .map_err(|error| error.without(token))
+}
+
+/// What git itself refused, of a request that is no push.
+fn not_a_push(error: Error) -> Error {
+    match error {
+        Error::NotTaken(why) => Error::Other(why),
+        error => error,
+    }
+}
+
+/// Where the server's branch is now, or None if it has none by that name.
+fn remote_branch(url: &str, token: &str, branch: &str) -> Result<Option<ObjectId>> {
+    let refs = reach(url, token, |connection| {
+        Refs::ask(connection, Service::Fetch)
+    });
+    Ok(refs.map_err(not_a_push)?.at(branch))
+}
+
+/// Fetch a branch's commits, or without one the server's own branch's, unless
+/// they are here already, and change nothing that shows. Answers which branch
+/// and where it is, or None if the server has none.
+fn fetch(
+    repo: &Repository,
+    url: &str,
+    token: &str,
+    branch: Option<&str>,
+    on_progress: Progress,
+) -> Result<Option<(String, ObjectId)>> {
+    let fetched = reach(url, token, |connection| {
+        let refs = Refs::ask(connection, Service::Fetch)?;
+        let branch = match branch {
+            Some(branch) => Some(branch),
+            None => refs.default_branch()?,
+        };
+        let Some(branch) = branch else {
+            return Ok(None);
+        };
+        let Some(there) = refs.at(branch) else {
+            return Ok(None);
+        };
+        if !repo.has(there) {
+            let here = repo
+                .at(branch)?
+                .map_or(Ok(Vec::new()), |at| behind(repo, at))?;
+            protocol::fetch(connection, &refs, repo, there, &here, on_progress)?;
+        }
+        Ok(Some((branch.to_string(), there)))
+    });
+    fetched.map_err(not_a_push)
+}
+
+/// A commit, and fewer and fewer of those behind it, for the server to find one
+/// that it has: the first will do, unless its branch was put back or rewritten.
+fn behind(repo: &Repository, commit: ObjectId) -> Result<Vec<ObjectId>> {
+    const FARTHEST: usize = 1024;
+    let mut found = Vec::new();
+    let mut next = Some(commit);
+    for distance in 0..=FARTHEST {
+        let Some(commit) = next else { break };
+        if distance == 0 || distance.is_power_of_two() {
+            found.push(commit);
+        }
+        let (_, parents, _) = repo.commit(commit)?;
+        next = parents.first().copied();
+    }
+    Ok(found)
+}
+
+/// Push a commit as the branch, if the server's is still at `base`.
+fn push(
+    url: &str,
+    token: &str,
+    branch: &str,
+    base: ObjectId,
+    commit: ObjectId,
+    made: &[pack::Made],
+) -> Result<()> {
+    let answer = reach(url, token, |connection| {
+        protocol::push(connection, branch, base, commit, made)
+    });
+    let refused = match answer {
+        Ok(Answer::Taken) => return Ok(()),
+        Ok(Answer::MovedOn) => return Err(moved_on()),
+        Ok(Answer::Refused(why)) => Error::NotTaken(why).without(token),
+        // A token that may not write, or no longer may.
+        Err(Error::TokenRefused(why)) => return Err(Error::NotTaken(why)),
+        Err(error) => return Err(error),
+    };
+    // The server refuses an update for many reasons, one of them that the branch
+    // moved while the push was under way. Not known to have moved (it could not
+    // be asked), it is taken as refused.
+    match remote_branch(url, token, branch) {
+        Ok(now) if now == Some(commit) => Ok(()),
+        Ok(now) if now != Some(base) => Err(moved_on()),
+        _ => Err(refused),
+    }
+}
+
+/// Have the copy read as a commit of the server's, once all its files are known
+/// to be readable here. It is noted as where the server's is, then moving the
+/// branch is the one step that shows (`update`).
+fn show(repo: &Repository, branch: &str, commit: ObjectId) -> Result<()> {
+    files::read(repo, commit, "**")?;
+    repo.set_ref(&server_ref(branch), commit)?;
+    repo.set_branch(branch, commit)
+}

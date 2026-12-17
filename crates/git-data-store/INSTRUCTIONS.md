@@ -1,0 +1,334 @@
+# The git copy on the device
+
+`GitStore` keeps the pilot's data repository as a bare git copy in a directory, and does
+what the page's `FileStore` promises (`web/src/git/files.ts`; `web/src/git/instructions.md`),
+for the app and the local server (#394). It is plain Rust: a host wraps it, and the rules can
+be run beside it later (#120). `FileStore` is not the permanent boundary.
+
+- `src/lib.rs`: the store. `src/files.rs`: reading one commit's files. `src/save.rs`: what a
+  save adds to git's storage, and what a server lacks of commits made here. `src/waiting.rs`:
+  the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
+  and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
+  said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
+  `src/packing.rs`: packing what saves leave loose. `src/transport.rs`: how that reaches the
+  server.
+- **It only moves bytes.** Patterns and the changeset are `pilot-logbook-json`'s.
+- **There are no plain files**: no checkout and no index. Records are read from git's
+  storage, so nothing outside the copy can be reached by what the repository holds. To look
+  at them: `git -C <root>/copy show main:<path>`.
+- **Only ordinary files are stored files.** A link or a submodule is not read or listed. A
+  write takes a link's place, and one beneath it is refused.
+
+## One step shows a change
+
+What is read is the commit that the copy's one branch is at: the logbook here, which is the
+server's branch and the saves kept here and not yet sent. Where the server's branch was last
+fetched is a second ref, `refs/remotes/origin/<branch>`. A refresh and a save put what they
+bring in git's storage, beside what is there, and move the branch last. So one that fails or
+is killed, on a full disk too, leaves the logbook as it was, with nothing to undo. **Keep it
+so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`),
+`start_again`, and `GitStore::saves` finishing a write its journal names, moves the branch.**
+Where both refs move, `refs/remotes/origin/<branch>` is written first and the branch last.
+`apply` (`save`) and a fresh copy (`show`) need no journal for it: between the two the server's
+has all that is shown and nothing waits, which is a state that needs nothing put right. The
+others are journaled ("A write stopped part-way", below).
+
+- A refresh first reads every file of the commit, so that what is shown can be read. It is
+  also how a refresh with nothing to fetch finds damage.
+- `apply`'s commit is on no branch until it is pushed. One that was not is never shown, and no
+  later save takes it along, as each is made on the branch's commit. `keep`'s is shown at
+  once, and waits until it is sent.
+- **A save's objects are synced to the disk before it is pushed**, and an error of any of them
+  fails it. gitoxide says when it could not write one, but syncs nothing itself.
+- A save that was pushed is answered as kept even if the branch can't be moved then. The copy
+  reads as before it, `changed_elsewhere` says so, another save is `MovedOn`, and the next
+  refresh shows it. Saves that `send` sent and could not note wait until the next refresh
+  finds them on the server, and are not sent again.
+
+## What holds
+
+- **What is shown is the server's, and the saves kept here.** `apply` is a commit and a push,
+  and what it did not push is never shown; it is refused while saves wait. `keep` is a commit
+  here, then a push of every save waiting. Nothing is merged, and nothing is pushed by force:
+  a send names where the server's branch was last fetched as where it must still be, and is
+  `MovedOn` without asking if the waiting commits are not on that.
+- **`MovedOn` only when the branch is known not to be where the copy is.** The server says
+  where it is before anything is sent, and the push names that as where the branch must still
+  be. It is asked again when it refuses the branch's update.
+- **The settings' address is the only one git goes to.** The machine's and the user's git
+  configuration is not read, the copy's own says only whose copy it is (a save over one that
+  would have git push elsewhere is refused), and a redirect must keep the scheme, host and
+  port. An address with a user name or a password in it is refused, as git would write it to
+  the disk. So is one with `http://`, but to this machine itself (a local server, as the
+  tests'): the token would go in clear.
+- **The token is an argument** of each call that needs it: never kept, written, logged or in
+  an error (`reach` takes it out of the server's words).
+  It is sent as the password with the username `x-access-token` (`transport.rs`), GitHub's
+  convention. GitLab ignores the username and Gitea's source takes the password as the token,
+  so there is no username setting (read, not tried).
+- **One client uses a copy at a time, and it refreshes, reads and saves in one go.** The
+  crate relies on this and does not enforce it. A save names no version it was worked out
+  from, so one worked out before another client's refresh would be made over what that
+  brought (decided on #395).
+- **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
+  it, as `apply` does. With no copy there are no files.
+- **One process to a directory.** Within it every use of the copy waits for the others
+  (`Place::enter`), whichever path it is named by, which is what makes a `.lock` file found
+  there one left by a kill, and safe to remove. `changed_elsewhere` does not hold it
+  while it asks the server.
+
+## Damage, and an app killed during a write
+
+`Place::enter` clears up first: a copy set aside with none in its place is put back, one
+that was replaced or was being fetched is removed, and so are git's `.lock` files.
+
+Damage is met by fetching the repository again beside the copy and putting it in its place,
+which `refresh` does when git fails at what is here (`Error::Damaged`), and not at something
+of the system's, such as a full disk: `error.rs` tells them by the kind of the `io::Error`
+gitoxide hands on. A pack that it can't open it passes over, and then finds its objects
+missing: `Repository::missing` opens each, so that the system's reason is the one given. A
+repository with no commit never takes the place of files that are here. Everything read is
+checked against its id (`Repository::read`), as gitoxide does not do so itself. A save that
+meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
+history behind the last commit. Until then what could be read still can.
+
+Only a save's objects, a pack of the copy's own, the two refs and the file of saves waiting
+are synced to the disk. What else a power cut damages is fetched again. A copy that is
+replaced takes the commits of the saves waiting in it along: those the server has are then
+sent, and the others are to be planned again (`replace`). **A commit waiting here made on one
+that is not here is damage** (`GitStore::saves`), as with a pack whose index is gone: a save
+whose own commit is not here is told by that commit alone.
+
+The two limits recorded on #120 on 2026-12-14 for #398's store do not hold for this one
+(#412): `damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept` removes, empties,
+cuts in half and flips a bit of each file of a copy with two saves waiting, one in a pack of
+its own and one loose. No read hangs, none is taken for the system's fault, and refreshing
+mends each, with each save sent, or planned again and sent, once. A cut-off object is read to
+its end and refused by gitoxide (`loose/find.rs`, and a pack's own checks), not read for ever.
+
+**What saves leave loose is packed now and then** (`packing.rs`), so that the copy stays
+well under Android's 25 MB for an app's backup (#120): a save leaves each directory it changed
+whole, about 80 KB a flight logged at 2,000 flights. Once there are `LOOSE` (256, about 30
+saves) loose objects, `apply` and `keep` pack them, each directory as how it differs from the
+one at its path in the commit before, no more than 50 deep. The pack is written apart
+(`packing`, beside the copy), synced, and put in place, the pack before its index, and only
+then are the loose objects removed: stopped anywhere, each object is loose, packed or both,
+so it needs no journal. One that can't be read is left loose. At 2,000 flights the copy was
+0.8 MB fetched; after 300 saves, 3.2 MB packed against 24.2 MB not, and after 500, 5.0 MB
+against 41.5 MB (sizes of the files; #412). Packing took about 70 ms of a save, once in 32.
+
+## Saves kept here, and sent later (#120)
+
+`keep` commits here first, then pushes; every failure after the commit leaves the save
+waiting, and it is shown. `send` pushes every save waiting in one push, forward only.
+`waiting` says what waits, and when the server's branch was last fetched and last held
+everything. `keep` with no token (the page has none: a sign-in ended, or not renewed offline)
+commits here and sends nothing. `sent_already` drops a save to be planned again whose
+records the page found on the server already, by the ids its act made once (#413): the store
+can't tell that by commits where the server has the save by another, as after a `replace`
+that followed a push in doubt. It writes the file alone, so it needs no journal. `start_again`, after a refresh that found the server's branch elsewhere, drops
+the waiting commits and keeps the saves (but those the server's branch has, as last fetched,
+which were sent), to be planned again by the page from the records then
+shown and kept again by `keep`, naming each. Nothing else moves the branch off commits the
+server's branch lacks. A save planned again is authored when it was first
+saved, and committed when it is planned again; one with nothing in its way is pushed as it was
+committed here. A refresh never drops a save: they stay shown on what they were made on until
+sent or started again, but those the server turns out to have already are shown as its.
+
+**What each save did is kept beside the copy**, in `waiting.json`, as the page's JSON, which
+the store does not read: so that it outlives a copy that is replaced, and goes into a phone's
+backup with it. It is the store's own file, not the logbook's records:
+
+```json
+{
+  "version": 1,
+  "repository": "<the settings' address>",
+  "fetched": 1765800000,
+  "backed_up": 1765800000,
+  "saves": [
+    { "id": "<its first commit's id>", "saved": { "seconds": 1765800000, "offset": 36000 },
+      "commit": "<its commit here, or null while it is to be planned again>", "act": "<the page's JSON, as text>" }
+  ],
+  "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
+  "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
+               "carried": { "write": "send", "branch": "<commit>", "origin": "<commit>" } }
+}
+```
+
+Times are in seconds since 1970; `offset` is from UTC, as git keeps it. **A later version reads
+an older one by its `version`**, through a migration it adds to `waiting.rs`, and writes its
+own; one written by a later version is refused, and never written over. No file, as with a
+copy made before saves were kept here, is none waiting. A copy with no
+`refs/remotes/origin/<branch>` is taken to be the server's only if it was made before saves
+were kept here: no save waits, there is no file, and the copy has no `keeps-saves` in it, which
+every copy fetched since has (and one taken up is given). Any other is a disagreement, as the
+file and the ref may both have been lost with saves unsent. `journal` is left out when there
+is none, `undo` for any but `keep` and `replace`, and `carried` for any but a `replace` written
+over an unfinished journal. `unconfirmed` is left out when there is none: it is the push a send makes, from
+the server's `base` to its `tip`, written just before it, and `start_again` is refused while it
+is there (#412); `waiting` says so (`in_doubt`), for the page to tell the pilot (#426). A push that git's wait gave up on may still land, but only while the server's
+branch is at `base`: the push names it as where the branch must be, and is never forced, so
+git refuses it once the branch is anywhere else. So it is cleared by that send's own journal,
+by a later send that is taken, and by a refresh, or a fresh copy, that finds the server's
+branch anywhere but `base`: at `tip` or past it, the saves were sent, and anywhere else the
+push will never land. A refresh that finds it at `base` keeps it, and `start_again` says to
+refresh, or send the saves again.
+
+**Another repository's file.** The address is compared as `same_repository` (`waiting.rs`)
+does, so `…/log`, `…/log/` and `…/log.git` are one repository, as are addresses differing only
+in the case of the scheme and the host; the path's case is kept, as servers differ in it. The
+copy's address (`Repository::is_of`) is compared the same way. Another repository's file is
+read as none if nothing waits in it, and **refused if anything does**, by every call that reads
+it, a refresh too, so that it is never written over: signing out (`forget_copy`) drops it, or
+the pilot names that repository again. The refusal points to naming it again, not to signing
+out, which the page lets the pilot do only once they confirm the saves will be lost (#425).
+
+### A write stopped part-way: the journal
+
+The file and the refs can't be written as one. So **each write of more than one step first
+writes the file with the saves as it will leave them and a `journal` entry**: which write it
+is, the commits the branch and `refs/remotes/origin/<branch>` are to be at, and, for a write that
+is undone, the saves as they were. It then moves the refs, and writes the file again without
+the entry. Every call first puts right a write its journal names (`GitStore::saves`,
+`Record::settle`; `read`, `list` and `version` too, before they read):
+
+| Write | Its steps, after the journal | A stopped one is |
+|---|---|---|
+| `keep` | the branch to the new commit | finished if the branch is at it, and undone if not: the save was not made, or one planned again is to be planned again still |
+| `send` (after the push) | the server's ref to the newest save | finished |
+| `start_again` | the branch to the server's ref | finished, before anything is read, planned or kept on it |
+| a refresh (`update`) | the server's ref to what was fetched, then the branch to it, unless saves still wait on what is shown | finished |
+| `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not: the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
+
+- `keep` tells a branch that moved and was not synced from one that did not move by reading
+  it again: one that moved is a save made, and the failure is only logged.
+  Where it can't be read again, `keep` fails and leaves its journal, for the next use to
+  settle by where the branch is then.
+- `send` writes only `unconfirmed` before its push. Stopped before the journal, or with the
+  journal not written, the saves still wait: the next send is `MovedOn`, as the server is at
+  them, the next refresh finds them there, and until it has, `start_again` is refused, as it
+  would hand them back to be sent twice. A `MovedOn` does not clear it: the push may have
+  landed, and only a refresh says which.
+- A refresh's journal holds what it worked out from what it fetched: the saves the server
+  has (`reached`) are sent, those whose commits were not here and it lacks are to be planned
+  again, and the branch moves to the server's only if none still waits on it. The order
+  matters: the other way round, a save planned again and sent, then built on by another
+  device, would be on neither ref, and be sent twice.
+- `replace` with nothing waiting writes the file only after the copy is in place, for when it
+  was fetched. A journal the old copy did not finish is settled first, in what the `replace`
+  journal leaves, and carried in it: so it is never finished on the new copy, and is put right
+  on the old one if the copy did not move. A replace that fails puts the file back as it was.
+
+**Nothing else is put right.** With no journal, the file and the copy agree where the saves
+whose commits are here are those on the branch, one on the other (they are sendable if the
+first is on the server's ref, and `MovedOn` if not, as after the server's branch was put back
+by force); or, with none, where the server's ref has all that is shown. **Anything else is
+said, in `Waiting::disagreement`, and nothing is moved or dropped**: a file brought back from a
+backup older than the copy, or none, or a server's ref that is gone from a copy made since
+saves were kept here. Then
+`keep`, `send` and `apply` are refused, a refresh only notes where the server's branch is, reads
+show the branch as it is, and the pilot decides: the page's Back up now starts again (#426).
+`start_again` is the way out: it drops
+what is shown since the server's ref, and hands back the saves the file names, but for those
+whose commits the server's ref has: they were sent, and are dropped. The acts of commits no
+save names are in no record, so they are not handed back.
+
+**A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone) still has
+the saves the file names: `waiting` answers them, with that the copy can't be read as the
+disagreement, so that nothing is taken to be backed up and dropped by signing out. A refresh
+replaces the copy, and they are then to be planned again, or sent.
+
+**A save whose commit is not here at all** (it went with a copy that was replaced, or a backup
+of the file is newer than the copy's) waits, committed, for the next refresh, which says whether
+the server has it. Until then `waiting` lists it as committed, `send` sends the rest, and
+`start_again` leaves it as it is, as it may have been sent.
+
+**Where the disk will not let a journal be finished**, what is answered is as it would leave
+it, with a warning, and it is tried again at each use. Until it is finished every write but
+`start_again` is refused with the disk's error. Reads are refused only while the branch shows
+what `start_again` dropped. `start_again` writes its own journal over it, and works.
+
+The tests stop each write at each point between its steps (`step`, and `testing::stopped_at`),
+and then do what the app does when it starts again: a read, then `waiting`.
+
+Journal anything new that writes more than one of them.
+
+## The transport
+
+git's smart HTTP is carried by `reqwest`, with the version and TLS of the app's HTTP plugin
+(the reasons are in `Cargo.toml`). Traps:
+
+- An error raised while reading a pack passes through gitoxide inside an `io::Error`, and
+  `error.rs` finds it there. What turns an error into text on the way loses which it was.
+- `reqwest::blocking` panics within tokio, where Tauri runs a command: the transport has a
+  network thread of its own.
+- What is limited is each wait, not the whole, and a wait is longer while a push may still be
+  in buffers. A request given up is cut off, so that the server can't take it for a whole one.
+- **On iOS the TLS is the system's**, and its errors are told apart by the codes in
+  pilot-logbook-tauri#56. That code is tested on those codes as text; it has not run on iOS.
+
+## gitoxide, and what is ours
+
+Its smaller crates are used, and not `gix`, which brings those that start programs
+(credential helpers, filters, ssh) and that read the machine's configuration. They are of one
+release of gitoxide, and are taken up together: a new one, about each month, has a new minor
+version of nearly every crate, and can change what is used here.
+
+gitoxide has no push, so `protocol.rs` and `pack.rs` are ours. The fetch is too, over the same
+few functions: its own (`gix-protocol`) brings its transports and `gix-command`. Keep to what
+is needed:
+
+- **Version 0 of the protocol**, which every server speaks, and a push has no other than.
+- **One round**: a fetch names what it wants and a few commits that are here, and is done.
+  Packs are read, checked and indexed by `gix-pack`.
+- **One branch, forward only.** Nothing can make a push by force, or of another ref.
+- **A save's pack is thin**: a directory that changed is sent as how it differs from the one
+  before it, which the server has. The server checks each object against its id, so one that
+  were made wrongly would be refused. What is alike at the two ends is left out, and no
+  more: a record added sends little, and one renamed sends most of a large directory.
+
+### What to watch for in a release
+
+Each is something the store does itself because gitoxide does not, with the change in
+gitoxide that would let it go. The trial is #401, with its report on #403.
+
+| Ours | Where | What would let it go |
+|---|---|---|
+| **The push**, and **the fetch** | `protocol.rs`, `pack.rs` | A push in gitoxide (it has none). For the fetch, `gix-protocol` without its transports and `gix-command` (the trial found it brings both, and the store wants no program started) |
+| **Syncing to the disk** | `Repository::set_ref`, `sync` (`repository.rs`), `save.rs` | gitoxide syncing what it writes (objects, their directories, refs and locks). It syncs nothing now, so a save's objects and the branch are synced here |
+| **Checking an object against its id when it is read** | `Repository::read` (`verify_checksum`) | `gix-odb` doing it when it finds an object. The trial found that git reads some damage as something else |
+| **A pack that can't be opened** | `Repository::missing` (`repository.rs`) | `gix-odb` failing, and not only logging, when it can't open a pack. The store opens each pack itself when an object is not found, so that the system's reason is the one given |
+| **Damage told apart from the system's fault** | `is_the_systems` (`error.rs`) | Errors of gitoxide's that say which it is, and not only an `io::Error`'s kind (some are of the system's without its number). Any change in the kinds of error a read or a write makes needs the tests of damage again (the trial also tried 319 cases by hand, on #403) |
+| **Packing what saves leave loose** | `packing.rs`, `write_own` (`pack.rs`) | A repack in gitoxide (it has no `gc`) that writes a pack of loose objects with deltas, and syncs it. Ours finds what each directory differs from by its path in the commit before, and writes the first of each path in a pack whole |
+| **The thin pack** | `difference` and `write` (`pack.rs`) | A pack writer in gitoxide that makes thin packs. Ours leaves out only what is alike at the two ends of a directory: a renamed record sends most of a large directory (the trial: 38 to 55 KB at 2,000 flights, against 1 KB for a record added). Comparing entry by entry would send both changes alone |
+| **The Rust version** | `rust-version` in `rust/git/Cargo.toml` and `rust/local-server/Cargo.toml` (1.95), against the workspace's (1.86) | gitoxide's `rust-version` is 1.95 now (`gix-odb` 0.88, `gix-pack` 0.78 and the rest). A release that asks for more raises the two crates' alone, and the toolchain here and in CI. Do not raise the workspace's for it: the page's crates keep to 1.86 |
+
+Nothing here is a reason to take a release earlier. A new release is a reason to look.
+
+### Looking at a release
+
+- **Where.** Releases are at https://github.com/GitoxideLabs/gitoxide/releases (a tag of the
+  program, `vX.Y.Z`, and one of `gix`, with a note of what the crates in it changed). Each
+  crate keeps its own `CHANGELOG.md` in its folder of that repository (`gix-odb/CHANGELOG.md`,
+  `gix-pack/CHANGELOG.md`, `gix-protocol/CHANGELOG.md`, and the others `Cargo.toml` names),
+  and the repository has one of its own at the top.
+- **Which version is the newest:** `cargo search gix-odb --limit 1`, and the same for each
+  `gix-` crate in `Cargo.toml`. They are of one release, so one is enough to see that there
+  is a new one; `cargo info gix-odb` says its `rust-version`.
+- **What to read:** the changelogs of the crates the store names, for each row of the table:
+  a push, the fetch, syncing, a checked read, a pack that can't be opened, a kind of error, a
+  thin pack, and `rust-version`. Also what is breaking in the crates' interfaces, as most
+  versions are.
+- **What to do with it.** Take the new versions up together, in a pull request of their own,
+  with `make check-all` (the tests of damage and of a full disk are in it). Open an issue on
+  the board for each row that can now go, and one for a change that the store needs to
+  follow. A release with nothing on the list needs nothing but the pull request. The
+  vulnerability check (`make rust-audit`, in `make check-all`) looks at what is taken as well.
+
+## Tests
+
+`make rust-test` runs them against `git http-backend` behind a small server
+(`src/testing.rs`), so they need `git`; `ring` is built from source, which needs a C
+compiler. They are within the crate, so that shorter waits and a certificate of their own
+need no way in from outside. The kills are real: a test starts its own program again and
+ends it part-way. The full disk is a limit on a file's size, set on such a program alone.

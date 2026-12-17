@@ -1,0 +1,257 @@
+//! The copy's git repository on the disk, through gitoxide: its one branch, and
+//! its objects. Nothing of git's configuration is read but the copy's own, and
+//! that only for whose copy it is.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::{io, vec};
+
+use gix_hash::ObjectId;
+use gix_lock::acquire::Fail;
+use gix_object::{CommitRef, Exists, Find, Kind, TreeRef, Write};
+use gix_pack::cache::lru::MemoryCappedHashmap;
+use gix_ref::store::WriteReflog;
+use gix_ref::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+use gix_ref::{FullName, Target};
+
+use crate::waiting::same_repository;
+use crate::{head, Error, Result};
+
+pub(crate) const SHA1: gix_hash::Kind = gix_hash::Kind::Sha1;
+
+/// How many bytes of a pack's objects are held while others are read.
+const CACHED: usize = 16 << 20;
+
+pub(crate) struct Repository {
+    directory: PathBuf,
+    pub objects: gix_odb::Handle,
+    refs: gix_ref::file::Store,
+}
+
+impl Repository {
+    pub fn open(directory: &Path) -> Result<Repository> {
+        let mut refs = gix_ref::file::Store::at(directory.to_path_buf(), SHA1);
+        // There is no log of where the branch was, which nothing reads.
+        refs.write_reflog = WriteReflog::Disable;
+        // Given, or it asks for the process's own, which can be gone.
+        let options = gix_odb::store::init::Options {
+            current_dir: Some(directory.to_path_buf()),
+            ..Default::default()
+        };
+        let mut objects = gix_odb::at_opts(directory.join("objects"), SHA1, None, options)
+            .map_err(Error::over_the_copy)?;
+        // In a pack most objects are kept as how they differ from another.
+        // Reading them all takes several times as long without this.
+        objects.set_pack_cache(|| Box::new(MemoryCappedHashmap::new(CACHED)));
+        Ok(Repository {
+            directory: directory.to_path_buf(),
+            objects,
+            refs,
+        })
+    }
+
+    /// Make one that is bare, with no commit, and note whose copy it is.
+    pub fn init(directory: &Path, url: &str) -> Result<Repository> {
+        for part in ["objects/info", "objects/pack", "refs/heads"] {
+            fs::create_dir_all(directory.join(part))?;
+        }
+        let mut origin = gix_config::File::default();
+        origin
+            .set_raw_value_by("remote", "origin", "url", url)
+            .map_err(|error| Error::Other(error.to_string()))?;
+        let core = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
+        fs::write(directory.join("config"), format!("{core}{origin}"))?;
+        let repo = Repository::open(directory)?;
+        repo.set_head("main")?;
+        Ok(repo)
+    }
+
+    pub fn set_head(&self, branch: &str) -> Result<()> {
+        let head = format!("ref: {}\n", head(branch));
+        Ok(fs::write(self.directory.join("HEAD"), head)?)
+    }
+
+    /// Whether this is a copy of the repository at an address (`.git` or not,
+    /// `same_repository`), and git would
+    /// have it so: the copy's own configuration can have git take one address
+    /// for another (`insteadOf`).
+    pub fn is_of(&self, url: &str) -> bool {
+        self.config().is_ok_and(|config| {
+            let origin = config.raw_value_by("remote", "origin", "url");
+            origin.is_ok_and(|origin| {
+                std::str::from_utf8(&origin).is_ok_and(|origin| same_repository(origin, url))
+            }) && !rewritten(&config, url, "insteadOf")
+        })
+    }
+
+    /// The same, of where git would push. Nothing here goes anywhere but to the
+    /// settings' address, but a copy that says otherwise was not left so by us.
+    pub fn pushes_to(&self, url: &str) -> Result<bool> {
+        Ok(!rewritten(&self.config()?, url, "pushInsteadOf"))
+    }
+
+    fn config(&self) -> Result<gix_config::File> {
+        let path = self.directory.join("config");
+        Ok(gix_config::File::from_path_no_includes(
+            path,
+            gix_config::Source::Local,
+        )?)
+    }
+
+    /// The branch the copy is on.
+    pub fn branch(&self) -> Result<String> {
+        let head = self.refs.try_find("HEAD")?.map(|head| head.target);
+        let branch = match &head {
+            Some(Target::Symbolic(name)) => name.as_bstr().strip_prefix(b"refs/heads/"),
+            _ => None,
+        };
+        branch
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .map(str::to_string)
+            .ok_or_else(|| Error::Damaged("the copy here is not on a branch".to_string()))
+    }
+
+    /// The commit a branch is at.
+    pub fn at(&self, branch: &str) -> Result<Option<ObjectId>> {
+        self.at_ref(&head(branch))
+    }
+
+    /// The commit a ref is at, by its full name.
+    pub fn at_ref(&self, name: &str) -> Result<Option<ObjectId>> {
+        let found = self.refs.try_find(name)?;
+        match found.map(|found| found.target) {
+            Some(Target::Object(id)) => Ok(Some(id)),
+            None => Ok(None),
+            Some(Target::Symbolic(_)) => {
+                Err(Error::Damaged(format!("the copy's {name} is at no commit")))
+            }
+        }
+    }
+
+    /// Move the branch, or make it: in one step, and synced to the disk, as
+    /// gitoxide syncs nothing itself.
+    pub fn set_branch(&self, branch: &str, commit: ObjectId) -> Result<()> {
+        self.set_ref(&head(branch), commit)
+    }
+
+    /// The same, of a ref by its full name.
+    pub fn set_ref(&self, name: &str, commit: ObjectId) -> Result<()> {
+        let edit = RefEdit {
+            change: Change::Update {
+                log: LogChange {
+                    mode: RefLog::AndReference,
+                    ..Default::default()
+                },
+                expected: PreviousValue::Any,
+                new: Target::Object(commit),
+            },
+            name: FullName::try_from(name).map_err(|error| Error::Other(error.to_string()))?,
+            deref: false,
+        };
+        let prepared =
+            self.refs
+                .transaction()
+                .prepare([edit], Fail::Immediately, Fail::Immediately)?;
+        // What the ref is to hold is in git's lock on it, which takes its
+        // place. There is none if it is there already.
+        match File::open(self.directory.join(format!("{name}.lock"))) {
+            Ok(lock) => lock.sync_all()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        prepared.commit(None)?;
+        // The directories it is in, which it may have made.
+        let mut directory = self.directory.join(name);
+        while directory.pop() && directory != self.directory {
+            sync(&directory)?;
+        }
+        Ok(())
+    }
+
+    pub fn packs(&self) -> PathBuf {
+        self.directory.join("objects/pack")
+    }
+
+    pub fn has(&self, id: ObjectId) -> bool {
+        self.objects.exists(&id)
+    }
+
+    /// An object's contents, known to be what its id says: git reads what is
+    /// damaged in some ways as something else.
+    pub fn read<'a>(&self, id: ObjectId, kind: Kind, into: &'a mut Vec<u8>) -> Result<&'a [u8]> {
+        let found = self
+            .objects
+            .try_find(&id, into)?
+            .ok_or_else(|| self.missing(id))?;
+        if found.kind != kind {
+            return Err(Error::Damaged(format!("git's object {id} is no {kind}")));
+        }
+        found.verify_checksum(&id)?;
+        Ok(found.data)
+    }
+
+    /// Why an object is not found. gitoxide passes over a pack that it can't
+    /// open, and says so only in its log: that can be the system's fault.
+    pub(crate) fn missing(&self, id: ObjectId) -> Error {
+        let opened = fs::read_dir(self.packs())
+            .and_then(|mut files| files.try_for_each(|file| File::open(file?.path()).map(drop)));
+        match opened {
+            Ok(()) => Error::Damaged(format!("git's object {id} is missing")),
+            Err(error) => Error::over_the_copy(error),
+        }
+    }
+
+    /// The tree of a commit's files, the commits it was made on, and its
+    /// message.
+    pub fn commit(&self, id: ObjectId) -> Result<(ObjectId, Vec<ObjectId>, String)> {
+        let mut data = Vec::new();
+        let commit = CommitRef::from_bytes(self.read(id, Kind::Commit, &mut data)?, SHA1)?;
+        let message = String::from_utf8_lossy(commit.message).into_owned();
+        Ok((commit.tree(), commit.parents().collect(), message))
+    }
+
+    /// What a directory of a commit's holds.
+    pub fn tree(&self, id: ObjectId) -> Result<vec::IntoIter<gix_object::tree::Entry>> {
+        let mut data = Vec::new();
+        let tree = TreeRef::from_bytes(self.read(id, Kind::Tree, &mut data)?, SHA1)?;
+        Ok(tree.into_owned().entries.into_iter())
+    }
+
+    /// Put an object in git's storage, where nothing shows it. It is not synced
+    /// to the disk until `sync`.
+    pub fn write(&self, kind: Kind, data: &[u8]) -> Result<ObjectId> {
+        Ok(self.loose().write_buf(kind, data)?)
+    }
+
+    /// Have the disk hold these objects, each in a file of its own as `write`
+    /// left it, so that a power cut can't take them from under the branch.
+    pub fn sync(&self, ids: impl Iterator<Item = ObjectId>) -> Result<()> {
+        let objects = self.loose();
+        let mut directories = BTreeSet::from([self.directory.join("objects")]);
+        for id in ids {
+            let path = objects.object_path(&id);
+            File::open(&path)?.sync_all()?;
+            directories.extend(path.parent().map(Path::to_path_buf));
+        }
+        directories.iter().try_for_each(|directory| sync(directory))
+    }
+
+    pub(crate) fn loose(&self) -> gix_odb::loose::Store {
+        gix_odb::loose::Store::at(self.directory.join("objects"), SHA1)
+    }
+}
+
+/// Have the disk hold which files a directory has.
+pub(crate) fn sync(directory: &Path) -> Result<()> {
+    Ok(File::open(directory)?.sync_all()?)
+}
+
+/// Whether a copy's configuration would have git take another address for this
+/// one, by one of the keys it has for that.
+fn rewritten(config: &gix_config::File, url: &str, key: &str) -> bool {
+    let sections = config.sections_by_name("url").into_iter().flatten();
+    let from = sections.flat_map(|section| section.values(key));
+    from.into_iter()
+        .any(|from| url.as_bytes().starts_with(&from))
+}
