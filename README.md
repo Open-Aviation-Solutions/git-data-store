@@ -42,8 +42,9 @@ the logbook's. `0.1.1` is the same code: its `git-data-store` takes
 `git-data-store-changeset` by exactly that version. `0.2.0` adds a copy started
 on the device with no repository (settings with no address, and
 `GitStore::start`), whose commits are its history until a repository is
-connected. The replay of saves made offline (`GitStore::replay`) is planned for
-`0.3.0`.
+connected. `0.3.0` adds the replay of saves made offline (`GitStore::replay`):
+each is run again through the application's own use case, over the server's
+newest files, and sent.
 
 ## Reporting a problem, and contributing
 

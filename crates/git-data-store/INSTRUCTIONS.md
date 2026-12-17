@@ -11,7 +11,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
-  `src/packing.rs`: packing what saves leave loose. `src/transport.rs`: how that reaches the
+  `src/packing.rs`: packing what saves leave loose. `src/replay.rs`: replaying the saves
+  waiting. `src/transport.rs`: how that reaches the
   server.
 - **It only moves bytes.** Patterns and the changeset are `git-data-store-changeset`'s,
   re-exported here. What the files mean, and what a save did, are the application's.
@@ -237,6 +238,34 @@ it, a refresh too, so that it is never written over: signing out (`forget_copy`)
 the person names that repository again. The refusal points to naming it again, not to signing
 out, which an application should let the person do only once they confirm the saves will be
 lost (pilot-logbook#425).
+
+### Replaying them (`replay.rs`, git-data-store#6)
+
+`GitStore::replay` is the loop for an application whose rules run beside the store, as settled
+on pilot-logbook#440 ("The replay loop for several writers"). It refreshes, starts again, has
+the application (`Replay`) run each save's use case again over the files as they then are, in
+order, keeps what each answers, and sends them all in one push. It goes round again only on
+`MovedOn`, up to the number of rounds it is given. **It writes nothing itself**: each step is
+one of the calls above, with its own journal, so stopped anywhere it leaves what they leave,
+and the next replay goes on from it.
+
+- **The first save that no longer fits is held, and every save after it**, which the
+  application is not asked about: each was made over files that had it. Those before it are sent.
+  A save whose changeset the store refuses is held too. The store answers that as it answers
+  a full disk (`Error::Other`), so a save the disk failed is held as well: it still waits, and
+  the next replay asks about it again.
+- **A save with nothing to do is dropped only once the push is taken.** It may have nothing to
+  do because of a save kept before it, which is here alone until then and may be held in the
+  next round.
+- **A push in doubt stops it**, as `start_again` is refused. That is the ordinary case of a
+  save kept with a token while the server could not be reached. `send` settles it, by sending
+  again, so the application sends first; if that succeeds or is `MovedOn`, it replays what
+  still waits, as `send` sends only the saves that are commits here.
+- **A disagreement stops it** before `start_again`, which would drop commits that no save names:
+  that is the person's to decide. Once they have, the application calls `start_again` itself,
+  then `replay`.
+- The copy is held while the application answers for a save, as while `refresh_if` asks, but
+  not between the steps: that one client uses a copy at a time is relied on here too.
 
 ### A write stopped part-way: the journal
 
