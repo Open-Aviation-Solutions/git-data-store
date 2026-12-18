@@ -66,8 +66,9 @@ impl Files {
     }
 
     /// The full id of the commit these are. For the branch's files, it is
-    /// worked out when asked, as each read is: the commit of an earlier read
-    /// only while the branch has not moved.
+    /// worked out when asked, as each read is, so it can be newer than an
+    /// earlier read. For `GitStore::files_at`'s `Files` it is always the
+    /// commit they are fixed to, which is what to read a save from.
     pub fn commit(&self) -> Result<String> {
         let (_, commit) = self
             .open()?

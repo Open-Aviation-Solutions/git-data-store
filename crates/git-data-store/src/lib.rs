@@ -379,10 +379,14 @@ impl GitStore {
         self.shown_files()?.version()
     }
 
-    /// The full id of the commit the branch is at when this is asked: the
-    /// `read_at` of a save made over what `read` and `list` answered only as
-    /// long as nothing moved the branch between, which the crate does not
-    /// enforce (one client uses a copy at a time).
+    /// The full id of the commit the branch is at when this is asked.
+    ///
+    /// To read for a save, ask this first, then read everything through
+    /// `files_at` of that commit. Its `Files` is fixed to that commit, so what
+    /// was read and the `read_at` sent back with the save can't differ, however
+    /// the branch moves in between. A `read_at` newer than what the person saw
+    /// would make a change from elsewhere look seen: the silent overwrite the
+    /// design exists to stop.
     pub fn commit(&self) -> Result<String> {
         let _held = self.place.enter();
         self.shown_files()?.commit()

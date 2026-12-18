@@ -225,9 +225,11 @@ from the commit its own was made on (decided on git-data-store#10, answer 2).
 **A save is read at a commit** ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)):
 `read_at` is the full id of the commit the person was shown when they made it, which an
 application asks for beside the files (`commit`, beside `version`, which is for display) and
-hands to `keep`. `commit` is a call of its own, not read with the files: it names what `read`
-and `list` answered only while nothing moved the branch between, which rests on one client
-using a copy at a time (above), as the rest of the store does. With none, it is the commit the branch is at when the save is kept. A save planned
+hands to `keep`. To read for a save, an application asks `commit` first, then reads everything
+through `files_at` of that commit: that `Files` is fixed to the commit and has public `read` and
+`list`, so what was read and the `read_at` sent back can't differ, however the branch moves in
+between. A `read_at` newer than what the person saw would make a change from elsewhere look
+seen, the silent overwrite the design exists to stop. With none, it is the commit the branch is at when the save is kept. A save planned
 again keeps the one it was first kept with, and `start_again`, a refresh and a `replace` keep
 it too; it is never worked out again. `files_at` reads the files at a commit, and answers none
 where that commit is not here. Nothing is removed from the copy's storage (`start_again` moves
