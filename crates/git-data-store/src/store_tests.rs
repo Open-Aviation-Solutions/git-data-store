@@ -11,14 +11,13 @@ use std::sync::mpsc;
 use std::thread::{self, sleep};
 use std::time::Duration;
 
-use git_data_store_changeset::Changeset;
 use tempfile::tempdir;
 
 use crate::testing::{
     digits, feed_git, fetched, git, refresh, stopped_at, store, thief, when_at, writes, Server,
     FIRST, MAY_READ, MAY_WRITE,
 };
-use crate::{forget_copy, Error, GitStore};
+use crate::{forget_copy, Changeset, Error, GitStore};
 
 const ALL: &str = "**";
 

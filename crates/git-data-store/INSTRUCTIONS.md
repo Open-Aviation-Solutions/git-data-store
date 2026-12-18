@@ -14,8 +14,9 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   `src/packing.rs`: packing what saves leave loose. `src/replay.rs`: replaying the saves
   waiting. `src/transport.rs`: how that reaches the
   server.
-- **It only moves bytes.** Patterns and the changeset are `git-data-store-changeset`'s,
-  re-exported here. What the files mean, and what a save did, are the application's.
+- **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
+  (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
+  What the files mean, and what a save did, are the application's.
 - **There are no plain files**: no checkout and no index. Records are read from git's
   storage, so nothing outside the copy can be reached by what the repository holds. To look
   at them: `git -C <root>/copy show main:<path>`.
@@ -387,7 +388,7 @@ pilot-logbook#403.
 | **Damage told apart from the system's fault** | `is_the_systems` (`error.rs`) | Errors of gitoxide's that say which it is, and not only an `io::Error`'s kind (some are of the system's without its number). Any change in the kinds of error a read or a write makes needs the tests of damage again (the trial also tried 319 cases by hand, on pilot-logbook#403) |
 | **Packing what saves leave loose** | `packing.rs`, `write_own` (`pack.rs`) | A repack in gitoxide (it has no `gc`) that writes a pack of loose objects with deltas, and syncs it. Ours finds what each directory differs from by its path in the commit before, and writes the first of each path in a pack whole |
 | **The thin pack** | `difference` and `write` (`pack.rs`) | A pack writer in gitoxide that makes thin packs. Ours leaves out only what is alike at the two ends of a directory: a renamed record sends most of a large directory (the trial: 38 to 55 KB at 2,000 records, against 1 KB for a record added). Comparing entry by entry would send both changes alone |
-| **The Rust version** | `rust-version` in `crates/git-data-store/Cargo.toml` (1.95), against `git-data-store-changeset`'s (1.86) | gitoxide's `rust-version` is 1.95 now (`gix-odb` 0.88, `gix-pack` 0.78 and the rest). A release that asks for more raises this crate's alone, and the toolchain in CI, and is breaking for a consumer built with an older one. Do not raise `git-data-store-changeset`'s for it: code compiled to wasm takes it at 1.86 |
+| **The Rust version** | `rust-version` in `crates/git-data-store/Cargo.toml` (1.95) | gitoxide's `rust-version` is 1.95 now (`gix-odb` 0.88, `gix-pack` 0.78 and the rest). A release that asks for more raises this crate's, and the toolchain in CI, and is breaking for a consumer built with an older one |
 
 Nothing here is a reason to take a release earlier. A new release is a reason to look.
 

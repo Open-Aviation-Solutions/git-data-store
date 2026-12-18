@@ -434,11 +434,10 @@ dependencies = [
 
 [[package]]
 name = "git-data-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures-util",
- "git-data-store-changeset",
  "gix-actor",
  "gix-config",
  "gix-date",
@@ -460,14 +459,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "git-data-store-changeset"
-version = "0.3.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

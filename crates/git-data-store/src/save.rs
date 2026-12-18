@@ -8,7 +8,6 @@
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use git_data_store_changeset::{Changeset, StoredFile};
 use gix_hash::ObjectId;
 use gix_object::tree::{self, EntryKind};
 use gix_object::{Commit, Kind, Tree, WriteTo};
@@ -17,7 +16,7 @@ use gix_validate::path::component;
 use crate::files::is_file;
 use crate::pack::Made;
 use crate::repository::Repository;
-use crate::{Error, Result, Settings};
+use crate::{Changeset, Error, Result, Settings, StoredFile};
 
 /// What becomes of one name in a directory.
 enum Change<'a> {

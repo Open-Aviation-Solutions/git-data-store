@@ -16,13 +16,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
-use git_data_store_changeset::{Changeset, StoredFile};
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::ServerConfig;
 use tempfile::{tempdir, TempDir};
 
-use crate::{GitStore, Settings};
+use crate::{Changeset, GitStore, Settings, StoredFile};
 
 pub const MAY_WRITE: &str = "may-write";
 pub const MAY_READ: &str = "may-read";
