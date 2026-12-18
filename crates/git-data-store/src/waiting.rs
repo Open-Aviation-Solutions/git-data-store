@@ -22,9 +22,9 @@ use crate::repository::sync;
 use crate::{Error, Result};
 
 /// The version of the file this writes. One with a later version, written by a
-/// later store, is refused and never written over; an earlier one would be
-/// read through its migration here.
-const VERSION: u32 = 1;
+/// later store, is refused and never written over; an earlier one is read
+/// through its migration here (`from_version_1`), and written as this.
+const VERSION: u32 = 2;
 
 /// The file, as it is kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,8 +110,12 @@ pub(crate) struct Entry {
     pub saved: Saved,
     /// Its commit here, or none while it is to be planned again.
     pub commit: Option<String>,
-    /// The application's, as it gave it.
-    pub act: String,
+    /// The commit it was read at: the one the person was shown when they made
+    /// it. None for a save kept by version 1, which did not note it: its base
+    /// is unknown, and none is worked out for it (decided on git-data-store#10).
+    pub read_at: Option<String>,
+    /// What it asked: the application's, as it gave it.
+    pub intent: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -173,9 +177,14 @@ impl Record {
                 "the saves waiting here were kept by a later version of the app".to_string(),
             ));
         }
-        let record: Record = serde_json::from_slice(&text).map_err(unread)?;
+        let mut record: serde_json::Value = serde_json::from_slice(&text).map_err(unread)?;
+        if version < 2 {
+            from_version_1(&mut record);
+        }
+        let record: Record = serde_json::from_value(record).map_err(unread)?;
         if same_repository(&record.repository, repository) {
             return Ok(Record {
+                version: VERSION,
                 repository: repository.to_string(),
                 ..record
             });
@@ -231,6 +240,30 @@ impl Record {
     }
 }
 
+/// Version 1's file as version 2: each save's `act` is its `intent`, and it
+/// has no `read_at`. Each save is migrated, those a journal would put back
+/// (`undo`) too, and those of the journal it `carried`.
+fn from_version_1(record: &mut serde_json::Value) {
+    fn saves(saves: Option<&mut serde_json::Value>) {
+        let saves = saves.and_then(serde_json::Value::as_array_mut);
+        for save in saves.into_iter().flatten() {
+            if let Some(save) = save.as_object_mut() {
+                if let Some(act) = save.remove("act") {
+                    save.insert("intent".to_string(), act);
+                }
+            }
+        }
+    }
+    fn journal(entry: Option<&mut serde_json::Value>) {
+        if let Some(entry) = entry {
+            saves(entry.get_mut("undo"));
+            journal(entry.get_mut("carried"));
+        }
+    }
+    saves(record.get_mut("saves"));
+    journal(record.get_mut("journal"));
+}
+
 /// Whether two addresses are of one repository: the same but for the case of
 /// the scheme and the host, a `/` at the end, and `.git` at the end, as GitHub,
 /// GitLab and Gitea serve either. The path's case is kept: servers differ.
@@ -262,7 +295,40 @@ pub(crate) fn now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::same_repository;
+    use super::{same_repository, Record};
+
+    /// Every save of version 1 is migrated: those waiting, and those a
+    /// journal, or the journal it carried, would put back.
+    #[test]
+    fn each_save_of_version_1_is_migrated() {
+        let save = |act: &str| {
+            serde_json::json!({
+                "id": act, "saved": { "seconds": 1, "offset": 0 }, "commit": null, "act": act
+            })
+        };
+        let file = serde_json::json!({
+            "version": 1, "repository": "https://example.com/data",
+            "fetched": null, "backed_up": null, "saves": [save("waiting")],
+            "journal": {
+                "write": "replace", "branch": "b", "origin": "o", "undo": [save("undone")],
+                "carried": { "write": "keep", "branch": "b", "origin": "o",
+                             "undo": [save("carried")] }
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("waiting.json");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let record = Record::read(&path, "https://example.com/data").unwrap();
+        assert_eq!(record.version, 2);
+        let journal = record.journal.unwrap();
+        let carried = journal.carried.unwrap();
+        let saves = [record.saves, journal.undo.unwrap(), carried.undo.unwrap()].concat();
+        let found: Vec<_> = saves.iter().map(|s| (&*s.intent, &s.read_at)).collect();
+        assert_eq!(
+            found,
+            [("waiting", &None), ("undone", &None), ("carried", &None)]
+        );
+    }
 
     #[test]
     fn an_address_with_git_or_a_slash_at_the_end_is_the_same() {

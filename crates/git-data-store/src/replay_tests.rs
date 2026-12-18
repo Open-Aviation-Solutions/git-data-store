@@ -27,28 +27,28 @@ struct App<'a> {
 
 impl Replay for App<'_> {
     fn replay(&mut self, files: &Files, save: &WaitingSave) -> Replayed {
-        self.asked.push(save.act.clone());
+        self.asked.push(save.intent.clone());
         if let Some(server) = self.contended {
             moves_on_before_the_next_push(server);
         }
-        if self.refuses == Some(&save.act) {
-            return Replayed::Held(format!("{} no longer fits", save.act));
+        if self.refuses == Some(&save.intent) {
+            return Replayed::Held(format!("{} no longer fits", save.intent));
         }
-        if !files.list(&save.act).unwrap().is_empty() {
+        if !files.list(&save.intent).unwrap().is_empty() {
             return Replayed::SentAlready;
         }
-        if self.writes_a_directory == Some(&save.act) {
+        if self.writes_a_directory == Some(&save.intent) {
             return adds("records");
         }
-        let changeset = match self.changes_nothing == Some(&save.act) {
+        let changeset = match self.changes_nothing == Some(&save.intent) {
             true => Default::default(),
             // What it writes is what it was made over.
-            false => writes(&[(&save.act, &files.list("*.json").unwrap().join(" "))]),
+            false => writes(&[(&save.intent, &files.list("*.json").unwrap().join(" "))]),
         };
         Replayed::Keep {
             changeset,
-            message: format!("Add {}", save.act),
-            intent: save.act.clone(),
+            message: format!("Add {}", save.intent),
+            intent: save.intent.clone(),
         }
     }
 }
@@ -65,7 +65,10 @@ fn moves_on_before_the_next_push(server: &Server) {
 fn kept(store: &GitStore, paths: &[&str]) -> Vec<String> {
     let keep = |path: &&str| {
         let save = writes(&[(path, "offline")]);
-        store.keep(None, &save, path, path, None).unwrap().save
+        store
+            .keep(None, &save, path, path, None, None)
+            .unwrap()
+            .save
     };
     paths.iter().map(keep).collect()
 }
@@ -256,7 +259,7 @@ struct Depends {
 
 impl Replay for Depends {
     fn replay(&mut self, files: &Files, save: &WaitingSave) -> Replayed {
-        if save.act == "a.json" {
+        if save.intent == "a.json" {
             self.asked += 1;
             if self.asked > 1 {
                 return self.then.clone();
@@ -264,7 +267,7 @@ impl Replay for Depends {
         } else if !files.list("a.json").unwrap().is_empty() {
             return Replayed::SentAlready;
         }
-        adds(&save.act)
+        adds(&save.intent)
     }
 }
 
@@ -327,7 +330,7 @@ struct Damages(PathBuf);
 impl Replay for Damages {
     fn replay(&mut self, _: &Files, save: &WaitingSave) -> Replayed {
         fs::remove_file(&self.0).unwrap();
-        adds(&save.act)
+        adds(&save.intent)
     }
 }
 
@@ -362,7 +365,7 @@ fn saves_made_offline_are_sent_and_then_replayed() {
         for path in ["a.json", "b.json"] {
             server.before_next_push(|| false);
             let (save, message) = (writes(&[(path, "{}")]), format!("Add {path}"));
-            let kept = store.keep(Some(MAY_WRITE), &save, &message, path, None);
+            let kept = store.keep(Some(MAY_WRITE), &save, &message, path, None, None);
             assert!(kept.unwrap().not_sent.is_some());
         }
         let mut app = App::default();

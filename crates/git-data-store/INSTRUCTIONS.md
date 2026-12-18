@@ -6,7 +6,8 @@ Rust: a host wraps it (an app, a local server), and the application's rules run 
 It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues named here as
 `pilot-logbook#…` are where what it does was decided.
 
-- `src/lib.rs`: the store. `src/files.rs`: reading one commit's files. `src/save.rs`: what a
+- `src/lib.rs`: the store. `src/files.rs`: reading one commit's files, the branch's or
+  any other here (`files_at`). `src/save.rs`: what a
   save adds to git's storage, and what a server lacks of commits made here. `src/waiting.rs`:
   the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
@@ -73,9 +74,11 @@ others are journaled ("A write stopped part-way", below).
   convention. GitLab ignores the username and Gitea's source takes the password as the token,
   so there is no username setting (read, not tried).
 - **One client uses a copy at a time, and it refreshes, reads and saves in one go.** The
-  crate relies on this and does not enforce it. A save names no version it was worked out
-  from, so one worked out before another client's refresh would be made over what that
-  brought (decided on pilot-logbook#395).
+  crate relies on this and does not enforce it. A save now keeps the commit it was read at
+  (`read_at`, below), but until the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)
+  (git-data-store#12) nothing compares it, so one worked out before another client's refresh
+  is made over what that brought (decided on pilot-logbook#395). A `Files` from `files_at` is
+  read outside the copy's lock, which this covers too.
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
   it, as `apply` does. With no copy there are no files. A copy started on the device and a
   repository's are never taken for each other (below).
@@ -91,7 +94,7 @@ it, and its commits are its history until a repository is connected. Decided on
 git-data-store#3:
 
 - **Nothing waits.** `keep` is a commit and the branch moved to it (`commit_here`), the one
-  step that shows, so it needs no journal; its act is not kept, and `waiting.json` is not
+  step that shows, so it needs no journal; its intent and `read_at` are not kept, and `waiting.json` is not
   written. `waiting` answers nothing waiting, and `start_again` nothing to plan again; but with
   no copy and a repository's `waiting.json` left, `waiting` is refused, as `start` is.
 - **`start` makes an empty first commit**, on `main`, and the saves are on it. So the branch of
@@ -178,7 +181,7 @@ waiting, and it is shown. `send` pushes every save waiting in one push, forward 
 `waiting` says what waits, and when the server's branch was last fetched and last held
 everything. `keep` with no token (the application has none: a sign-in ended, or not renewed offline)
 commits here and sends nothing. `sent_already` drops a save to be planned again whose
-records the application found on the server already, by the ids its act made once
+records the application found on the server already, by the ids its intent made once
 (pilot-logbook#413): the store
 can't tell that by commits where the server has the save by another, as after a `replace`
 that followed a push in doubt. It writes the file alone, so it needs no journal. `start_again`, after a refresh that found the server's branch elsewhere, drops
@@ -190,20 +193,22 @@ saved, and committed when it is planned again; one with nothing in its way is pu
 committed here. A refresh never drops a save: they stay shown on what they were made on until
 sent or started again, but those the server turns out to have already are shown as its.
 
-**What each save did is kept beside the copy**, in `waiting.json`, as the application's text
+**What each save asked is kept beside the copy**, in `waiting.json`, as the application's text
 (its intent: what was asked, so that it can be replayed), which the store does not read and
-each application versions itself: so that it outlives a copy that is replaced, and goes into
-a phone's backup with it. It is the store's own file, not the application's records:
+each application versions itself, with the commit it was read at (`read_at`): so that they
+outlive a copy that is replaced, and go into a phone's backup with it. It is the store's own
+file, not the application's records:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "repository": "<the settings' address>",
   "fetched": 1765800000,
   "backed_up": 1765800000,
   "saves": [
     { "id": "<its first commit's id>", "saved": { "seconds": 1765800000, "offset": 36000 },
-      "commit": "<its commit here, or null while it is to be planned again>", "act": "<the application's intent, as text>" }
+      "commit": "<its commit here, or null while it is to be planned again>",
+      "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>" }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -213,7 +218,27 @@ a phone's backup with it. It is the store's own file, not the application's reco
 
 Times are in seconds since 1970; `offset` is from UTC, as git keeps it. **A later version reads
 an older one by its `version`**, through a migration it adds to `waiting.rs`, and writes its
-own; one written by a later version is refused, and never written over. No file, as with a
+own; one written by a later version is refused, and never written over. Version 1 (0.1.0 to
+0.4.0) is read as version 2 (from 0.5.0) by `from_version_1`: each save's `act` is its
+`intent`, and it has no `read_at`, so what it was read at is not known. None is worked out
+from the commit its own was made on (decided on git-data-store#10, answer 2).
+
+**A save is read at a commit** ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)):
+`read_at` is the full id of the commit the person was shown when they made it, which an
+application asks for beside the files (`commit`, beside `version`, which is for display) and
+hands to `keep`. To read for a save, an application asks `commit` first, then reads everything
+through `files_at` of that commit: that `Files` is fixed to the commit and has public `read` and
+`list`, so what was read and the `read_at` sent back can't differ, however the branch moves in
+between. A `read_at` newer than what the person saw would make a change from elsewhere look
+seen, the silent overwrite the design exists to stop. With none, it is the commit the branch is at when the save is kept. A save planned
+again keeps the one it was first kept with, and `start_again`, a refresh and a `replace` keep
+it too; it is never worked out again. `files_at` reads the files at a commit, and answers none
+where that commit is not here. Nothing is removed from the copy's storage (`start_again` moves
+refs, and packing keeps every loose object, reachable or not), so a commit once here is still
+read after the branch moved off it, and after packing
+(`the_files_at_a_commit_are_read_after_the_branch_moved_off_it`). A copy fetched again
+(`replace`) holds only what the server sent, so a commit made here, or one the server has since
+dropped, is then none. No file, as with a
 copy made before saves were kept here, is none waiting. A copy with no
 `refs/remotes/origin/<branch>` is taken to be the server's only if it was made before saves
 were kept here: no save waits, there is no file, and the copy has no `keeps-saves` in it, which
@@ -349,7 +374,7 @@ show the branch as it is, and the person decides, through the application
 (pilot-logbook#426).
 `start_again` is the way out: it drops
 what is shown since the server's ref, and hands back the saves the file names, but for those
-whose commits the server's ref has: they were sent, and are dropped. The acts of commits no
+whose commits the server's ref has: they were sent, and are dropped. The intents of commits no
 save names are in no record, so they are not handed back.
 
 **A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone) still has
