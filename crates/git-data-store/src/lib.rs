@@ -24,6 +24,7 @@ mod protocol;
 mod replay;
 mod repository;
 mod save;
+mod three_way;
 mod transport;
 mod waiting;
 
@@ -49,6 +50,7 @@ pub use error::Error;
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
 pub use replay::{Held, Replay, Replayed, Replays, REPLAY_ROUNDS};
+pub use three_way::{three_way, Base, Compared, FieldClash};
 
 use copies::Place;
 use protocol::{Answer, Refs};
