@@ -145,10 +145,13 @@ This rests on something the store already does and will say out loud: **nothing 
 removed from the copy's object storage.** `start_again` moves a ref, `packing.rs` packs every
 loose object, reachable or not, and there is no garbage collection. So a commit a person once
 looked at can still be read by its id, whether it was the server's or a save made here since
-replayed. The one exception is a damaged copy fetched again (`replace`), which carries along
-only the waiting saves' commits. Where `read_at` can't be read, the base is unknown and the
-comparison asks whenever what is there differs from what the save asks: the safe direction,
-and rare.
+replayed. The exception is a damaged copy fetched again (`replace`, in 0.4.0): the new copy
+holds only what the server sends, the saves it has are dropped, and every save kept loses its
+commit ("the others' commits go with the old copy", as `GitStore::replace` says). So after a replace, a `read_at` that
+names a commit only the old copy had (a save made here, or one the server has since dropped
+by force) can't be read, and the base of each save read at one is lost. Where `read_at` can't
+be read, the base is unknown and the comparison asks whenever what is there differs from what
+the save asks: the safe direction.
 
 ### 2. Replay is one comparison
 
