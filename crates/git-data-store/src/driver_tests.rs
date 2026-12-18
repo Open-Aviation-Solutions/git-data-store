@@ -16,14 +16,18 @@ use crate::{three_way, Base, Compared, Error, FieldClash, Files, GitStore, REPLA
 
 /// A logbook: each log is `logs/<id>.json`, `{"landings": n}`. An intent is
 /// `{"log": id, "landings": n}`, a new log, or `{"correct": id, "landings":
-/// n}`, a correction of one. Both compare three ways.
+/// n}`, a correction of one. Both compare three ways. A log with
+/// `"confirmed": true` has had its cautions confirmed.
 #[derive(Default)]
 struct Logbook<'a> {
     /// The logs whose cautions the person is asked to confirm.
     cautions: BTreeSet<&'a str>,
     /// Logs the person changed, answering: their landings, in place of what
-    /// was asked (the answer itself is git-data-store#13's).
+    /// was asked, as `replay_apart` is given them.
     changed: BTreeMap<&'a str, u64>,
+    /// Whether it keeps what is asked without comparing, as a use case
+    /// written without the comparison would.
+    unchecked: bool,
     /// Where another writer pushes first, each time a save is replayed.
     contended: Option<&'a Server>,
     /// The intents it was asked about, in order.
@@ -53,8 +57,8 @@ impl Replay for Logbook<'_> {
             (_, Value::String(id)) => (id.as_str(), false),
             _ => panic!("not an intent: {intent}"),
         };
-        if new && self.cautions.contains(id) {
-            return ask(QuestionKind::Cautions, Vec::new());
+        if new && self.cautions.contains(id) && intent["confirmed"] != json!(true) {
+            return ask(id, QuestionKind::Cautions, Vec::new());
         }
         let landings = match self.changed.get(id) {
             Some(changed) if new => json!(changed),
@@ -66,24 +70,31 @@ impl Replay for Logbook<'_> {
             Some(files) => view(files, id).map_or(Base::Absent, Base::Present),
         };
         let now = view(now, id);
-        let keep = |record: &Value| Replayed::Keep {
+        let keep = |record: &Value, compared| Replayed::Keep {
             changeset: writes(&[(&path(id), &record.to_string())]),
             message: format!("{} {id}", if new { "Log" } else { "Correct" }),
+            compared,
         };
-        match three_way(&base, Some(&asked), now.as_ref()) {
-            Compared::Unchanged => keep(&asked),
-            Compared::Merged(record) => keep(&record),
+        if self.unchecked {
+            return keep(&asked, None);
+        }
+        let compared = three_way(&base, Some(&asked), now.as_ref());
+        let made = Some(compared.made());
+        match compared {
+            Compared::Unchanged => keep(&asked, made),
+            Compared::Merged(record) => keep(&record, made),
             Compared::AlreadyThere => Replayed::Nothing,
-            Compared::Clash(fields) if now.is_none() => ask(QuestionKind::Gone, fields),
-            Compared::Clash(fields) => ask(QuestionKind::Clash, fields),
+            Compared::Clash(fields) if now.is_none() => ask(id, QuestionKind::Gone, fields),
+            Compared::Clash(fields) => ask(id, QuestionKind::Clash, fields),
         }
     }
 }
 
-fn ask(kind: QuestionKind, fields: Vec<FieldClash>) -> Replayed {
+fn ask(id: &str, kind: QuestionKind, fields: Vec<FieldClash>) -> Replayed {
     Replayed::Ask(Question {
         kind,
         why: format!("{kind:?}"),
+        path: Some(path(id)),
         fields,
         read_at: None,
         depends_on: None,
@@ -419,4 +430,196 @@ fn a_disagreement_stops_it_before_anything_is_asked() {
         .unwrap_err();
     assert!(app.asked.borrow().is_empty());
     assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
+}
+
+/// A commit's id that no copy holds.
+const NOWHERE: &str = "0123456789012345678901234567890123456789";
+
+/// Two logs put in question and a correction of the first: the correction
+/// depends on the log that wrote its record, not on the nearest before it.
+#[test]
+fn a_save_in_question_depends_on_the_one_that_wrote_its_record() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 5));
+    let corrected = kept(&store, correct("f1", 2));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1", "f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let depends: Vec<_> = replayed
+        .in_question
+        .iter()
+        .map(|q| q.question.depends_on.as_ref())
+        .collect();
+    assert_eq!(depends, [None, None, Some(&logged)]);
+    assert_eq!(
+        waiting(&store),
+        [
+            (logged.clone(), false, true, None),
+            (other, false, true, None),
+            (corrected, false, true, Some(logged)),
+        ]
+    );
+}
+
+/// The safety net: a `Keep` written without the comparison, over a file
+/// changed since the save was read, is put in question. Where what it was
+/// read at can't be read, a file there now counts as changed, and a new one
+/// does not.
+#[test]
+fn a_keep_without_the_comparison_over_a_changed_file_is_put_in_question() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let first = server.head();
+    Server::change(&server.repo(), &[(&path("f1"), r#"{"landings":1}"#)]);
+    refresh(&store).unwrap();
+    let changed = kept(&store, correct("f1", 2));
+    let new = log("f9", 1).to_string();
+    let save = writes(&[(&path("f9"), r#"{"landings":1}"#)]);
+    store
+        .keep(None, &save, "f9", &new, Some(NOWHERE), None)
+        .unwrap();
+    let unknown = correct("f1", 4).to_string();
+    let save = writes(&[(&path("f1"), r#"{"landings":4}"#)]);
+    let unknown = store.keep(None, &save, "f1", &unknown, Some(NOWHERE), None);
+    let unknown = unknown.unwrap().save;
+    Server::change(&server.repo(), &[(&path("f1"), r#"{"landings":3}"#)]);
+
+    let unchecked = Logbook {
+        unchecked: true,
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &unchecked);
+    let replayed = replayed.unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    let asked: Vec<_> = replayed.in_question.iter().map(|q| &q.save).collect();
+    assert_eq!(asked, [&changed, &unknown]);
+    for InQuestion { question, .. } in &replayed.in_question {
+        assert_eq!(question.kind, QuestionKind::Clash);
+        assert_eq!(question.path, Some(path("f1")));
+        assert!(question.fields.is_empty());
+    }
+    assert_eq!(
+        subjects(&server, &first),
+        "Made elsewhere\nMade elsewhere\nLog f9"
+    );
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 3 })));
+}
+
+/// An application that keeps one changeset, whatever it is asked.
+struct Writes(crate::Changeset);
+
+impl Replay for Writes {
+    fn replay(&self, _: &str, _: Option<&Files>, _: &Files) -> Replayed {
+        Replayed::Keep {
+            changeset: self.0.clone(),
+            message: "Write".to_string(),
+            compared: None,
+        }
+    }
+}
+
+/// Every directory within `path`, and it, may be written to, or not.
+fn may_write(path: &std::path::Path, may: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap().path();
+        if entry.is_dir() {
+            may_write(&entry, may);
+        }
+    }
+    let mode = std::fs::Permissions::from_mode(if may { 0o755 } else { 0o555 });
+    std::fs::set_permissions(path, mode).unwrap();
+}
+
+/// A changeset the store refuses puts the save in question; a disk that
+/// fails while the commit is made stops the replay, and nobody is asked.
+#[test]
+fn a_disk_error_is_not_a_refusal() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let saved = kept(&store, log("f1", 1));
+    let shown = store.commit().unwrap();
+    let before = waiting(&store);
+
+    Server::move_on(&server.repo());
+    let objects = root.path().join("copy/objects");
+    let unwritable = objects.clone();
+    when_at("refresh: branch moved", move || {
+        may_write(&unwritable, false)
+    });
+    let new = Writes(writes(&[(&path("f2"), r#"{"landings":2}"#)]));
+    let failed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &new);
+    may_write(&objects, true);
+    assert!(matches!(failed, Err(Error::Other(_))), "{failed:?}");
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(waiting(&store), before);
+
+    // Tried again with the server moved on once more, it is refused.
+    Server::move_on(&server.repo());
+    let outside = Writes(writes(&[("logs/../x.json", "{}")]));
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &outside);
+    let replayed = replayed.unwrap();
+    let [InQuestion { save, question }] = &replayed.in_question[..] else {
+        panic!("{replayed:?}");
+    };
+    assert_eq!((save, question.kind), (&saved, QuestionKind::Refused));
+}
+
+/// A question is spelled for a host as ADR 0001's section 4 outlines it.
+#[test]
+fn a_question_is_spelled_for_a_host_in_one_outline() {
+    let question = Question {
+        kind: QuestionKind::Clash,
+        why: "Changed elsewhere".to_string(),
+        path: Some(path("f1")),
+        fields: vec![
+            FieldClash {
+                field: vec!["landings".to_string()],
+                was: Base::Present(json!(1)),
+                asked: Some(json!(2)),
+                now: Some(json!(4)),
+            },
+            FieldClash {
+                field: vec!["remarks".to_string()],
+                was: Base::Unknown,
+                asked: Some(Value::Null),
+                now: None,
+            },
+            FieldClash {
+                field: Vec::new(),
+                was: Base::Absent,
+                asked: None,
+                now: Some(json!({})),
+            },
+        ],
+        read_at: Some("abc".to_string()),
+        depends_on: None,
+    };
+    let in_question = InQuestion {
+        save: "def".to_string(),
+        question,
+    };
+    assert_eq!(
+        serde_json::to_value(&in_question).unwrap(),
+        json!({
+            "save": "def",
+            "question": {
+                "kind": "clash",
+                "why": "Changed elsewhere",
+                "path": "logs/f1.json",
+                "fields": [
+                    { "field": ["landings"], "was": 1, "yours": 2, "now": 4 },
+                    { "field": ["remarks"], "was_unknown": true, "yours": null },
+                    { "field": [], "now": {} },
+                ],
+                "read_at": "abc",
+                "depends_on": null,
+            },
+        })
+    );
 }

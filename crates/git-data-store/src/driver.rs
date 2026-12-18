@@ -12,14 +12,16 @@
 //! `Replay`) until that goes (git-data-store#15), which is why its names are
 //! in this module and not at the crate's top.
 
+use crate::files::file_at;
 use crate::save;
 use crate::waiting::Writer;
 use crate::{
-    commit_id, journal, move_refs, step, Changeset, Error, FieldClash, Files, GitStore, Result,
-    Saves,
+    commit_id, journal, move_refs, step, Changeset, Comparison, Error, FieldClash, Files, GitStore,
+    Result, Saves,
 };
 
 use gix_hash::ObjectId;
+use serde::Serialize;
 
 use crate::repository::Repository;
 
@@ -42,9 +44,18 @@ pub enum Replayed {
     /// It fits: what to write, and the commit's message. A changeset that
     /// changes nothing is `Nothing`; one the store refuses puts the save in
     /// question, as `QuestionKind::Refused`.
+    ///
+    /// `compared` is that the use case compared what it writes three ways
+    /// (`Compared::made`). Without it, a changeset that writes or deletes a
+    /// file changed since the save was read puts the save in question, as a
+    /// `QuestionKind::Clash` naming that file: the safety net of ADR 0001,
+    /// section 2. Where what the save was read at can't be read, every file
+    /// it writes or deletes that is there now counts as changed, so a new
+    /// record is not put in question for it.
     Keep {
         changeset: Changeset,
         message: String,
+        compared: Option<Comparison>,
     },
     /// What it asked is there already, or it changes nothing. It is dropped
     /// once the push is taken, as that may be so only because of saves before
@@ -55,12 +66,18 @@ pub enum Replayed {
 }
 
 /// What the person is asked about a save, in one outline wherever it is
-/// raised (ADR 0001, section 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// raised (ADR 0001, section 4), and spelled so for a host: `kind` in lower
+/// case, each field as `FieldClash` says, and `path`, `read_at` and
+/// `depends_on` null where there are none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Question {
     pub kind: QuestionKind,
     /// Why, in the application's words.
     pub why: String,
+    /// The path of the record it is about, if it is about one: the
+    /// application's. A save in question is said to depend on an earlier one
+    /// only by it.
+    pub path: Option<String>,
     /// The fields where the save and what is there now differ, each with its
     /// three values, as `three_way` gave them. None for a question that is not
     /// of fields.
@@ -68,20 +85,24 @@ pub struct Question {
     /// The commit this was worked out at. The store's: set by the driver,
     /// whatever the application gives.
     pub read_at: Option<String>,
-    /// The earlier save in question that this one came after, by its id, if
-    /// there is one. The store's: set by the driver, whatever the application
-    /// gives.
+    /// The earlier save in question whose first commit wrote the record at
+    /// `path`, by its id, if there is one: the nearest before it. None where
+    /// that commit is not here, as after a `replace`. The store's: set by the
+    /// driver, whatever the application gives.
     pub depends_on: Option<String>,
 }
 
 /// What kind of question it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum QuestionKind {
     /// Fields that the save and someone else changed differently.
     Clash,
     /// Cautions for the person to confirm.
     Cautions,
-    /// The rules refuse it, or the store its changeset.
+    /// The rules refuse it, or the store its changeset. Not a failure of the
+    /// disk or the copy, which stops what was asked, and leaves the save as
+    /// it was.
     Refused,
     /// The record it changes is gone.
     Gone,
@@ -101,14 +122,80 @@ pub struct ReplayedApart {
 }
 
 /// A save in question, and what the person is to be asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InQuestion {
     /// The store's name for it (`WaitingSave::id`).
     pub save: String,
     pub question: Question,
 }
 
+/// What became of a save tried on a tip.
+enum Tried {
+    Kept(ObjectId),
+    Nothing,
+    Asked(Question),
+}
+
 impl GitStore {
+    /// Have `app` replay a save on `tip`, given what it was read at, and make
+    /// its commit there, on no ref, if it fits; authored `authored`. A
+    /// failure of the disk or the copy is an error, and not a question.
+    fn try_on(
+        &self,
+        repo: &Repository,
+        intent: &str,
+        read_at: Option<ObjectId>,
+        tip: ObjectId,
+        authored: gix_date::Time,
+        app: &impl Replay,
+    ) -> Result<Tried> {
+        let files = self.files();
+        let read_at = match read_at {
+            Some(id) if repo.has_commit(id)? => Some(id),
+            _ => None,
+        };
+        let was = read_at.map(|id| files.at(id));
+        let (changeset, message, compared) = match app.replay(intent, was.as_ref(), &files.at(tip))
+        {
+            Replayed::Keep {
+                changeset,
+                message,
+                compared,
+            } if !changeset.is_empty() => (changeset, message, compared),
+            Replayed::Keep { .. } | Replayed::Nothing => return Ok(Tried::Nothing),
+            Replayed::Ask(question) => return Ok(Tried::Asked(question)),
+        };
+        if compared.is_none() {
+            if let Some(path) = changed_since(repo, &changeset, read_at, tip)? {
+                return Ok(Tried::Asked(Question {
+                    kind: QuestionKind::Clash,
+                    why: format!(
+                        "{path} was changed since the save was read, and the save did not \
+                         compare it"
+                    ),
+                    path: Some(path),
+                    fields: Vec::new(),
+                    read_at: None,
+                    depends_on: None,
+                }));
+            }
+        }
+        let times = (authored, gix_date::Time::now_local_or_utc());
+        let made =
+            save::commit_or_refused(repo, Some(tip), &changeset, &message, &self.settings, times)?;
+        Ok(match made {
+            Ok((id, _)) => Tried::Kept(id),
+            Err(why) => Tried::Asked(Question {
+                kind: QuestionKind::Refused,
+                why,
+                path: None,
+                fields: Vec::new(),
+                read_at: None,
+                depends_on: None,
+            }),
+        })
+    }
+
     /// Replay the saves waiting here over the server's newest files, apart,
     /// and send them: refresh; from the server's commit, have `app` replay
     /// each save in order, keeping those that fit as commits on no ref, and
@@ -229,13 +316,11 @@ impl GitStore {
         there: ObjectId,
         app: &impl Replay,
     ) -> Result<(Vec<InQuestion>, Vec<String>)> {
-        let files = self.files();
         let before = saves.record.saves.clone();
         let mut tip = there;
         let mut in_question = Vec::new();
         let mut nothing = Vec::new();
-        let mut last_in_question: Option<String> = None;
-        let now = gix_date::Time::now_local_or_utc();
+        let mut earlier = Vec::new();
         for save in &mut saves.record.saves {
             let commit = save.commit.as_deref().and_then(commit_id);
             let commit = commit.filter(|id| repo.has(*id));
@@ -245,52 +330,30 @@ impl GitStore {
                     continue;
                 }
             }
-            let was = match save.read_at.as_deref().and_then(commit_id) {
-                Some(id) if repo.has_commit(id)? => Some(files.at(id)),
-                _ => None,
-            };
-            let asked = match app.replay(&save.intent, was.as_ref(), &files.at(tip)) {
-                Replayed::Keep { changeset, message } if !changeset.is_empty() => {
-                    let times = (save.saved.into(), now);
-                    match save::commit(repo, Some(tip), &changeset, &message, &self.settings, times)
-                    {
-                        Ok((id, _)) => {
-                            tip = id;
-                            save.commit = Some(id.to_string());
-                            (save.in_question, save.depends_on) = (false, None);
-                            None
-                        }
-                        // A changeset refused, or the disk's: the store doesn't
-                        // say which. It waits, and is tried again by the next.
-                        Err(Error::Other(why)) => Some(Question {
-                            kind: QuestionKind::Refused,
-                            why,
-                            fields: Vec::new(),
-                            read_at: None,
-                            depends_on: None,
-                        }),
-                        Err(error) => return Err(error),
-                    }
+            let read_at = save.read_at.as_deref().and_then(commit_id);
+            let authored = save.saved.into();
+            match self.try_on(repo, &save.intent, read_at, tip, authored, app)? {
+                Tried::Kept(id) => {
+                    tip = id;
+                    save.commit = Some(id.to_string());
+                    (save.in_question, save.depends_on) = (false, None);
                 }
-                Replayed::Keep { .. } | Replayed::Nothing => {
+                Tried::Nothing => {
                     save.commit = None;
                     (save.in_question, save.depends_on) = (false, None);
                     nothing.push(save.id.clone());
-                    None
                 }
-                Replayed::Ask(question) => Some(question),
-            };
-            if let Some(mut question) = asked {
-                question.read_at = Some(tip.to_string());
-                question.depends_on = last_in_question.clone();
-                save.commit = None;
-                save.in_question = true;
-                save.depends_on = question.depends_on.clone();
-                last_in_question = Some(save.id.clone());
-                in_question.push(InQuestion {
-                    save: save.id.clone(),
-                    question,
-                });
+                Tried::Asked(question) => {
+                    let question = asked(repo, question, tip, &earlier)?;
+                    save.commit = None;
+                    save.in_question = true;
+                    save.depends_on = question.depends_on.clone();
+                    earlier.push(save.id.clone());
+                    in_question.push(InQuestion {
+                        save: save.id.clone(),
+                        question,
+                    });
+                }
             }
         }
         if tip == saves.tip && saves.record.saves == before {
@@ -315,4 +378,63 @@ impl GitStore {
         }
         Ok((in_question, nothing))
     }
+}
+
+/// A question as the store gives it: worked out at `tip`, and depending on
+/// the nearest of the saves in question before it (`earlier`, in order) whose
+/// first commit wrote the record it is about.
+fn asked(
+    repo: &Repository,
+    mut question: Question,
+    tip: ObjectId,
+    earlier: &[String],
+) -> Result<Question> {
+    question.read_at = Some(tip.to_string());
+    question.depends_on = None;
+    if let Some(path) = question.path.as_deref() {
+        for id in earlier.iter().rev() {
+            if wrote(repo, id, path)? {
+                question.depends_on = Some(id.clone());
+                break;
+            }
+        }
+    }
+    Ok(question)
+}
+
+/// Whether a save's first commit (its id) wrote or deleted the file at
+/// `path`: false where that commit is not here, as after a `replace`.
+fn wrote(repo: &Repository, save: &str, path: &str) -> Result<bool> {
+    let Some(id) = commit_id(save).filter(|id| repo.has(*id)) else {
+        return Ok(false);
+    };
+    let (_, parents, _) = repo.commit(id)?;
+    let before = match parents.first() {
+        Some(parent) => file_at(repo, *parent, path)?,
+        None => None,
+    };
+    Ok(file_at(repo, id, path)? != before)
+}
+
+/// The first file a changeset writes or deletes that changed between
+/// `read_at` and `tip`. Where `read_at` can't be read (none), each that is
+/// there at `tip` counts as changed.
+fn changed_since(
+    repo: &Repository,
+    changeset: &Changeset,
+    read_at: Option<ObjectId>,
+    tip: ObjectId,
+) -> Result<Option<String>> {
+    let writes = changeset.writes.iter().map(|file| &file.path);
+    for path in writes.chain(&changeset.deletes) {
+        let now = file_at(repo, tip, path)?;
+        let changed = match read_at {
+            Some(read_at) => file_at(repo, read_at, path)? != now,
+            None => now.is_some(),
+        };
+        if changed {
+            return Ok(Some(path.clone()));
+        }
+    }
+    Ok(None)
 }

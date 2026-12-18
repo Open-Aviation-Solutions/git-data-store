@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value};
 
 /// What a record, or one of its fields, was when the save was read: one of
@@ -54,7 +55,30 @@ pub enum Compared {
     Clash(Vec<FieldClash>),
 }
 
+impl Compared {
+    /// That the comparison was made, for a save's use case to hand back with
+    /// what it keeps (`driver::Replayed::Keep`'s `compared`), so that the
+    /// driver does not put the save in question for a file changed since it
+    /// was read (ADR 0001, section 2, "The safety net"). Only a `Compared`
+    /// gives one.
+    pub fn made(&self) -> Comparison {
+        Comparison(())
+    }
+}
+
+/// That a save's use case compared what it changes three ways: a value only
+/// [`Compared::made`] gives, so that a use case written without the
+/// comparison can't say it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison(());
+
 /// A field where the save and what is there now differ, and its three values.
+///
+/// For a host it is spelled as ADR 0001's section 4 has it: `field`, the keys
+/// from the record down (`[]` for the record as a whole); `was`, `yours` (what
+/// the save asks) and `now`, each left out where there is no such field or no
+/// record; and `"was_unknown": true` in place of `was` where what it was can't
+/// be known, so that an unknown base is never read as an absent one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldClash {
     /// Where it is: the keys from the record down to it. None for the record
@@ -67,6 +91,25 @@ pub struct FieldClash {
     pub asked: Option<Value>,
     /// What it is now. `None` where there is no such field, or no record.
     pub now: Option<Value>,
+}
+
+impl Serialize for FieldClash {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("field", &self.field)?;
+        match &self.was {
+            Base::Unknown => map.serialize_entry("was_unknown", &true)?,
+            Base::Absent => {}
+            Base::Present(was) => map.serialize_entry("was", was)?,
+        }
+        if let Some(yours) = &self.asked {
+            map.serialize_entry("yours", yours)?;
+        }
+        if let Some(now) = &self.now {
+            map.serialize_entry("now", now)?;
+        }
+        map.end()
+    }
 }
 
 /// Compare a record as it `was` when the save was read, as the save `asked`

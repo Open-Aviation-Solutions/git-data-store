@@ -211,7 +211,8 @@ file, not the application's records:
     { "id": "<its first commit's id>", "saved": { "seconds": 1765800000, "offset": 36000 },
       "commit": "<its commit here, or null while it is in question or to be tried>",
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
-      "in_question": false, "depends_on": "<an earlier save in question, by its id, or null>" }
+      "in_question": false,
+      "depends_on": "<an earlier save in question that wrote its record, by its id, or null>" }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -324,15 +325,34 @@ and `sent_already`, which stay as they are until git-data-store#15; its names ar
   question or to be tried, a round is a push. `Keep` is a commit on the tip, on no ref,
   authored when the save was first saved. `Nothing` is to be tried, and dropped once the push
   is taken (a failure to drop them is logged, the round's questions still answered, and the
-  next replay sent drops them). `Ask`, or a changeset the store refuses (`Refused`), puts the save in question, and
-  **the next is still tried**. Then **one journaled write**: the saves as they stand, the
+  next replay sent drops them). `Ask`, a changeset the store refuses (`Refused`), or the
+  safety net (below), puts the save in question, and **the next is still tried**. A failure
+  of the disk or the copy while a commit is made is not a refusal: it stops the replay, and
+  what is shown stays as it was. Then **one journaled write**: the saves as they stand, the
   server's ref, the branch to the tip; then the push. Another round on `MovedOn`, up to the
   limit.
 - **Every save waiting is tried**, those in question too: a replay is a pure function of the
   intent, `read_at` and what is there, so one in question that fits now is kept. Intents and
   `read_at` are never written.
-- **`depends_on`**: a save put in question after another in question names the nearest one
-  before it, and the question says so. It is worked out again at each replay.
+- **`depends_on`, by path** (git-data-store#12's answers): the application's `Question`
+  names the path of the record it is about (`path`), and a save put in question names the
+  nearest save in question before it whose first commit (its id) wrote or deleted the file at
+  that path. Where that commit is not here (after a `replace`), or the question names no
+  path, it names none. It is worked out again each time.
+- **The safety net** (ADR 0001, section 2; pilot-training#29, answer 8): a `Keep` without
+  `compared` that writes or deletes a file changed between its `read_at` and the tip is put in
+  question, as a `Clash` naming that path. Where `read_at` can't be read, each such file that
+  is there now counts as changed, so a new record is not (git-data-store#10, answer 3).
+  `compared` is a `Comparison`, which only `Compared::made` gives: a use case says the
+  comparison was made by having made it.
+- **A refusal and a failure are told apart** (`save::commit_or_refused`): a changeset, a
+  message or an author the store refuses is a `Refused` question; the disk or the copy failing
+  is an error, which stops the replay, and nobody is asked.
+- **A `Question` is spelled one way for a host** (ADR 0001, sections 4 and 5): `kind` in lower
+  case, `why`, `path`, `fields`, `read_at` and `depends_on`, null where there are none. Each
+  field is `field` (its keys from the record down, `[]` for the whole), `was`, `yours` and
+  `now`, each left out where there is no such field or record, and `"was_unknown": true` in
+  place of `was` where its base can't be read.
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
   replay, and a later one asks the application again.
 - Stopped before its write, what is shown is what was before it; after, the next use finishes

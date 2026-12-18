@@ -53,7 +53,7 @@ pub use error::Error;
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
 pub use replay::{Held, Replay, Replayed, Replays, REPLAY_ROUNDS};
-pub use three_way::{three_way, Base, Compared, FieldClash};
+pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
 use protocol::{Answer, Refs};
@@ -135,8 +135,8 @@ pub struct WaitingSave {
     /// Whether it is in question: `replay_apart` found that it no longer fits,
     /// and the person is to be asked. It is not shown among the records.
     pub in_question: bool,
-    /// For a save in question, the earlier save in question it came after, by
-    /// its id, if there is one.
+    /// For a save in question, the earlier save in question whose first
+    /// commit wrote the record it is asked about, by its id, if there is one.
     pub depends_on: Option<String>,
 }
 

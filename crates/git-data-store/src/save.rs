@@ -27,12 +27,28 @@ enum Change<'a> {
 
 type Changes<'a> = BTreeMap<&'a str, Change<'a>>;
 
-fn refused(path: &str, why: &str) -> Error {
-    Error::Other(format!("{path:?} {why}"))
+/// Why a commit was not made: what it was asked to hold is refused, or the
+/// copy or the disk failed. Only the first is the save's own, for a person to
+/// be asked about (git-data-store#13).
+pub(crate) enum Failed {
+    Refused(String),
+    Error(Error),
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        Failed::Error(error)
+    }
+}
+
+type Refusable<T> = std::result::Result<T, Failed>;
+
+fn refused(path: &str, why: &str) -> Failed {
+    Failed::Refused(format!("{path:?} {why}"))
 }
 
 /// The changeset by directory, each path known to be one a file can have.
-fn by_directory(changeset: &Changeset) -> Result<Changes<'_>> {
+fn by_directory(changeset: &Changeset) -> Refusable<Changes<'_>> {
     let mut changes = Changes::new();
     let writes = changeset.writes.iter();
     let writes = writes.map(|StoredFile { path, text }| (path, Change::Write(text)));
@@ -70,7 +86,7 @@ fn by_directory(changeset: &Changeset) -> Result<Changes<'_>> {
 /// Not `..`, git's own directory by any of its names, nor nothing. A name that
 /// Windows would not take is one: there are no plain files here, and a record
 /// made elsewhere can have it.
-fn is_a_name(path: &str, part: &str) -> Result<()> {
+fn is_a_name(path: &str, part: &str) -> Refusable<()> {
     let options = component::Options {
         protect_windows: false,
         ..Default::default()
@@ -132,7 +148,7 @@ impl Save<'_> {
         at: &str,
         old: Option<ObjectId>,
         changes: Changes,
-    ) -> Result<Option<ObjectId>> {
+    ) -> Refusable<Option<ObjectId>> {
         let mut entries: Vec<tree::Entry> = match old {
             Some(old) => self.repo.tree(old)?.collect(),
             None => Vec::new(),
@@ -177,7 +193,7 @@ impl Save<'_> {
         entries.sort();
         let old = old.map(|old| self.old(old, Kind::Tree)).transpose()?;
         let data = written(&Tree { entries })?;
-        self.make(Kind::Tree, data, old).map(Some)
+        Ok(self.make(Kind::Tree, data, old).map(Some)?)
     }
 }
 
@@ -200,10 +216,43 @@ pub(crate) fn commit(
     settings: &Settings,
     times: (gix_date::Time, gix_date::Time),
 ) -> Result<(ObjectId, Vec<Made>)> {
+    match commit_or_refused(repo, base, changeset, message, settings, times)? {
+        Ok(made) => Ok(made),
+        Err(why) => Err(Error::Other(why)),
+    }
+}
+
+/// The same, with why it was refused apart from a failure of the copy or the
+/// disk, which is the error.
+pub(crate) fn commit_or_refused(
+    repo: &Repository,
+    base: Option<ObjectId>,
+    changeset: &Changeset,
+    message: &str,
+    settings: &Settings,
+    times: (gix_date::Time, gix_date::Time),
+) -> Result<std::result::Result<(ObjectId, Vec<Made>), String>> {
+    match make_commit(repo, base, changeset, message, settings, times) {
+        Ok(made) => Ok(Ok(made)),
+        Err(Failed::Refused(why)) => Ok(Err(why)),
+        Err(Failed::Error(error)) => Err(error),
+    }
+}
+
+fn make_commit(
+    repo: &Repository,
+    base: Option<ObjectId>,
+    changeset: &Changeset,
+    message: &str,
+    settings: &Settings,
+    times: (gix_date::Time, gix_date::Time),
+) -> Refusable<(ObjectId, Vec<Made>)> {
     let committer = author(settings, times.1)?;
     let author = author(settings, times.0)?;
     if message.contains('\0') {
-        return Err(Error::Other("the commit's message holds a NUL".to_string()));
+        return Err(Failed::Refused(
+            "the commit's message holds a NUL".to_string(),
+        ));
     }
     let tree = match base {
         Some(base) => {
@@ -299,10 +348,12 @@ impl Save<'_> {
     }
 }
 
-fn author(settings: &Settings, time: gix_date::Time) -> Result<gix_actor::Signature> {
+fn author(settings: &Settings, time: gix_date::Time) -> Refusable<gix_actor::Signature> {
     let part = |what: &str, text: &str| match text.trim() {
-        "" => Err(Error::Other(format!("the commits' author has no {what}"))),
-        text if text.contains(['<', '>', '\n', '\0']) => Err(Error::Other(format!(
+        "" => Err(Failed::Refused(format!(
+            "the commits' author has no {what}"
+        ))),
+        text if text.contains(['<', '>', '\n', '\0']) => Err(Failed::Refused(format!(
             "the commits' author has a {what} that git can't hold"
         ))),
         text => Ok(text.into()),

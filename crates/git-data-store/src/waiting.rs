@@ -125,8 +125,8 @@ pub(crate) struct Entry {
     /// answers for it when it is replayed again.
     #[serde(default)]
     pub in_question: bool,
-    /// For a save in question, the earlier save in question it came after,
-    /// by its id, if there is one.
+    /// For a save in question, the earlier save in question whose first
+    /// commit wrote the record it is asked about, by its id, if there is one.
     #[serde(default)]
     pub depends_on: Option<String>,
 }
