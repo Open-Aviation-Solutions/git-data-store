@@ -1,6 +1,6 @@
 # git-data-store
 
-Rust libraries for keeping an application's data in a git repository: a bare
+A Rust library for keeping an application's data in a git repository: a bare
 copy of the repository in a directory on the device, read and changed offline,
 with each save committed and kept waiting until it is fetched and pushed over
 HTTPS. Its saves are changesets: the files to write, the files to delete, and
@@ -16,23 +16,21 @@ The extraction is decided on
 and the store's place in pilot-training in its
 [ADR 0001](https://github.com/Open-Aviation-Solutions/pilot-training/blob/main/ADRs/0001-architecture-and-shared-crates.md#2-the-git-store).
 
-## The crates
+## The crate
 
-- **`git-data-store`**: the store (`GitStore`), moved here from
-  pilot-logbook's `rust/git`. It keeps each save as a commit in the copy, with
-  what the application says the save did beside it, until it is sent; mends a
-  copy that is damaged, or that an app killed part-way through a write; and
-  speaks git's smart HTTP itself, through gitoxide's smaller crates and
-  `reqwest`, starting no program. How it works, and what holds, is in
-  [its `INSTRUCTIONS.md`](crates/git-data-store/INSTRUCTIONS.md).
-- **`git-data-store-changeset`**: what a save writes and deletes
-  (`StoredFile`, `Changeset`) and the patterns that name stored files
-  (`pattern_matches`, `pattern_prefix`, `pattern_covers`), with no git and no
-  network, for code that decides what a save changes without storing it, such
-  as code compiled to wasm.
+**`git-data-store`** is the store (`GitStore`), moved here from
+pilot-logbook's `rust/git`. It keeps each save as a commit in the copy, with
+what the application says the save did beside it, until it is sent; mends a
+copy that is damaged, or that an app killed part-way through a write; and
+speaks git's smart HTTP itself, through gitoxide's smaller crates and
+`reqwest`, starting no program. A save is handed to it as what it writes and
+deletes (`StoredFile`, `Changeset`), and files are named by patterns
+(`pattern_matches`, `pattern_prefix`, `pattern_covers`). How it works, and
+what holds, is in
+[its `INSTRUCTIONS.md`](crates/git-data-store/INSTRUCTIONS.md).
 
-The two are released together, at one version. Until `1.0` a breaking release
-is a minor version, so take them by a caret range, as
+Until `1.0` a breaking release is a minor version, so take it by a caret
+range, as
 [`INSTRUCTIONS.md`, "Consumers"](INSTRUCTIONS.md#consumers) sets out.
 
 ## Status
@@ -44,7 +42,9 @@ on the device with no repository (settings with no address, and
 `GitStore::start`), whose commits are its history until a repository is
 connected. `0.3.0` adds the replay of saves made offline (`GitStore::replay`):
 each is run again through the application's own use case, over the server's
-newest files, and sent.
+newest files, and sent. `0.4.0` folds `git-data-store-changeset`, which held
+the changeset and the patterns apart for code compiled to wasm, back into
+`git-data-store`, and retires it.
 
 ## Reporting a problem, and contributing
 
@@ -60,7 +60,7 @@ Requires a Rust toolchain, a C linker (`build-essential` on Debian/Ubuntu),
 
 ```sh
 make help            # list targets
-make build           # build both crates
+make build           # build the crate
 make test            # run the tests
 make check           # clippy, format check, licence headers, tests
 ```

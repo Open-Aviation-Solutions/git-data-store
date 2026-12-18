@@ -4,13 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use git_data_store_changeset::{pattern_matches, pattern_prefix, StoredFile};
 use gix_hash::ObjectId;
 use gix_object::tree::EntryMode;
 use gix_object::Kind;
 
 use crate::repository::Repository;
-use crate::{Error, Result};
+use crate::{pattern_matches, pattern_prefix, Error, Result, StoredFile};
 
 /// The stored files of one copy, to be read and not changed: those of the
 /// commit its branch is at, straight from git's storage.

@@ -3,9 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The files a save writes and deletes, and the patterns that name stored
-//! files: the part of `git-data-store` that needs neither git nor the network,
-//! for code that decides what a save changes without storing it (code
-//! compiled to wasm, say).
+//! files: what an application hands the store, decided without git or the
+//! network.
 //!
 //! A [`Changeset`] is applied in order: every write (full text), then every
 //! delete, then each directory in [`Changeset::prune`] that is empty by then,
@@ -19,12 +18,12 @@
 //! pattern's files walks [`pattern_prefix`] and keeps what [`pattern_matches`]
 //! accepts. [`pattern_covers`] says whether the files found for one pattern
 //! hold all of another's.
+//!
+//! [`pattern_matches`]: crate::pattern_matches
+//! [`pattern_prefix`]: crate::pattern_prefix
+//! [`pattern_covers`]: crate::pattern_covers
 
 use serde::{Deserialize, Serialize};
-
-mod pattern;
-
-pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
 
 /// A stored file: its path, relative to the data directory, and its text.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

@@ -5,19 +5,21 @@
 //! An application's data repository as a bare git copy in a directory,
 //! fetched and pushed with gitoxide, its files read straight from git's
 //! storage. It only moves bytes: what the files mean, and what a save changes,
-//! is the application's. The changeset a save answers with and the patterns
-//! that name files are `git-data-store-changeset`'s, and are re-exported here.
+//! is the application's, handed to the store as a [`Changeset`], with the
+//! patterns that name files ([`pattern_matches`]).
 //!
 //! Every call waits for the disk, and those given a token for the network too:
 //! none is for a thread that must not block. They can be made from any thread,
 //! and from within tokio. Calls over one directory wait for each other, within
 //! this process alone: no two processes may use one directory.
 
+mod changeset;
 mod copies;
 mod error;
 mod files;
 mod pack;
 mod packing;
+mod pattern;
 mod protocol;
 mod replay;
 mod repository;
@@ -42,12 +44,10 @@ use std::path::Path;
 
 use gix_hash::ObjectId;
 
+pub use changeset::{Changeset, StoredFile};
 pub use error::Error;
 pub use files::Files;
-pub use git_data_store_changeset::{
-    pattern_covers, pattern_matches, pattern_prefix, Changeset, StoredFile,
-};
-
+pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
 pub use replay::{Held, Replay, Replayed, Replays, REPLAY_ROUNDS};
 
 use copies::Place;

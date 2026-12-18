@@ -26,10 +26,10 @@ help: ## List available targets
 
 # No `dev`: these are libraries, with nothing to run.
 
-build: ## Compile both crates
+build: ## Compile the crate
 	cargo build --workspace
 
-test: ## Run both crates' tests
+test: ## Run the tests
 	cargo test --workspace
 
 lint: ## Lint with clippy, treating warnings as errors

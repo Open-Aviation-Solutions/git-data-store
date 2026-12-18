@@ -5,7 +5,7 @@
 name: Release
 
 # Merging a pull request that changes the workspace's `version` releases that
-# version of both crates: each published to crates.io, then the commit tagged
+# version of each crate in `CRATES`: each published to crates.io, then the commit tagged
 # `v<version>`. Only a push to `main` runs this, and `main` changes only through
 # a pull request with CI passing, so nothing on another branch, and no tag
 # pushed by hand, can release.
@@ -20,7 +20,7 @@ concurrency:
 
 env:
   # In the order they are published: a crate before any that depends on it.
-  CRATES: git-data-store-changeset git-data-store
+  CRATES: git-data-store
 
 jobs:
   version:
