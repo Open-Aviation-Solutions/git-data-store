@@ -115,8 +115,12 @@ pub struct Waiting {
 pub struct WaitingSave {
     /// The store's name for it, the same as `Kept::save`.
     pub id: String,
-    /// What it did, as the application gave it to `keep`: opaque to the store.
-    pub act: String,
+    /// What it asked, as the application gave it to `keep`: opaque to the store.
+    pub intent: String,
+    /// The full id of the commit it was read at (`keep`'s `read_at`), whose
+    /// files `files_at` reads. None for a save kept by a store before 0.5.0,
+    /// which did not note it: what it was read at is not known.
+    pub read_at: Option<String>,
     /// When it was first saved, in seconds since 1970.
     pub saved: i64,
     /// Whether it is a commit here, to be sent. If not, it is to be planned
@@ -375,6 +379,33 @@ impl GitStore {
         self.shown_files()?.version()
     }
 
+    /// The full id of the commit the files are at: what a save made over what
+    /// was read is read at (`keep`'s `read_at`).
+    pub fn commit(&self) -> Result<String> {
+        let _held = self.place.enter();
+        self.shown_files()?.commit()
+    }
+
+    /// The files as they were at a commit, such as the one a save was read at:
+    /// none where that commit is not here. Nothing is removed from the copy's
+    /// storage (`start_again` moves only refs, and packing keeps every
+    /// object), so a commit once here is still read after the branch moved
+    /// off it. A copy fetched again (`replace`) holds only what the server
+    /// sent: a commit made here, or one the server has since dropped, is then
+    /// not here. Refused where the copy is another repository's, and for what
+    /// is not a commit's id.
+    pub fn files_at(&self, commit: &str) -> Result<Option<Files>> {
+        let _held = self.place.enter();
+        let files = self.own_files()?;
+        let id = commit_id(commit)
+            .ok_or_else(|| Error::Other(format!("{commit:?} is not a commit's id")))?;
+        if !self.place.copy.try_exists()? {
+            return Ok(None);
+        }
+        let repo = Repository::open(&self.place.copy)?;
+        Ok(repo.has_commit(id)?.then(|| files.at(id)))
+    }
+
     /// Whether the branch is elsewhere on the server than here. It only asks,
     /// and nothing waits for it. Not asked of a copy of another repository
     /// than the settings name, nor with no copy: a refresh would replace that
@@ -533,7 +564,9 @@ impl GitStore {
     }
 
     /// Write and delete as the changeset says, as one commit here, kept with
-    /// `act`, what the application says the save did, which is not read. Then
+    /// `intent`, what the application says the save asked, which is not read,
+    /// and `read_at`, the full id of the commit the person was shown when they
+    /// made it (`commit`); with none, the commit the branch is at now. Then
     /// send it, with every save waiting before it, as `send` does. One that is
     /// not sent waits here, and is shown: `Kept::not_sent` says why. An error
     /// is a save not made, as `apply`'s are, and leaves the copy as it was;
@@ -542,19 +575,21 @@ impl GitStore {
     ///
     /// `planned_again` names a save waiting to be planned again, which this
     /// takes the place of: its commit is authored when it was first saved, and
-    /// committed now. Refused while the saves and the copy disagree. With no
-    /// token (the sign-in ended, or could not be renewed offline), nothing is
-    /// sent, and `not_sent` says so.
+    /// committed now, and it keeps the `read_at` it was first kept with, so
+    /// `read_at` is refused with it. Refused while the saves and the copy
+    /// disagree. With no token (the sign-in ended, or could not be renewed
+    /// offline), nothing is sent, and `not_sent` says so.
     ///
     /// Where the settings name no repository, it is a commit and no more: no
-    /// save waits, `act` is not kept, the token is not used, and `not_sent` is
-    /// none. There is no save to be planned again.
+    /// save waits, `intent` and `read_at` are not kept, the token is not used,
+    /// and `not_sent` is none. There is no save to be planned again.
     pub fn keep(
         &self,
         token: Option<&str>,
         changeset: &Changeset,
         message: &str,
-        act: &str,
+        intent: &str,
+        read_at: Option<&str>,
         planned_again: Option<&str>,
     ) -> Result<Kept> {
         let _held = self.place.enter();
@@ -573,7 +608,7 @@ impl GitStore {
                 not_sent: None,
             });
         }
-        let kept = self.keep_here(changeset, message, act, planned_again);
+        let kept = self.keep_here(changeset, message, intent, read_at, planned_again);
         let (repo, mut saves, save, commit) = self.noting_damage(kept)?;
         let not_sent = match token {
             Some(token) => {
@@ -631,9 +666,23 @@ impl GitStore {
         &self,
         changeset: &Changeset,
         message: &str,
-        act: &str,
+        intent: &str,
+        read_at: Option<&str>,
         planned_again: Option<&str>,
     ) -> Result<(Repository, Saves, String, ObjectId)> {
+        let read_at = match read_at {
+            None => None,
+            Some(_) if planned_again.is_some() => {
+                return Err(Error::Other(
+                    "a save planned again keeps the commit it was first read at".to_string(),
+                ))
+            }
+            Some(hex) => Some(commit_id(hex).ok_or_else(|| {
+                Error::Other(format!(
+                    "{hex:?}, which the save was read at, is not a commit's id"
+                ))
+            })?),
+        };
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
         let origin = saves.settled()?;
@@ -662,7 +711,7 @@ impl GitStore {
         let id = match again {
             Some(save) => {
                 save.commit = Some(commit.to_string());
-                save.act = act.to_string();
+                save.intent = intent.to_string();
                 save.id.clone()
             }
             None => {
@@ -670,7 +719,8 @@ impl GitStore {
                     id: commit.to_string(),
                     saved: now.into(),
                     commit: Some(commit.to_string()),
-                    act: act.to_string(),
+                    read_at: Some(read_at.unwrap_or(saves.tip).to_string()),
+                    intent: intent.to_string(),
                 });
                 commit.to_string()
             }
@@ -1482,7 +1532,8 @@ fn step(_: &str) {}
 fn waiting_save(save: &Entry) -> WaitingSave {
     WaitingSave {
         id: save.id.clone(),
-        act: save.act.clone(),
+        intent: save.intent.clone(),
+        read_at: save.read_at.clone(),
         saved: save.saved.seconds,
         committed: save.commit.is_some(),
     }

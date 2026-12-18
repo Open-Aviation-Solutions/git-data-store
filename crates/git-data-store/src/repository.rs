@@ -184,6 +184,13 @@ impl Repository {
         self.objects.exists(&id)
     }
 
+    /// Whether an object is here, and a commit. What it holds is not checked.
+    pub fn has_commit(&self, id: ObjectId) -> Result<bool> {
+        let mut data = Vec::new();
+        let found = self.objects.try_find(&id, &mut data)?;
+        Ok(found.is_some_and(|found| found.kind == Kind::Commit))
+    }
+
     /// An object's contents, known to be what its id says: git reads what is
     /// damaged in some ways as something else.
     pub fn read<'a>(&self, id: ObjectId, kind: Kind, into: &'a mut Vec<u8>) -> Result<&'a [u8]> {

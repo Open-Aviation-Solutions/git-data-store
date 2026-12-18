@@ -14,7 +14,7 @@ pub const REPLAY_ROUNDS: u32 = 3;
 
 /// The application's part in a replay: its use cases.
 pub trait Replay {
-    /// Run the save's use case again, from its `act` and with the ids it made
+    /// Run the save's use case again, from its `intent` and with the ids it made
     /// the first time, over the files as they are now: the server's, and the
     /// saves before it kept again. It is asked again for the same save in a
     /// later round, so only its last answer stands.
@@ -28,7 +28,7 @@ pub trait Replay {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replayed {
     /// It fits: to be kept in the save's place. `intent` is what is kept as
-    /// its `act`, the same again unless the application changed it. With a
+    /// its intent, the same again unless the application changed it. With a
     /// changeset that changes nothing, it is dropped, as `SentAlready`; with
     /// one the store refuses, it is held, as `Held`.
     Keep {
@@ -119,7 +119,7 @@ impl GitStore {
                     intent,
                 } if !changeset.is_empty() => {
                     // With no token: they are sent together, below.
-                    match self.keep(None, &changeset, &message, &intent, Some(&save.id)) {
+                    match self.keep(None, &changeset, &message, &intent, None, Some(&save.id)) {
                         Ok(_) => None,
                         // A changeset refused, or the disk's: the store doesn't
                         // say which. Held, the save waits, and those before it go.

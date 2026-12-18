@@ -64,6 +64,7 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
             "First",
             "an act",
             None,
+            None,
         )
         .unwrap();
     assert_eq!((first.not_sent, &first.save), (None, &first.commit));
@@ -74,6 +75,7 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
             &writes(&[("b.json", "[]")]),
             "Second",
             "",
+            None,
             None,
         )
         .unwrap();
@@ -104,6 +106,7 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
         &writes(&[("c.json", "")]),
         "Again",
         "",
+        None,
         Some(&first.save),
     );
     assert!(again.is_err());
@@ -125,7 +128,7 @@ fn what_a_copy_started_here_saves_is_packed_now_and_then() {
     while packs() == 0 {
         assert!(saves < crate::packing::LOOSE, "never packed");
         let save = writes(&[(&format!("a/b/c/{saves}.json"), &digits(500))]);
-        store.keep(None, &save, "Save", "", None).unwrap();
+        store.keep(None, &save, "Save", "", None, None).unwrap();
         saves += 1;
     }
     let repo = crate::repository::Repository::open(&copy).unwrap();
@@ -154,7 +157,7 @@ fn a_store_with_no_repository_asks_no_server() {
 
     store.start().unwrap();
     store
-        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None)
+        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
         .unwrap();
     let version = store.version().unwrap();
     is_no_repository(store.refresh(MAY_WRITE, &mut |_| {}));
@@ -181,7 +184,7 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
     let root = tempdir().unwrap();
     let here = on_device(root.path());
     here.start().unwrap();
-    here.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None)
+    here.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
         .unwrap();
     let version = here.version().unwrap();
 
@@ -197,7 +200,14 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
     assert!(!there.holds_repository());
     assert!(there.read(ALL).is_err());
     assert!(there
-        .keep(Some(MAY_WRITE), &writes(&[("b.json", "")]), "Not", "", None)
+        .keep(
+            Some(MAY_WRITE),
+            &writes(&[("b.json", "")]),
+            "Not",
+            "",
+            None,
+            None
+        )
         .is_err());
     assert!(there.waiting().is_err());
     assert_eq!(here.version().unwrap(), version);
@@ -216,7 +226,7 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
         .why()
         .contains("not one started here"));
     assert!(here
-        .keep(None, &writes(&[("b.json", "")]), "Not", "", None)
+        .keep(None, &writes(&[("b.json", "")]), "Not", "", None, None)
         .is_err());
     assert!(here.waiting().is_err());
     is_no_repository(here.refresh(MAY_WRITE, &mut |_| {}));
@@ -251,7 +261,7 @@ fn a_save_here_whose_branch_moved_and_was_not_synced_is_made() {
     };
     // Written to, and not opened to be synced.
     set_mode(0o300);
-    let kept = store.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None);
+    let kept = store.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None);
     set_mode(0o755);
     assert_eq!(git(&copy, &["rev-parse", "main"]), kept.unwrap().commit);
     assert_eq!(store.read(ALL).unwrap().len(), 1);
@@ -276,7 +286,7 @@ fn forgetting_removes_a_copy_started_here() {
     let store = on_device(root.path());
     store.start().unwrap();
     store
-        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None)
+        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
         .unwrap();
     forget_copy(root.path()).unwrap();
     assert!(!store.holds_repository());
@@ -290,10 +300,10 @@ fn started_with_saves(root: &Path) -> (GitStore, String) {
     let store = on_device(root);
     store.start().unwrap();
     store
-        .keep(None, &writes(&[("a.json", "{}")]), "First", "", None)
+        .keep(None, &writes(&[("a.json", "{}")]), "First", "", None, None)
         .unwrap();
     let second = store
-        .keep(None, &writes(&[("b.json", "{}")]), "Second", "", None)
+        .keep(None, &writes(&[("b.json", "{}")]), "Second", "", None, None)
         .unwrap();
     (store, second.commit)
 }
@@ -354,7 +364,7 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
             "{what}: {refused:?}"
         );
         assert!(store
-            .keep(None, &writes(&[("c.json", "")]), "Not", "", None)
+            .keep(None, &writes(&[("c.json", "")]), "Not", "", None, None)
             .is_err());
         assert!(store.start().is_err());
         assert!(!store.holds_repository(), "{what}");
@@ -370,7 +380,7 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
     // fetches it again.
     fs::remove_file(root.path().join("copy").join(crate::KEEPS_SAVES)).unwrap();
     is_damaged(store.read(ALL));
-    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Not", "", None));
+    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Not", "", None, None));
     is_damaged(store.start());
     assert!(!store.holds_repository());
     assert_eq!(
@@ -412,7 +422,7 @@ fn a_copy_started_here_that_cant_be_read_is_never_replaced() {
             "config" => assert_eq!(here.read(ALL).unwrap().len(), 2),
             _ => {
                 is_damaged(here.read(ALL));
-                is_damaged(here.keep(None, &writes(&[("c.json", "")]), "Not", "", None));
+                is_damaged(here.keep(None, &writes(&[("c.json", "")]), "Not", "", None, None));
             }
         }
         if damage == "HEAD" {
@@ -436,7 +446,7 @@ fn a_copy_started_here_whose_branch_is_lost_is_damaged() {
     assert!(!store.holds_repository() && !store.exists());
     is_damaged(store.read(ALL));
     is_damaged(store.waiting());
-    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None));
+    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None, None));
     assert_eq!(git(&copy, &["for-each-ref"]), "");
 }
 

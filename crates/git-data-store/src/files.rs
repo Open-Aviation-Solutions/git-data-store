@@ -12,15 +12,27 @@ use crate::repository::Repository;
 use crate::{pattern_matches, pattern_prefix, Error, Result, StoredFile};
 
 /// The stored files of one copy, to be read and not changed: those of the
-/// commit its branch is at, straight from git's storage.
+/// commit its branch is at, or of one commit (`GitStore::files_at`), straight
+/// from git's storage.
 pub struct Files {
     copy: PathBuf,
+    /// The commit read, or none for the one the branch is at.
+    commit: Option<ObjectId>,
 }
 
 impl Files {
     pub(crate) fn new(copy: &Path) -> Files {
         Files {
             copy: copy.to_path_buf(),
+            commit: None,
+        }
+    }
+
+    /// The same copy's files at one commit, known to be here.
+    pub(crate) fn at(&self, commit: ObjectId) -> Files {
+        Files {
+            copy: self.copy.clone(),
+            commit: Some(commit),
         }
     }
 
@@ -53,6 +65,15 @@ impl Files {
         Ok(format!("commit {:.7}: {subject}", commit.to_string()))
     }
 
+    /// The full id of the commit these are: what a save made over them is read
+    /// at.
+    pub fn commit(&self) -> Result<String> {
+        let (_, commit) = self
+            .open()?
+            .ok_or_else(|| Error::Other("there is no copy here".to_string()))?;
+        Ok(commit.to_string())
+    }
+
     /// Whether this is a usable copy: one on a branch with a commit that can
     /// be read.
     pub(crate) fn exists(&self) -> bool {
@@ -63,13 +84,17 @@ impl Files {
             .is_ok_and(|(tree, ..)| repo.tree(tree).is_ok())
     }
 
-    /// The copy and the commit its branch is at, if there is one.
+    /// The copy and the commit read, if there is one: the one named, or the
+    /// one its branch is at.
     fn open(&self) -> Result<Option<(Repository, ObjectId)>> {
         if !self.copy.exists() {
             return Ok(None);
         }
         let repo = Repository::open(&self.copy)?;
-        let commit = repo.at(&repo.branch()?)?;
+        let commit = match self.commit {
+            Some(commit) => Some(commit),
+            None => repo.at(&repo.branch()?)?,
+        };
         Ok(commit.map(|commit| (repo, commit)))
     }
 }
