@@ -15,6 +15,7 @@
 
 mod changeset;
 mod copies;
+pub mod driver;
 mod error;
 mod files;
 mod pack;
@@ -30,6 +31,8 @@ mod waiting;
 
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod driver_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
@@ -125,9 +128,16 @@ pub struct WaitingSave {
     pub read_at: Option<String>,
     /// When it was first saved, in seconds since 1970.
     pub saved: i64,
-    /// Whether it is a commit here, to be sent. If not, it is to be planned
-    /// again from the records, and kept again by `keep`, naming it.
+    /// Whether it is a commit here, to be sent. If not, it is in question, or
+    /// to be tried: replayed by `replay_apart`, or for `replay`, planned again
+    /// from the records and kept again by `keep`, naming it.
     pub committed: bool,
+    /// Whether it is in question: `replay_apart` found that it no longer fits,
+    /// and the person is to be asked. It is not shown among the records.
+    pub in_question: bool,
+    /// For a save in question, the earlier save in question it came after, by
+    /// its id, if there is one.
+    pub depends_on: Option<String>,
 }
 
 /// The data repository's copy, in a directory of the store's own.
@@ -720,6 +730,7 @@ impl GitStore {
             Some(save) => {
                 save.commit = Some(commit.to_string());
                 save.intent = intent.to_string();
+                (save.in_question, save.depends_on) = (false, None);
                 save.id.clone()
             }
             None => {
@@ -729,6 +740,8 @@ impl GitStore {
                     commit: Some(commit.to_string()),
                     read_at: Some(read_at.unwrap_or(saves.tip).to_string()),
                     intent: intent.to_string(),
+                    in_question: false,
+                    depends_on: None,
                 });
                 commit.to_string()
             }
@@ -1544,6 +1557,8 @@ fn waiting_save(save: &Entry) -> WaitingSave {
         read_at: save.read_at.clone(),
         saved: save.saved.seconds,
         committed: save.commit.is_some(),
+        in_question: save.in_question,
+        depends_on: save.depends_on.clone(),
     }
 }
 

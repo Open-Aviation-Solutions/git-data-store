@@ -100,6 +100,9 @@ pub(crate) enum Writer {
     StartAgain,
     Refresh,
     Replace,
+    /// The saves replayed apart, and the branch moved once to them
+    /// (`GitStore::replay_apart`).
+    Replay,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,7 +111,8 @@ pub(crate) struct Entry {
     pub id: String,
     /// When it was first saved, as the commit's author date.
     pub saved: Saved,
-    /// Its commit here, or none while it is to be planned again.
+    /// Its commit here, or none while it is in question or to be tried (to be
+    /// planned again, for `GitStore::replay`).
     pub commit: Option<String>,
     /// The commit it was read at: the one the person was shown when they made
     /// it. None for a save kept by version 1, which did not note it: its base
@@ -116,6 +120,15 @@ pub(crate) struct Entry {
     pub read_at: Option<String>,
     /// What it asked: the application's, as it gave it.
     pub intent: String,
+    /// Whether it is in question: replayed, it was asked about, so it has no
+    /// commit and is not shown. Why is not kept: it is what the application
+    /// answers for it when it is replayed again.
+    #[serde(default)]
+    pub in_question: bool,
+    /// For a save in question, the earlier save in question it came after,
+    /// by its id, if there is one.
+    #[serde(default)]
+    pub depends_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -214,7 +227,9 @@ impl Record {
         let finished = match journal.writer {
             Writer::Keep => branch.is_none() || at(&journal.branch, branch),
             Writer::Replace => at(&journal.branch, branch) && at(&journal.origin, origin),
-            Writer::Send | Writer::StartAgain | Writer::Refresh => return Some(journal),
+            Writer::Send | Writer::StartAgain | Writer::Refresh | Writer::Replay => {
+                return Some(journal)
+            }
         };
         if finished {
             return None;

@@ -13,7 +13,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
   `src/packing.rs`: packing what saves leave loose. `src/replay.rs`: replaying the saves
-  waiting. `src/transport.rs`: how that reaches the
+  waiting, as 0.3.0 does. `src/driver.rs`: replaying them apart, and moving the branch once
+  (ADR 0001). `src/transport.rs`: how that reaches the
   server.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
   (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
@@ -33,7 +34,7 @@ fetched is a second ref, `refs/remotes/origin/<branch>`. A refresh and a save pu
 bring in git's storage, beside what is there, and move the branch last. So one that fails or
 is killed, on a full disk too, leaves the files as they were, with nothing to undo. **Keep it
 so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`,
-`commit_here`), `start_again`, and `GitStore::saves` finishing a write its journal names, moves
+`commit_here`), `start_again`, the end of a replay apart (`build`), and `GitStore::saves` finishing a write its journal names, moves
 the branch.**
 Where both refs move, `refs/remotes/origin/<branch>` is written first and the branch last.
 `apply` (`save`) and a fresh copy (`show`) need no journal for it: between the two the server's
@@ -74,10 +75,11 @@ others are journaled ("A write stopped part-way", below).
   convention. GitLab ignores the username and Gitea's source takes the password as the token,
   so there is no username setting (read, not tried).
 - **One client uses a copy at a time, and it refreshes, reads and saves in one go.** The
-  crate relies on this and does not enforce it. A save now keeps the commit it was read at
-  (`read_at`, below), but until the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)
-  (git-data-store#12) nothing compares it, so one worked out before another client's refresh
-  is made over what that brought (decided on pilot-logbook#395). A `Files` from `files_at` is
+  crate relies on this and does not enforce it. A save keeps the commit it was read at
+  (`read_at`, below). `replay_apart` hands it to the application, which compares
+  ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)); but `keep` does not yet (arriving is
+  git-data-store#13), so a save kept is made over what is shown, whatever it was read at
+  (decided on pilot-logbook#395). A `Files` from `files_at` is
   read outside the copy's lock, which this covers too.
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
   it, as `apply` does. With no copy there are no files. A copy started on the device and a
@@ -207,8 +209,9 @@ file, not the application's records:
   "backed_up": 1765800000,
   "saves": [
     { "id": "<its first commit's id>", "saved": { "seconds": 1765800000, "offset": 36000 },
-      "commit": "<its commit here, or null while it is to be planned again>",
-      "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>" }
+      "commit": "<its commit here, or null while it is in question or to be tried>",
+      "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
+      "in_question": false, "depends_on": "<an earlier save in question, by its id, or null>" }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -221,7 +224,12 @@ an older one by its `version`**, through a migration it adds to `waiting.rs`, an
 own; one written by a later version is refused, and never written over. Version 1 (0.1.0 to
 0.4.0) is read as version 2 (from 0.5.0) by `from_version_1`: each save's `act` is its
 `intent`, and it has no `read_at`, so what it was read at is not known. None is worked out
-from the commit its own was made on (decided on git-data-store#10, answer 2).
+from the commit its own was made on (decided on git-data-store#10, answer 2). A save is a
+commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
+and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
+until its push is taken; for `replay`, it is to be planned again). `in_question` and
+`depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
+are not there.
 
 **A save is read at a commit** ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)):
 `read_at` is the full id of the commit the person was shown when they made it, which an
@@ -294,6 +302,41 @@ and the next replay goes on from it.
 - The copy is held while the application answers for a save, as while `refresh_if` asks, but
   not between the steps: that one client uses a copy at a time is relied on here too.
 
+### Replaying them apart (`driver.rs`, git-data-store#12)
+
+`GitStore::replay_apart` is the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md),
+section 3, with its own `driver::Replay`: the application is given a save's intent, the files at
+its `read_at` (none where that commit is not here) and the files at the tip being built, and
+answers `Keep`, `Nothing` or `Ask(Question)`. It stands beside `GitStore::replay`, `start_again`
+and `sent_already`, which stay as they are until git-data-store#15; its names are in the
+`driver` module until then, as the old `Replay` has the crate's.
+
+- **A push in doubt is settled first**, by `send`: taken or `MovedOn`, the replay goes on. One
+  still in doubt after the refresh (the server's branch is back where the push would move it
+  from) stops it, as rebuilt saves could then be sent twice.
+- **A round**: a refresh (its own journaled write: the saves the server has are sent, and the
+  server's ref moves; the branch does not, while saves wait). Then, from the server's commit,
+  each save in order. One whose commit is on what is being built (nothing changed under it)
+  stands, and the application is not asked: so with the server where it was and nothing in
+  question or to be tried, a round is a push. `Keep` is a commit on the tip, on no ref,
+  authored when the save was first saved. `Nothing` is to be tried, and dropped once the push
+  is taken. `Ask`, or a changeset the store refuses (`Refused`), puts the save in question, and
+  **the next is still tried**. Then **one journaled write**: the saves as they stand, the
+  server's ref, the branch to the tip; then the push. Another round on `MovedOn`, up to the
+  limit.
+- **Every save waiting is tried**, those in question too: a replay is a pure function of the
+  intent, `read_at` and what is there, so one in question that fits now is kept. Intents and
+  `read_at` are never written.
+- **`depends_on`**: a save put in question after another in question names the nearest one
+  before it, and the question says so. It is worked out again at each replay.
+- **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
+  replay, and a later one asks the application again.
+- Stopped before its write, what is shown is what was before it; after, the next use finishes
+  it, and shows what it built. The tests stop it at each point
+  (`a_replay_stopped_at_each_step_leaves_what_was_shown_and_the_next_goes_on`).
+- The copy is held while it builds, the application's answers included: that one client uses
+  a copy at a time is relied on.
+
 ### A record compared three ways (`three_way.rs`, git-data-store#14)
 
 `three_way(was, asked, now)` is the comparison of ADR 0001's section 2, over JSON values: a
@@ -341,6 +384,7 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
 | `send` (after the push) | the server's ref to the newest save | finished |
 | `start_again` | the branch to the server's ref | finished, before anything is read, planned or kept on it |
 | a refresh (`update`) | the server's ref to what was fetched, then the branch to it, unless saves still wait on what is shown | finished |
+| a replay apart (`build`) | the server's ref to where it was fetched, then the branch to the tip built | finished: the commits are synced before the journal is written |
 | `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not: the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
 
 - `keep` tells a branch that moved and was not synced from one that did not move by reading
