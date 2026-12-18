@@ -279,9 +279,10 @@ What follows:
   `commit: null` (decided by the owner on #10, answer 1). The case is real: a `Nothing` save
   (0.3.0's `SentAlready`) can't be dropped until the push is taken, since it may be "already
   there" only because of waiting saves ahead of it not yet sent; a replace leaves the saves it
-  keeps with no commit; and so does a `waiting.json` newer than the copy. A save to be tried
-  is not shown among the records. It is tried at the store's next operation, which needs no
-  server.
+  keeps with no commit; and a save whose commit is not in the copy (a `waiting.json` newer
+  than the copy) waits for the next refresh, as now; if the server lacks it, it is then to be
+  tried. A save to be tried is not shown among the records. It is tried at the store's next
+  operation, which needs no server.
 - **A save's intent and `read_at` never change.** A replay is a pure function of them and of
   what is there, so any round can be run again, and nothing records which round's answer
   stands. An application migrates an intent on every read and never writes it back (decided
