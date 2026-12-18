@@ -16,7 +16,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   server.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
   (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
-  What the files mean, and what a save did, are the application's.
+  What the files mean, and what a save did, are the application's. Nor does the three-way
+  comparison (`src/three_way.rs`), which an application's use case calls on its own records.
 - **There are no plain files**: no checkout and no index. Records are read from git's
   storage, so nothing outside the copy can be reached by what the repository holds. To look
   at them: `git -C <root>/copy show main:<path>`.
@@ -267,6 +268,32 @@ and the next replay goes on from it.
   then `replay`.
 - The copy is held while the application answers for a save, as while `refresh_if` asks, but
   not between the steps: that one client uses a copy at a time is relied on here too.
+
+### A record compared three ways (`three_way.rs`, git-data-store#14)
+
+`three_way(was, asked, now)` is the comparison of ADR 0001's section 2, over JSON values: a
+record as it was read when the save was made, as the save asks it to be, and as it is now,
+each read by the application with the same function. `asked` and `now` are `None` where
+there is no record (a deletion, or one not there). The base is a `Base`, one of three:
+`Unknown` (its `read_at` can't be read), `Absent`, or `Present`, so that "can't be read" is
+never taken as "wasn't there" (decided on #10, answer 3). It answers a `Compared`:
+
+- **`AlreadyThere`** where `now` is as `asked` (whatever the base), and for a new record
+  (`Absent`) whose id is there now, changed since or not: ids are made once.
+- **`Unchanged`** where `now` is as `was`, a new record not there included.
+- Otherwise, with a record on every side, **field by field**: one the save left as it was
+  takes `now`'s; one only the save changed takes the save's; one both changed alike stands;
+  one both changed differently clashes. Objects are compared key by key where all three are
+  objects; anything else, a list included, is one value (answer 7 on pilot-training#29). No
+  clash is **`Merged`** with the record, which the use case still runs through the rules.
+- **`Clash`**, with each field (its keys from the record down, none for the record as a
+  whole) and its three values. A record and nothing are never merged: a record deleted
+  elsewhere, or a deletion of one changed since, clashes as a whole.
+- **With the base `Unknown`**, nothing is merged: anything but `AlreadyThere` is a `Clash` of
+  every field where `asked` and `now` differ, its base `Unknown`.
+
+It decides nothing about whether a kind of record merges: an application that is strict for
+a kind treats `Merged` as a question.
 
 ### A write stopped part-way: the journal
 
