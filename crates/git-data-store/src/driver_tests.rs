@@ -748,6 +748,42 @@ fn a_save_in_question_answered_releases_the_one_that_depended_on_it() {
     );
 }
 
+/// A log and a correction asking for what it already wrote, both in
+/// question. The log answered in its place is kept and sent; the correction,
+/// tried again, changes nothing, and is dropped once the push is taken: not
+/// left waiting, to be tried, untold.
+#[test]
+fn a_save_in_question_that_changes_nothing_after_an_answer_is_dropped_once_sent() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    kept(&store, correct("f1", 1));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 2);
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    let confirm = |intent: &str| {
+        let mut intent: Value = serde_json::from_str(intent).unwrap();
+        intent["confirmed"] = json!(true);
+        intent.to_string()
+    };
+
+    let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirm, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert!(put.in_question.is_empty(), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1");
+    assert!(waiting(&store).is_empty());
+    let waiting = store.waiting().unwrap();
+    assert!(waiting.backed_up >= waiting.fetched, "{waiting:?}");
+}
+
 /// A save in question dropped: the one that depended on it is tried again,
 /// and still asked about, now depending on none.
 #[test]

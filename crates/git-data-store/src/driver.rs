@@ -19,7 +19,7 @@
 
 use crate::files::file_at;
 use crate::save;
-use crate::waiting::{Entry, Writer};
+use crate::waiting::{self, Entry, Writer};
 use crate::{
     commit_id, journal, move_refs, show_here, started_at, step, Changeset, Comparison, Error,
     FieldClash, Files, GitStore, Result, Saves,
@@ -294,7 +294,9 @@ impl GitStore {
 
     /// Put a new save on the tip, in place of the one `answering` if any,
     /// with what it says; then, for an answer, try every save in question or
-    /// to be tried again; then, with any kept, send.
+    /// to be tried again; then, with any kept, send. Those tried again that
+    /// changed nothing are dropped once nothing waits to be sent: not before,
+    /// as they may be there only because of saves ahead of them not yet sent.
     fn answering(
         &self,
         token: Option<&str>,
@@ -305,8 +307,8 @@ impl GitStore {
         let put = (|| {
             let repo = Repository::open(&self.place.copy)?;
             let mut saves = self.saves(&repo)?;
-            let put = self.put_on_tip(&repo, &mut saves, answering, new, app)?;
-            let not_sent = match (put.1, token) {
+            let (put, kept, nothing) = self.put_on_tip(&repo, &mut saves, answering, new, app)?;
+            let not_sent = match (kept, token) {
                 (false, _) => None,
                 (true, None) => Some(Error::Other(
                     "there was no token to send it with".to_string(),
@@ -316,15 +318,27 @@ impl GitStore {
                     self.noting_damage(sent).err()
                 }
             };
-            Ok(Put { not_sent, ..put.0 })
+            // The answer is made: a failure here is logged, not answered, so
+            // that its questions are still shown. The next replay sent drops
+            // them.
+            if not_sent.is_none() && saves.chain.is_empty() && !nothing.is_empty() {
+                drop(repo);
+                let held_at = kept.then(waiting::now);
+                if let Err(error) = self.drop_nothing(&nothing, held_at) {
+                    log::warn!(
+                        "could not drop the saves that changed nothing; the next will: {error}"
+                    );
+                }
+            }
+            Ok(Put { not_sent, ..put })
         })();
         let put = self.noting_damage(put)?;
         self.pack_loose();
         Ok(put)
     }
 
-    /// The write of `answering`: answers what it came to, and whether any
-    /// save was kept.
+    /// The write of `answering`: answers what it came to, whether any save was
+    /// kept, and the names of those tried again that changed nothing.
     fn put_on_tip(
         &self,
         repo: &Repository,
@@ -332,7 +346,7 @@ impl GitStore {
         answering: Option<&str>,
         new: Option<(String, Option<ObjectId>)>,
         app: &impl Replay,
-    ) -> Result<(Put, bool)> {
+    ) -> Result<(Put, bool, Vec<String>)> {
         let origin = saves.settled()?;
         let before = saves.record.saves.clone();
         let now = gix_date::Time::now_local_or_utc();
@@ -370,11 +384,12 @@ impl GitStore {
                         in_question: Vec::new(),
                         not_sent: None,
                     };
-                    return Ok((put, false));
+                    return Ok((put, false, Vec::new()));
                 }
             }
         }
         let mut in_question = Vec::new();
+        let mut nothing = Vec::new();
         let record = &mut saves.record;
         if let Some(answered) = answering {
             record.saves.retain(|save| save.id != answered);
@@ -399,6 +414,7 @@ impl GitStore {
                     }
                     Tried::Nothing => {
                         (save.in_question, save.depends_on) = (false, None);
+                        nothing.push(save.id.clone());
                         stay.push(save);
                     }
                     Tried::Asked(question) => {
@@ -431,7 +447,7 @@ impl GitStore {
             step("put: built");
             self.show_kept(repo, saves, origin, before, tip)?;
             saves.chain.extend(made);
-            return Ok((put, true));
+            return Ok((put, true, nothing));
         }
         if record.saves != before {
             // The file alone: a save dropped, or one marked otherwise.
@@ -440,7 +456,7 @@ impl GitStore {
             }
             record.write(&self.place.waiting)?;
         }
-        Ok((put, false))
+        Ok((put, false, nothing))
     }
 
     /// Have `app` replay a save on `tip`, built on the server's commit
@@ -590,20 +606,10 @@ impl GitStore {
         // nothing wait, to be tried, and are dropped by the next replay sent.
         if not_sent.is_none() && !nothing.is_empty() {
             step("replay apart: sent");
-            let dropped = (|| -> Result<()> {
+            let dropped = {
                 let _held = self.place.enter();
-                let repo = Repository::open(&self.place.copy)?;
-                let mut saves = self.saves(&repo)?;
-                saves.settled()?;
-                let record = &mut saves.record;
-                record.saves.retain(|save| {
-                    save.commit.is_some() || save.in_question || !nothing.contains(&save.id)
-                });
-                if record.saves.is_empty() {
-                    record.backed_up = record.backed_up.max(record.fetched);
-                }
-                record.write(&self.place.waiting)
-            })();
+                self.drop_nothing(&nothing, None)
+            };
             if let Err(error) = dropped {
                 log::warn!("could not drop the saves that changed nothing; the next will: {error}");
             }
@@ -612,6 +618,24 @@ impl GitStore {
             in_question,
             not_sent,
         })
+    }
+
+    /// Drop the saves named in `nothing` that are still to be tried (no
+    /// commit, and not in question), once nothing waits to be sent ahead of
+    /// them, with the copy held. With none left waiting, the server held
+    /// everything at `held_at`, or else when it was last fetched.
+    fn drop_nothing(&self, nothing: &[String], held_at: Option<i64>) -> Result<()> {
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        saves.settled()?;
+        let record = &mut saves.record;
+        record.saves.retain(|save| {
+            save.commit.is_some() || save.in_question || !nothing.contains(&save.id)
+        });
+        if record.saves.is_empty() {
+            record.backed_up = record.backed_up.max(held_at.or(record.fetched));
+        }
+        record.write(&self.place.waiting)
     }
 
     /// From `there`, the server's commit, replay each save in order on a tip

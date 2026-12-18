@@ -389,11 +389,15 @@ and `not_sent` says why).
 - **`drop_in_question`**: an answer that drops it.
 - **After any answer, every save in question, or to be tried, is tried again**, in order, on
   the tip: one that fits is kept after those on the branch, and the rest are asked about
-  again (`Put::in_question`). A save on the branch is never rebuilt by an answer.
+  again (`Put::in_question`). A save on the branch is never rebuilt by an answer. One that
+  now changes nothing is dropped once nothing waits to be sent ahead of it (the push taken,
+  or none needed), as a replay apart drops one (`drop_nothing`; a failure to drop it is
+  logged, the answer still made, and the next replay sent drops it).
 - **One write**: the saves as they stand and the branch to the new tip, journaled as `keep`'s
   (`show_kept`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing (a drop
-  that releases none) writes the file alone.
+  that releases none) writes the file alone. Dropping the saves that changed nothing, after
+  it, is a write of the file alone too.
 
 ### A record compared three ways (`three_way.rs`, git-data-store#14)
 
