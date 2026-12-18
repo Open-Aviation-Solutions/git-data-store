@@ -55,20 +55,16 @@ pub enum Compared {
     Clash(Vec<FieldClash>),
 }
 
-impl Compared {
-    /// That the comparison was made, for a save's use case to hand back with
-    /// what it keeps (`driver::Replayed::Keep`'s `compared`), so that the
-    /// driver does not put the save in question for a file changed since it
-    /// was read (ADR 0001, section 2, "The safety net"). Only a `Compared`
-    /// gives one.
-    pub fn made(&self) -> Comparison {
-        Comparison(())
-    }
-}
-
-/// That a save's use case compared what it changes three ways: a value only
-/// [`Compared::made`] gives, so that a use case written without the
-/// comparison can't say it was made.
+/// That a save's use case compared what it changes three ways: given only by
+/// [`three_way`], beside what it answers, so that a use case written without
+/// the comparison can't say it was made. A use case hands it back with what
+/// it keeps (`driver::Replayed::Keep`'s `compared`), so that the driver does
+/// not put the save in question for a file changed since it was read (ADR
+/// 0001, section 2, "The safety net").
+///
+/// It covers every file the save writes or deletes, not only the record it
+/// was made for: a use case whose save writes several files compares each of
+/// them, or does not hand it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Comparison(());
 
@@ -134,7 +130,13 @@ impl Serialize for FieldClash {
 ///   deletes and that was changed since, clashes as a whole.
 /// - With `was` unknown, nothing is merged and nothing is taken as absent:
 ///   every field where the save and what is there now differ clashes.
-pub fn three_way(was: &Base, asked: Option<&Value>, now: Option<&Value>) -> Compared {
+///
+/// Beside what it answers, a [`Comparison`]: that it was made.
+pub fn three_way(was: &Base, asked: Option<&Value>, now: Option<&Value>) -> (Compared, Comparison) {
+    (compare(was, asked, now), Comparison(()))
+}
+
+fn compare(was: &Base, asked: Option<&Value>, now: Option<&Value>) -> Compared {
     if asked == now {
         return Compared::AlreadyThere;
     }
@@ -244,6 +246,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// What `three_way` answers, without its `Comparison`.
+    fn three_way(was: &Base, asked: Option<&Value>, now: Option<&Value>) -> Compared {
+        super::three_way(was, asked, now).0
+    }
 
     fn present(value: Value) -> Base {
         Base::Present(value)
