@@ -20,4 +20,4 @@ from it, so a later change can see what it would be undoing.
 
 | ADR | Decision | Status |
 |---|---|---|
-| [0001](0001-saves-read-at-a-commit.md) | A save records the commit it was read at, and is replayed through the application's use case as a three-way comparison whose base git keeps; the store replays apart and moves the branch once | Proposed |
+| [0001](0001-saves-read-at-a-commit.md) | A save records the commit it was read at, and is replayed through the application's use case as a three-way comparison whose base git keeps; the store replays apart and moves the branch once | Accepted |

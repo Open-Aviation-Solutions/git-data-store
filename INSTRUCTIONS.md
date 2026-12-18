@@ -101,6 +101,17 @@ page's release was tested with, so that cargo has one choice for each crate
 - **0.4.0**: `git-data-store-changeset` folded back into `git-data-store` and retired
   (pilot-logbook#469). Its types and patterns are `git-data-store`'s own, under the same
   names; a consumer takes them from `git-data-store` alone.
+- **0.5.0**: saves read at a commit and replayed as a three-way comparison
+  ([ADR 0001](ADRs/0001-saves-read-at-a-commit.md), pilot-training#29; git-data-store#10 to
+  #15). `waiting.json` is version 2 (each save's `read_at`, `intent` for `act`, saves in
+  question; version 1 is still read); `commit` and `files_at`; `three_way`; the driver,
+  `replay_apart` with `Replay`, `Replayed` and `Question`, which builds the saves apart and
+  moves the branch once; `put`, `in_place_of` and `drop_in_question`; and what a host passes
+  on (`Saved`, `Waiting`, `Question`) spelled one way through serde. Breaking: 0.3.0's
+  `GitStore::replay`, its `Replay`, `Replayed`, `Held` and `Replays`, `sent_already`, and the
+  public `keep` (with `Kept`) go; a save arrives through `put`, and one to be tried is tried
+  at the next replay or answer. `start_again` stays, as the way out of a disagreement.
+  Nothing is removed from the copy's storage, which is now said and tested.
 
 ## Releasing
 
