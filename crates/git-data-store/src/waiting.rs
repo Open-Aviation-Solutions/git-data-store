@@ -37,7 +37,7 @@ pub(crate) struct Record {
     pub fetched: Option<i64>,
     /// When the server last held every save made here, as far as is known.
     pub backed_up: Option<i64>,
-    /// In the order they were first saved.
+    /// In the order they are replayed (`Waiting::saves`).
     pub saves: Vec<Entry>,
     /// A push that a send made, or may have made, and nothing has yet said
     /// what became of: until something does, `start_again` could hand back
