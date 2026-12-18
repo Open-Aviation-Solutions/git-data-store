@@ -1,10 +1,15 @@
 # 0001: A save is read at a commit, and replayed as a three-way comparison
 
 **Status:** Proposed. The direction and each point marked "decided by the owner" are the
-owner's [answers of 19 December 2026](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7850434525)
+owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7850434525)
 on pilot-training#29, to [the proposal](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7838755444)
-there, whose design this records. It is accepted when it is built and released as 0.5.0
-(#15). Nothing here is built yet.
+there, whose design this records. The points marked "decided by the owner on #10" are the
+owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/10#issuecomment-7852567038)
+on #10, to the questions its review raised. It is accepted when it is built and released as
+0.5.0 (#15). Nothing here is built yet.
+
+Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
+"Answers (2026-12-19)" and is cited by that name.
 
 **Issues:** pilot-training#29 (the decision, and its parts: #10 to #15 here). It replaces
 the replay driver of 0.3.0 (#6), designed on
@@ -150,8 +155,9 @@ holds only what the server sends, the saves it has are dropped, and every save k
 commit ("the others' commits go with the old copy", as `GitStore::replace` says). So after a replace, a `read_at` that
 names a commit only the old copy had (a save made here, or one the server has since dropped
 by force) can't be read, and the base of each save read at one is lost. Where `read_at` can't
-be read, the base is unknown and the comparison asks whenever what is there differs from what
-the save asks: the safe direction.
+be read, the base is unknown, and an unknown base is never taken as an absent record (decided
+by the owner on #10, answer 3): the comparison asks whenever what is there differs from what
+the save asks, the safe direction (section 2).
 
 ### 2. Replay is one comparison
 
@@ -180,7 +186,13 @@ commits with the same function, the one that fills its form (its `view`), and ha
 three sides to `three_way`, which the store provides:
 
 ```rust
-let was = view(was_files, key); // as the person saw it
+let was = match was_files {
+    None => Base::Unknown,                  // `read_at` can't be read
+    Some(files) => match view(files, key) { // as the person saw it
+        None => Base::Absent,
+        Some(record) => Base::Record(record),
+    },
+};
 let now = view(now_files, key); // as it is
 match three_way(was, &asked, now) {
     Unchanged       => /* nobody changed it: run the use case with `asked` */,
@@ -195,7 +207,18 @@ takes what is there now; a field only the save changed takes the save's; a field
 changed to the same value is fine; a field both changed differently is a clash. A record that
 is gone, or one the save deletes, is the same comparison with nothing on one side. Whatever
 it merges is run through the use case, so the rules check the record as it will be stored:
-nothing merged is written without them. **A list inside a record is compared as one value**
+nothing merged is written without them.
+
+**The base is one of three things** (decided by the owner on #10, answer 3): unknown (its
+`read_at` can't be read), absent (the record was not there at `read_at`), or the record.
+`three_way` takes it as such, not as an `Option`: with `Option` alone an application could
+read "can't be read" as "wasn't there", and a deletion whose base is unknown would then be
+dropped quietly as `Nothing`. `three_way` (#14) is built without seeing #11 to #13, where the
+base is found, so it is said here. An unknown base is never taken
+as an absent record: `three_way` asks about every field where the save and what is there now
+differ. How the three are spelled is the build's.
+
+**A list inside a record is compared as one value**
 to start with (decided by the owner, answer 7); a `view` may later say which lists are keyed
 by their items' ids.
 
@@ -225,8 +248,10 @@ asks otherwise. Which kinds are strict is each application's.
 written without the comparison would overwrite silently, as corrections did before
 pilot-logbook#435. The driver knows which files changed between `read_at` and now, and which
 the answered changeset writes, so it puts in question a `Keep` that writes a file changed
-underneath it unless the answer says the comparison was made. How that is spelled (a flag,
-or a value only `three_way` can make) is the build's.
+underneath it unless the answer says the comparison was made. Where `read_at` can't be read,
+it treats as changed every file the save writes **that is there now** (decided by the owner
+on #10, answer 3), so a new record with an unknown base is not put in question. How that is
+spelled (a flag, or a value only `three_way` can make) is the build's.
 
 ### 3. The store replays apart, and moves the branch once
 
@@ -247,12 +272,20 @@ What follows:
 
 - **A replay that fails or is killed shows what was shown before it.** There is no state
   between.
-- **A waiting save is a commit on the branch, or in question.** "To be planned again" goes,
-  and with it the need for an application to plan the waiting saves over the files on every
-  read. A read is the branch's commit.
+- **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
+  again" goes, and with it the need for an application to plan the waiting saves over the
+  files on every read. A read is the branch's commit. A save **to be tried** has no commit
+  here and is not in question; in the file it is spelled as version 1 spells it already,
+  `commit: null` (decided by the owner on #10, answer 1). The case is real: a `Nothing` save
+  (0.3.0's `SentAlready`) can't be dropped until the push is taken, since it may be "already
+  there" only because of waiting saves ahead of it not yet sent; a replace leaves the saves it
+  keeps with no commit; and so does a `waiting.json` newer than the copy. A save to be tried
+  is not shown among the records. It is tried at the store's next operation, which needs no
+  server.
 - **A save's intent and `read_at` never change.** A replay is a pure function of them and of
   what is there, so any round can be run again, and nothing records which round's answer
-  stands.
+  stands. An application migrates an intent on every read and never writes it back (decided
+  by the owner on #10, answer 4).
 - **A save in question keeps back only what depends on it** (decided by the owner, answer
   4). A later save about another record fits and is sent. One that corrects a record the save
   in question would have made finds nothing there and is asked about, marked as depending on
@@ -316,9 +349,11 @@ For the store, as 0.5.0, breaking (decided by the owner, answer 5: built first, 
 pilot-training; pilot-logbook moves after its release and pilot-logbook#469):
 
 - **`waiting.json` version 2** (#11): each save gains `read_at`, `act` is renamed `intent`,
-  and a save in question is marked so where it now has no commit. Version 1 is read through a
-  migration that gives each save no `read_at`, so it is replayed as a save that says nothing
-  of what it was read at.
+  and a save in question is marked so where it now has no commit; a save to be tried keeps
+  `commit: null`. Version 1 is still read, through a migration that renames `act` to `intent`
+  and gives each save no `read_at`, so its base is unknown (decided by the owner on #10,
+  answer 2). No `read_at` is derived from the parent of a save's commit: with two users, no
+  waiting corrections are expected.
 - **`GitStore::files_at(commit)`** and the full id of the branch's commit (#11).
 - **The driver** of section 3 (#12), then arriving, answering and the safety net (#13), with
   `Replay`, `Replayed` and `Question`. #12 is the proof of the design: it stops and says so
@@ -344,8 +379,13 @@ For the applications:
 ## What this does not solve
 
 - **An intent is still spelled by the application version that made it.** If a call's shape
-  changes while saves wait, the application migrates its intents, as each already versions
-  its own.
+  changes while saves wait, the application migrates each intent on every read and never
+  writes it back, so it keeps its reader for an old intent shape for as long as a save of that
+  shape could still be waiting (decided by the owner on #10, answer 4).
+- **A base lost in a replace stays lost.** After a replace, a save read at a commit only the
+  old copy had has an unknown base, so it is asked about wherever what is there differs from
+  what it asks (decided by the owner on #10, answer 3). The replace does not carry the
+  `read_at` commits into the new copy; a replace happens only to a damaged copy.
 - **Nothing on the server checks the rules.** Anyone who can push can store what the rules
   would refuse. That matters once a school's repository has several writers; a check run by
   the repository's host on each push is the usual answer, and a later issue.
