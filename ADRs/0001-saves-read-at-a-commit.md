@@ -1,0 +1,382 @@
+# 0001: A save is read at a commit, and replayed as a three-way comparison
+
+**Status:** Proposed. The direction and each point marked "decided by the owner" are the
+owner's [answers of 19 December 2026](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7850434525)
+on pilot-training#29, to [the proposal](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7838755444)
+there, whose design this records. It is accepted when it is built and released as 0.5.0
+(#15). Nothing here is built yet.
+
+**Issues:** pilot-training#29 (the decision, and its parts: #10 to #15 here). It replaces
+the replay driver of 0.3.0 (#6), designed on
+[pilot-logbook#440](https://github.com/Open-Aviation-Solutions/pilot-logbook/issues/440)
+("The replay loop for several writers"), whose shape it keeps.
+
+**Names.** Decided by the owner (answer 6), where they differ from 0.4.0's: a save that no
+longer fits is **in question** (not `held`); a question is **answered** (`answer`, not
+`decide`); a save that can't be tried until an earlier one is answered **depends on** it
+(`depends_on`, not `behind`); the commit a save was made over is its **`read_at`** (not
+`made_over`); what a save asked is its **intent** throughout (not `act`). `Replay` is
+kept. Unchanged: `waiting`, `send`, `in_doubt`, `disagreement`, `MovedOn`, `drop`,
+`in_place_of`, `cautions`, and `was`, `asked` and `now` for the three sides of the
+comparison. `keep` becomes internal to the driver; `start_again` stays, as the way out of
+a disagreement alone.
+
+## Context
+
+The store keeps a bare copy of an application's repository on the device. Each save is a
+commit with its intent kept beside the copy in `waiting.json`, sent forward only, with no
+merge commits. When the server's branch has moved, 0.3.0's `GitStore::replay` refreshes,
+`start_again`s (every save loses its commit, to be planned again), has the application run
+each save's use case again over the files as they then are, keeps each, and sends them in
+one push. The first save that no longer fits is held, and every save after it.
+
+That is the right shape: Replicache arrives at the same one (see "Prior work"). What each
+application grew around it, one use case at a time, is not.
+
+**pilot-logbook** (`rust/api`, merged 2026-12-18 through pilot-logbook#473 to pilot-logbook#476) finds
+out whether what a save was made over has changed in two ways:
+
+- **`was`**: the pilot and aircraft corrections (`correct_pilot`, `correct_aircraft`) carry
+  the record as read, through the page, the call and the rule, which refuses with
+  `Rule::ChangedSince` where the stored one differs.
+- **`made_over`**: entry corrections and deletions carry a version, a hash over a fixed
+  list of 33 fields (`ENTRY_FIELDS`, `version_of`, `entry_version` in `rust/api/src/save.rs`),
+  with a version of its own for the list. A save over another version is refused on
+  arrival as `changed_before`, and held on replay.
+
+**pilot-training** recorded on 2026-12-17 (pilot-training#14, pilot-training#15 and pilot-training#25) that a correction carries
+`was`, as pilot-logbook's pilot corrections do. Nothing in it corrects a record yet.
+
+What that cost, each from the code or the reviews:
+
+1. **Change detection is written per use case, twice over.** `was` is plumbed through every
+   layer for each rule; `made_over` needs a field list, a version for it and a hash. A field
+   left out is not checked, and each new kind of record would need one or the other again.
+2. **State kept beside the saves goes out of step.** Four reviews of pilot-logbook#475 each
+   found new bugs in the marks of saves held behind a change, until the owner decided to work
+   the mark out from the save itself. The same holds for what is still kept in the API's
+   memory: why each save is held (`Hold`), and what each round of a decision came to
+   (`Instead`). A decision is checked against the version in memory, not the one the page
+   showed (pilot-logbook#475, "Known and left").
+3. **A waiting save has two forms.** After `start_again` each is "to be planned again", with
+   no commit. So every read plans the waiting saves over the files (`shown.rs`), a replay
+   stopped part-way shows less than before it started, and a decision needs the server,
+   because the driver starts with a refresh.
+4. **"Already there" is a table of use cases** matched against the rules' error fields
+   (`already_there`).
+5. **Everything after the first held save waits**, whether or not it has anything to do
+   with it.
+6. **Arrival and replay answer differently**: `changed_since` as a field error of the rules,
+   `changed_before` as an error of the call, a hold in `waiting`.
+
+Most of pilot-logbook's `rust/api/src/waiting.rs` (863 lines) and `shown.rs` (176) is this
+bookkeeping, not logbooks. The cases it has to cover are pilot-logbook#427 (a waiting save
+that no longer fits) and pilot-logbook#435 (a correction waiting behind a changed log undid the
+pilot's change: 1 landing logged, corrected to 2, the log changed to 4, the logbook showed
+2).
+
+## Options
+
+### A. `was` in every request
+
+Each correcting use case takes the record as read and refuses where the stored one differs.
+
+- For: no field list; the check is in the rules, tested there; the rules see what was read.
+- Against: still written once per use case, with the page sending the record back each
+  time. All or nothing unless each rule writes its own merge. A deletion, and a view across
+  several files, each need their own form of it. `was` is spelled as the app read it when the
+  save was made, so an app update between the save and its replay compares an old reading
+  with a new one. It does nothing for costs 2 to 6.
+
+### B. A version hash for every record
+
+`made_over`, generalised.
+
+- For: small; works for a view across files.
+- Against: a field list and its version per kind of record, with a field left out unchecked.
+  It can say only "changed", never what, so nothing can be merged and the person can't be
+  shown the difference. The check sits outside the rules.
+
+### C. Merge the files with git, then check the result
+
+Saves are commits and nothing else; coming back online is a rebase with a three-way merge of
+the stored files, and the application validates the merged state, as Dolt does.
+
+- For: the least machinery, and no intent kept at all.
+- Against: the owner's reason on pilot-logbook#440 stands. Rules here are transitions, not
+  only constraints on a state: cautions a person confirms, records derived from others,
+  paths made from names. A changeset planned over old files and merged as text carries stale
+  derived parts. A whole-state check would be written for each application, and can't say
+  which save to ask about. A file-level merge works on stored spellings, so a migration on
+  one side and a correction on the other clash for no reason a person would recognise.
+
+### D. A different store underneath: an operation log, or a CRDT
+
+- Against: it gives up plain files (git-bug) or the rules (CRDTs). Not explored further.
+
+### E. Replay through the rules, as a three-way whose base git keeps (chosen)
+
+It keeps A's virtues (no field list, the rules see what was read, fields can be merged), B's
+(one small token, views across files) and the one useful thing in C (git already holds the
+base), and it is where the bookkeeping of costs 2 to 6 can go.
+
+**The git implementation stays gitoxide** (decided by the owner, answer 9). Jujutsu's library
+fetches and pushes by running `git`, which a phone does not have, and its conflicts are
+merges of files, which this design does not use.
+
+## Decision
+
+Decided by the owner (answer 1): a save records the commit it was read at, is replayed as a
+three-way comparison, and the driver builds apart and moves the branch once.
+
+### 1. A save is an intent, read at a commit
+
+A save is what it is now: the application's call, with the ids it made once, kept as its
+intent beside the copy until it is sent, and a commit on the branch. One field is added,
+kept by the store with the save:
+
+- **`read_at`: the id of the commit the person was shown** when they made it.
+
+Every read the application answers says which commit it was read at, and the page sends it
+back with the save. A save that names none (a new record, a call from a script) is read at
+the commit the branch is at when it arrives.
+
+This rests on something the store already does and will say out loud: **nothing is ever
+removed from the copy's object storage.** `start_again` moves a ref, `packing.rs` packs every
+loose object, reachable or not, and there is no garbage collection. So a commit a person once
+looked at can still be read by its id, whether it was the server's or a save made here since
+replayed. The one exception is a damaged copy fetched again (`replace`), which carries along
+only the waiting saves' commits. Where `read_at` can't be read, the base is unknown and the
+comparison asks whenever what is there differs from what the save asks: the safe direction,
+and rare.
+
+### 2. Replay is one comparison
+
+The application's part of a replay is a function of three things, with no state of its own:
+
+```rust
+pub trait Replay {
+    /// Run a save's use case over the files as they are `now`, given the files it
+    /// was read at (`None` where that commit can't be read).
+    fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed;
+}
+
+pub enum Replayed {
+    /// It fits: what to write, and the commit's message.
+    Keep { changeset: Changeset, message: String },
+    /// What it asked is there already, or changes nothing. Dropped once sent.
+    Nothing,
+    /// The person is asked: fields that clash, cautions to confirm, or a refusal
+    /// of the rules, in the application's terms.
+    Ask(Question),
+}
+```
+
+For a use case that changes a record that exists, the application reads the record at both
+commits with the same function, the one that fills its form (its `view`), and hands the
+three sides to `three_way`, which the store provides:
+
+```rust
+let was = view(was_files, key); // as the person saw it
+let now = view(now_files, key); // as it is
+match three_way(was, &asked, now) {
+    Unchanged       => /* nobody changed it: run the use case with `asked` */,
+    AlreadyThere    => Replayed::Nothing, // now == asked
+    Merged(record)  => /* run the use case with the merged record, over `now` */,
+    Clash(fields)   => Replayed::Ask(/* each field: was, yours, now */),
+}
+```
+
+`three_way` is generic over JSON values, field by field: a field the save left as it was
+takes what is there now; a field only the save changed takes the save's; a field both
+changed to the same value is fine; a field both changed differently is a clash. A record that
+is gone, or one the save deletes, is the same comparison with nothing on one side. Whatever
+it merges is run through the use case, so the rules check the record as it will be stored:
+nothing merged is written without them. **A list inside a record is compared as one value**
+to start with (decided by the owner, answer 7); a `view` may later say which lists are keyed
+by their items' ids.
+
+What the one comparison covers:
+
+| Case | Before | With the three-way |
+|---|---|---|
+| Nobody changed the record | replayed | `Unchanged` |
+| The save reached the server before (a push in doubt, a replaced copy) | `already_there`, per use case | `AlreadyThere`; for a new record, its id is there |
+| Another device changed other fields | held (`made_over`), or refused (`was`) | `Merged`, then checked by the rules |
+| Another device changed the same field | held | `Clash`, naming the field and its three values |
+| The record was deleted elsewhere | refused by the rules | nothing on the `now` side: asked |
+| A deletion of a record changed since | held | `Clash` |
+| A correction behind a log the person then changed (pilot-logbook#435) | `made_over`, after the marks | the same comparison: was 1, asked 2, now 4 |
+| An app update between the save and its replay | fields read as the update would leave them, and the list's version | `was` and `now` are read by the same code at the same moment |
+
+The last row is why nothing read in the past is stored: only the commit id is.
+
+**Where the line is drawn.** The store never decides that two changes are compatible. It
+provides the comparison, and the application's use case takes `Merged`, or treats any change
+as a clash, per kind of record. Decided by the owner (answer 2): different fields of one
+record are **merged without asking by default**, with the rules run on the result, and
+pilot-training's training records are **strict** (any change is asked about) until someone
+asks otherwise. Which kinds are strict is each application's.
+
+**The safety net** (decided by the owner, answer 8, and built with the driver). A use case
+written without the comparison would overwrite silently, as corrections did before
+pilot-logbook#435. The driver knows which files changed between `read_at` and now, and which
+the answered changeset writes, so it puts in question a `Keep` that writes a file changed
+underneath it unless the answer says the comparison was made. How that is spelled (a flag,
+or a value only `three_way` can make) is the build's.
+
+### 3. The store replays apart, and moves the branch once
+
+The store's principle that one step shows a change holds for the replay as a whole:
+
+1. Fetch. If the server's branch has not moved, push the waiting commits. Done.
+2. Otherwise, from the server's commit, for each waiting save in order: one whose commit the
+   server has is sent. For the rest, call `Replay::replay` with the files at its `read_at`
+   and the files at the tip being built. `Keep` makes a commit on that tip, on no ref.
+   `Nothing` is noted, to be dropped once the push is taken (as in 0.3.0, and for the same
+   reason). `Ask` puts the save in question, and **the next save is still tried**.
+3. In one journaled write: the saves as they now stand, the server's ref, then the branch to
+   the new tip.
+4. Push, naming where the server's branch must still be. On `MovedOn`, go round again, up to
+   the limit.
+
+What follows:
+
+- **A replay that fails or is killed shows what was shown before it.** There is no state
+  between.
+- **A waiting save is a commit on the branch, or in question.** "To be planned again" goes,
+  and with it the need for an application to plan the waiting saves over the files on every
+  read. A read is the branch's commit.
+- **A save's intent and `read_at` never change.** A replay is a pure function of them and of
+  what is there, so any round can be run again, and nothing records which round's answer
+  stands.
+- **A save in question keeps back only what depends on it** (decided by the owner, answer
+  4). A later save about another record fits and is sent. One that corrects a record the save
+  in question would have made finds nothing there and is asked about, marked as depending on
+  the earlier one (`depends_on`). After any answer, every save in question is tried again.
+  Dependence is found by the comparison, not assumed from the order. This replaces "hold
+  everything after the first", answered "yes, for now" on pilot-logbook#440.
+- **Arriving, answering and sending are one operation**: try to put this save on the tip. A
+  new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
+  nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer
+  is the same call, in place of the save in question, or a drop.
+- **An answer needs no server.** Nothing in it fetches: it is a commit here, sent with the
+  rest.
+- **Why a save is in question is kept nowhere.** It is what `Replay::replay` answers for it
+  now, worked out when `waiting` is asked (and cached in memory if that is slow).
+- **An answer carries the commit the panel was showing**, as any save does, so a change
+  from another device while the person answers is seen: the gap in pilot-logbook#475 closes.
+- **A save in question is shown only in the panel that asks about it**, not among the
+  records (decided by the owner, answer 3). It is not in the records yet, and may never be as
+  written; showing it would keep the overlay this removes.
+
+`start_again` stays for what it is still needed for: the way out of a disagreement between
+`waiting.json` and the copy, which is the person's to decide.
+
+### 4. Asking the person, in one form
+
+A `Question` is the same wherever it is raised (on arrival, on replay, on an answer), and the
+store gives it one outline, which every application spells alike:
+
+```json
+{ "kind": "clash" | "cautions" | "refused" | "gone",
+  "why": "<the application's words>",
+  "fields": [ { "field": "landings", "was": 1, "yours": 2, "now": 4 } ],
+  "read_at": "<the commit this was worked out at>",
+  "depends_on": "<an earlier save in question, if there is one>" }
+```
+
+The answers are those pilot-logbook settled on pilot-logbook#427 and pilot-logbook#435, and need
+nothing new: **drop it**; **save again in its place** (the form filled from what was asked,
+over the record as it is now, the clashing fields marked; confirming cautions is this too);
+and, for a deletion, **delete it as it is**. An application's calls are each save by its
+name, `waiting`, `send`, a save `in_place_of` one in question, and `answer`: a drop or a
+confirmation.
+
+### 5. Where each part lives
+
+| Part | Where |
+|---|---|
+| The copy, the transport, commits, the journal, damage | the store, as now |
+| `read_at` kept with each save; reading the files at a commit; that nothing is removed from the copy | the store, new |
+| The driver of section 3, in place of `GitStore::replay`, `start_again` before a replay, and `sent_already` | the store, replacing 0.3.0's driver |
+| `three_way` and `Question`, and the answers a host passes on (`saved`, `waiting`, `question`) as typed values that serialise one way | the store, a module of it |
+| Use cases; one `view` per editable record; whether a kind of record merges or is strict; ids kept when a save is made in place of another; wording | each application |
+
+It stays one crate. The store has just folded its second crate back in (0.4.0), the driver
+is already here, and the comparison is small. If a consumer comes to want the store without
+the driver, it is split then.
+
+## Consequences
+
+For the store, as 0.5.0, breaking (decided by the owner, answer 5: built first, and used by
+pilot-training; pilot-logbook moves after its release and pilot-logbook#469):
+
+- **`waiting.json` version 2** (#11): each save gains `read_at`, `act` is renamed `intent`,
+  and a save in question is marked so where it now has no commit. Version 1 is read through a
+  migration that gives each save no `read_at`, so it is replayed as a save that says nothing
+  of what it was read at.
+- **`GitStore::files_at(commit)`** and the full id of the branch's commit (#11).
+- **The driver** of section 3 (#12), then arriving, answering and the safety net (#13), with
+  `Replay`, `Replayed` and `Question`. #12 is the proof of the design: it stops and says so
+  if the design does not hold.
+- **`three_way`** (#14).
+- **The old replay goes** (`GitStore::replay` as it is, `sent_already`, "to be planned
+  again"), the instructions gain "nothing is removed from the copy", with a test, and the
+  journal's table its new row; this ADR is accepted, and 0.5.0 released (#15). 0.3.0's driver
+  has one consumer.
+
+For the applications:
+
+- **pilot-training** adopts this in an ADR of its own (pilot-training#30), superseding its
+  answers of 2026-12-17 that a correction carries `was`. Every read answers `read_at`, and
+  its first correction is written with a `view` and the comparison.
+- **pilot-logbook** moves after its release: `correct_entry`, `correct_session` and
+  `delete_entry` compare through `entry_to_correct`'s view; `correct_pilot` and
+  `correct_aircraft` take `was` from the files at `read_at`, not from the request.
+  `ENTRY_FIELDS`, `version_of`, `entry_version`, `changed_since`, `already_there`, `Hold`,
+  `Instead` and `shown.rs` go. `changed_before` and `changed_since` become one kind. A
+  pointer to this ADR goes in its `rust/api/INSTRUCTIONS.md` (answer 10).
+
+## What this does not solve
+
+- **An intent is still spelled by the application version that made it.** If a call's shape
+  changes while saves wait, the application migrates its intents, as each already versions
+  its own.
+- **Nothing on the server checks the rules.** Anyone who can push can store what the rules
+  would refuse. That matters once a school's repository has several writers; a check run by
+  the repository's host on each push is the usual answer, and a later issue.
+- **Contention.** A replay that keeps meeting `MovedOn` still stops at its limit and waits.
+- **Who made a save.** A commit's author is what the device says it is. Worth its own look
+  before training records carry weight.
+
+## Not yet verified
+
+- None of it is built. What it removes from pilot-logbook is from reading the code, not from
+  removing it.
+- That no object is ever removed from the copy is a reading of `packing.rs` and
+  `start_again`. It is stated in the instructions and tested before the design rests on it
+  (#15).
+- The journal gains one write (the replay's single move) and loses `start_again` as a step of
+  every replay. Each stop point is to be worked through as the store's tests do (#12).
+- Reading the files at `read_at` and at the tip for each replayed save costs reads; expected
+  to be cheaper than planning every save again, unmeasured.
+- pilot-logbook's view of an entry (`entry_to_correct`) and the request of `correct_entry`
+  are not the same shape today (`to_correct` converts one to the other). The comparison needs
+  them in one shape: believed a small mapping, not promised.
+
+## Prior work
+
+Nothing on crates.io does this job (the owner's finding on pilot-logbook#440). The last three
+rows are from what was already known of them, not read again for the proposal.
+
+| Work | What it does | What it says for us |
+|---|---|---|
+| [Replicache](https://doc.replicache.dev/concepts/how-it-works) (and its successor Zero) | A mutation is a named function with its arguments, kept in a pending queue. When new server state arrives, the pending mutations are undone, the server's state applied, and they are run again on top, shown atomically. Conflicts are settled by the mutator's own code; ids are passed in, never made inside, as mutators run more than once. | The closest match: pilot-logbook#440's design is this one, found independently, with git as the transport. It confirms replay over merging states, ids made once, and one atomic step to show the result. It leaves "did what I read change?" to each mutator, the part these applications found costly. |
+| [CouchDB](https://docs.couchdb.org/en/latest/replication/conflicts.html) and [PouchDB](https://pouchdb.com/guides/conflicts.html) | A write names the revision it was made over (`_rev`) and is refused with a 409 if that is superseded. Replication keeps both sides of a conflict for the application to resolve. | `made_over` is this, per document. A [write-up on automatic resolution](https://neighbourhood.ie/blog/2024/12/11/automatic-conflict-resolution) notes that a real resolution needs the base revision as well as the two sides, that compaction can throw the base away, and that what a three-way can't settle goes to a person. Git never throws the base away. |
+| [Dolt](https://dolthub.com/blog/2024-06-19-threeway-merge) | A git-like SQL database. Merges are three-way at the level of a cell. A merge with no conflict can still break a constraint, so [violations are a second list](https://docs.dolthub.com/sql-reference/version-control/merges) to clear before committing. | Field-level three-way merging is practical. It also shows the owner's objection on pilot-logbook#440 in a real system: merging states can make one the rules refuse. Replaying through the rules checks in the same step. |
+| [git-bug](https://github.com/MichaelMure/git-bug/blob/master/doc/model.md) | Stores operations, not state, in git commits, one chain per entity. A merge is a rebase of local operations onto the remote chain. | The stored files stop being plain records: the state is only what replaying every operation gives. That gives up a repository of plain JSON files. |
+| [Jujutsu](https://github.com/jj-vcs/jj) | A rebase never stops at a conflict: the conflict is recorded in the commit, and descendants are rebased anyway. | A save in question should not stop the saves after it that have nothing to do with it. |
+| [Local-first software](https://www.inkandswitch.com/local-first/) and CRDTs such as Automerge | Data structures that merge automatically without a server. | They suit free-form documents edited together. They can't refuse a merged state the rules forbid, the stored form is the library's own, and a record with regulatory meaning wants a person asked, not a silent winner. |
+| JSON Patch (RFC 6902) | A patch can carry `test` operations: apply this change only if the field still holds this value. | A correction as "these fields, from these values to these" is a known form. The three-way computes it instead of storing it. |
+| HTTP conditional requests (`ETag`, `If-Match`) | A write names the version it was made over, as an opaque token the server gave with the read. | The form `made_over` already has. This keeps the round trip and changes what the token is. |
