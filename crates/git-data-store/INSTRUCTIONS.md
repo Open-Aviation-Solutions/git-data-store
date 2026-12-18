@@ -313,14 +313,18 @@ and `sent_already`, which stay as they are until git-data-store#15; its names ar
 
 - **A push in doubt is settled first**, by `send`: taken or `MovedOn`, the replay goes on. One
   still in doubt after the refresh (the server's branch is back where the push would move it
-  from) stops it, as rebuilt saves could then be sent twice.
+  from) stops it, as rebuilt saves could then be sent twice: but not where none of its commits
+  is here (after a `replace`), which no send can settle. The saves are then rebuilt on the
+  same commit the push would move the server's branch from, so the server takes one of the
+  two at most, and if the old one lands, the next round finds each save there already.
 - **A round**: a refresh (its own journaled write: the saves the server has are sent, and the
   server's ref moves; the branch does not, while saves wait). Then, from the server's commit,
   each save in order. One whose commit is on what is being built (nothing changed under it)
   stands, and the application is not asked: so with the server where it was and nothing in
   question or to be tried, a round is a push. `Keep` is a commit on the tip, on no ref,
   authored when the save was first saved. `Nothing` is to be tried, and dropped once the push
-  is taken. `Ask`, or a changeset the store refuses (`Refused`), puts the save in question, and
+  is taken (a failure to drop them is logged, the round's questions still answered, and the
+  next replay sent drops them). `Ask`, or a changeset the store refuses (`Refused`), puts the save in question, and
   **the next is still tried**. Then **one journaled write**: the saves as they stand, the
   server's ref, the branch to the tip; then the push. Another round on `MovedOn`, up to the
   limit.

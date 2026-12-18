@@ -171,7 +171,12 @@ impl GitStore {
             let there = saves.settled()?;
             // A push that may still land, as the server's branch is where it
             // would move it from: built again, its saves could be sent twice.
-            if saves.record.unconfirmed.is_some() {
+            // Unless none of its commits is here (the chain is empty, as after
+            // a `replace`): `send` could never settle it, and what is built is
+            // pushed from the same commit, so the server takes one of the two
+            // at most; if the old one lands, the next round finds each save
+            // there already. It stays noted until a push is noted over it.
+            if saves.record.unconfirmed.is_some() && !saves.chain.is_empty() {
                 return Err(Error::Other(
                     "saves sent from here may still reach the server: send them again first"
                         .to_string(),
@@ -184,20 +189,28 @@ impl GitStore {
         };
         let not_sent = self.send(token).err();
         // Not before: they may be there only because of saves sent with it.
+        // The push was taken: a failure here is logged, not answered, so that
+        // the questions of the round are still shown. The saves that changed
+        // nothing wait, to be tried, and are dropped by the next replay sent.
         if not_sent.is_none() && !nothing.is_empty() {
             step("replay apart: sent");
-            let _held = self.place.enter();
-            let repo = Repository::open(&self.place.copy)?;
-            let mut saves = self.saves(&repo)?;
-            saves.settled()?;
-            let record = &mut saves.record;
-            record.saves.retain(|save| {
-                save.commit.is_some() || save.in_question || !nothing.contains(&save.id)
-            });
-            if record.saves.is_empty() {
-                record.backed_up = record.backed_up.max(record.fetched);
+            let dropped = (|| -> Result<()> {
+                let _held = self.place.enter();
+                let repo = Repository::open(&self.place.copy)?;
+                let mut saves = self.saves(&repo)?;
+                saves.settled()?;
+                let record = &mut saves.record;
+                record.saves.retain(|save| {
+                    save.commit.is_some() || save.in_question || !nothing.contains(&save.id)
+                });
+                if record.saves.is_empty() {
+                    record.backed_up = record.backed_up.max(record.fetched);
+                }
+                record.write(&self.place.waiting)
+            })();
+            if let Err(error) = dropped {
+                log::warn!("could not drop the saves that changed nothing; the next will: {error}");
             }
-            record.write(&self.place.waiting)?;
         }
         Ok(ReplayedApart {
             in_question,

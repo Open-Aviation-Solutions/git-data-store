@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::driver::{InQuestion, Question, QuestionKind, Replay, Replayed};
-use crate::testing::{fetched, git, stopped_at, writes, Server, MAY_WRITE};
+use crate::testing::{fetched, git, refresh, stopped_at, when_at, writes, Server, MAY_WRITE};
 use crate::{three_way, Base, Compared, Error, FieldClash, Files, GitStore, REPLAY_ROUNDS};
 
 /// A logbook: each log is `logs/<id>.json`, `{"landings": n}`. An intent is
@@ -339,6 +339,70 @@ fn a_push_in_doubt_is_settled_by_sending_again() {
         assert_eq!(subjects(&server, &first), format!("{elsewhere}Log f1"));
         assert!(waiting(&store).is_empty());
     }
+}
+
+/// A push in doubt, and then the copy replaced while the server's branch is
+/// where the push would move it from: no commit of the push is here to send
+/// again, so the save is replayed, and sent once.
+#[test]
+fn a_push_in_doubt_and_then_a_copy_replaced_is_replayed_and_sent() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    server.before_next_push(|| false);
+    let intent = log("f1", 1).to_string();
+    let save = writes(&[(&path("f1"), r#"{"landings":1}"#)]);
+    let kept = store.keep(Some(MAY_WRITE), &save, "Log f1", &intent, None, None);
+    assert!(kept.unwrap().not_sent.is_some());
+    std::fs::write(root.path().join("copy/HEAD"), "").unwrap();
+    refresh(&store).unwrap();
+    assert!(store.waiting().unwrap().in_doubt);
+    assert_eq!(server.head(), first);
+
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Logbook::default());
+    assert!(replayed.unwrap().not_sent.is_none());
+    assert_eq!(subjects(&server, &first), "Log f1");
+    assert!(waiting(&store).is_empty());
+}
+
+/// The push taken, the saves that changed nothing could not be dropped (the
+/// file could not be written): the questions are still answered, and the
+/// next replay drops them.
+#[test]
+fn a_push_taken_answers_its_questions_though_what_changed_nothing_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    let may_write = |path: &std::path::Path, may: bool| {
+        let mode = std::fs::Permissions::from_mode(if may { 0o755 } else { 0o555 });
+        std::fs::set_permissions(path, mode).unwrap();
+    };
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    kept(&store, log("f1", 1));
+    let asked = kept(&store, log("f2", 2));
+    let nothing = kept(&store, log("f3", 3));
+    Server::change(&server.repo(), &[(&path("f3"), r#"{"landings":3}"#)]);
+    let app = Logbook {
+        cautions: BTreeSet::from(["f2"]),
+        ..Default::default()
+    };
+
+    let unwritable = root.path().to_path_buf();
+    when_at("replay apart: sent", move || may_write(&unwritable, false));
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+    may_write(root.path(), true);
+    let replayed = replayed.unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert_eq!(replayed.in_question.len(), 1);
+    assert_eq!(subjects(&server, &first), "Made elsewhere\nLog f1");
+    let in_question = (asked.clone(), false, true, None);
+    assert_eq!(
+        waiting(&store),
+        [in_question.clone(), (nothing, false, false, None)]
+    );
+
+    store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(waiting(&store), [in_question]);
 }
 
 /// Nothing is asked of the application, or moved, until the person decides.
