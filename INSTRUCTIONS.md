@@ -22,6 +22,14 @@ be replayed) is opaque text to the store, versioned by each application.
 Out of scope (do not add here): an application's stored format or layout, its
 rules, and any user interface.
 
+## Decisions
+
+What shapes more than one change is recorded in [`ADRs/`](ADRs/README.md),
+with why it was made: read the ADRs before changing what they decided. How
+saves are replayed from 0.5.0 on (each save read at a commit, compared three
+ways, and the branch moved once) is
+[ADR 0001](ADRs/0001-saves-read-at-a-commit.md).
+
 ## The crate
 
 One crate, **`git-data-store`** (`crates/git-data-store`), at the workspace's
