@@ -13,9 +13,8 @@
 //! `read_at`, kept as a commit here if it fits, and, if it is asked about,
 //! not kept at all, the question answered then and there. Neither fetches.
 //!
-//! It stands beside 0.3.0's driver (`GitStore::replay`, with the crate's own
-//! `Replay`) until that goes (git-data-store#15), which is why its names are
-//! in this module and not at the crate's top.
+//! It took the place of 0.3.0's driver (`GitStore::replay`) in 0.5.0
+//! (git-data-store#15). Its names are the crate's, at its top.
 
 use crate::files::file_at;
 use crate::save;
@@ -29,6 +28,10 @@ use gix_hash::ObjectId;
 use serde::Serialize;
 
 use crate::repository::Repository;
+
+/// How many rounds to give `GitStore::replay_apart`, unless there is a reason
+/// for another number.
+pub const REPLAY_ROUNDS: u32 = 3;
 
 /// The application's part in a replay: its use cases, as functions of what
 /// they are given, with no state of their own.
@@ -139,8 +142,11 @@ pub struct InQuestion {
 }
 
 /// What became of a save put on the tip: as it arrived (`GitStore::put`), or
-/// in place of one in question (`GitStore::in_place_of`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// in place of one in question (`GitStore::in_place_of`). Spelled so for a
+/// host: `{"kept": {"save": …, "commit": …}}`, `"nothing"`, or
+/// `{"asked": <the question>}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Saved {
     /// A commit here, shown, and waiting to be sent: the store's name for the
     /// save (`WaitingSave::id`), and its commit.

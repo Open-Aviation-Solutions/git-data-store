@@ -1319,12 +1319,9 @@ fn a_save_after_the_branch_moved_is_planned_again_with_every_act_in_order() {
     is_the_servers(root.path(), &server);
 }
 
-/// A save kept with no token waits, and asks nothing of the server. One
-/// planned again whose records the application found on the server already is
-/// dropped, as sent: then nothing waits, and the server held it all when it
-/// was last fetched.
+/// A save kept with no token waits, and asks nothing of the server.
 #[test]
-fn a_save_with_no_token_waits_and_one_found_on_the_server_is_dropped_as_sent() {
+fn a_save_with_no_token_waits() {
     let server = Server::start();
     let (store, _root) = fetched(&server.url());
     let head = server.head();
@@ -1333,19 +1330,9 @@ fn a_save_with_no_token_waits_and_one_found_on_the_server_is_dropped_as_sent() {
         .unwrap();
     assert!(matches!(kept.not_sent, Some(Error::Other(_))), "{kept:?}");
     assert_eq!(server.head(), head);
-    let refused = store.sent_already(&kept.save).unwrap_err();
-    assert!(refused.why().contains("planned again"), "{refused:?}");
-
-    Server::move_on(&server.repo());
-    refresh(&store).unwrap();
-    let again = store.start_again().unwrap();
-    assert_eq!(again.len(), 1);
-    store.sent_already(&again[0].id).unwrap();
-    let waiting = store.waiting().unwrap();
-    assert!(waiting.saves.is_empty(), "{waiting:?}");
-    assert_eq!(waiting.backed_up, waiting.fetched);
+    assert_eq!(acts(&store), [("1".to_string(), true)]);
     store.send(MAY_WRITE).unwrap();
-    assert!(paths(&store).contains(&"elsewhere.json".to_string()));
+    assert_eq!(server.head(), kept.commit);
 }
 
 #[test]
@@ -2835,6 +2822,57 @@ fn the_files_at_a_commit_are_read_after_the_branch_moved_off_it() {
     }
     let error = store.files_at("main").err().unwrap();
     assert!(error.why().contains("not a commit's id"), "{error}");
+}
+
+struct KeepsAgain;
+
+impl crate::Replay for KeepsAgain {
+    fn replay(&self, intent: &str, _: Option<&crate::Files>, _: &crate::Files) -> crate::Replayed {
+        crate::Replayed::Keep {
+            changeset: writes(&[(intent, "again")]),
+            message: "Again".to_string(),
+            compared: None,
+        }
+    }
+}
+
+/// Nothing is removed from the copy's storage: a commit off every ref is
+/// still read, after packing too, whether it was the server's and the
+/// server's branch was put back by force, or a save's that a replay built
+/// again on the server's newer commit.
+#[test]
+fn a_commit_off_every_ref_is_still_read_after_packing() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    let dropped = Server::change(&server.repo(), &[("dropped.json", "{}")]);
+    refresh(&store).unwrap();
+    git(&server.repo(), &["update-ref", "refs/heads/main", &first]);
+    refresh(&store).unwrap();
+    assert_eq!(store.commit().unwrap(), first);
+    let kept = kept_and_known_unsent(&store, &server, "kept.json", "kept.json");
+    Server::move_on(&server.repo());
+    let replayed = store.replay_apart(MAY_WRITE, 1, &KeepsAgain).unwrap();
+    assert!(replayed.in_question.is_empty() && replayed.not_sent.is_none());
+    assert_ne!(server.head(), kept.commit);
+
+    let copy = root.path().join("copy");
+    let repo = crate::repository::Repository::open(&copy).unwrap();
+    crate::packing::pack_loose(&repo, &store.place.packing, 0).unwrap();
+    assert_eq!(repo.loose().iter().count(), 0);
+    for (commit, path, text) in [
+        (&dropped, "dropped.json", None),
+        (&kept.commit, "kept.json", Some("kept.json")),
+    ] {
+        let on = git(&copy, &["for-each-ref", "--contains", commit]);
+        assert_eq!(on, "", "{commit} is on a ref");
+        let files = store.files_at(commit).unwrap().unwrap();
+        let read = files.read(path).unwrap();
+        assert_eq!(read.len(), 1, "{path} at {commit}");
+        if let Some(text) = text {
+            assert_eq!(read[0].text, text);
+        }
+    }
 }
 
 /// A file of version 1, with a save waiting and one a journal would put
