@@ -46,12 +46,16 @@ pub enum Replayed {
     /// question, as `QuestionKind::Refused`.
     ///
     /// `compared` is that the use case compared what it writes three ways
-    /// (`Compared::made`). Without it, a changeset that writes or deletes a
-    /// file changed since the save was read puts the save in question, as a
-    /// `QuestionKind::Clash` naming that file: the safety net of ADR 0001,
-    /// section 2. Where what the save was read at can't be read, every file
-    /// it writes or deletes that is there now counts as changed, so a new
-    /// record is not put in question for it.
+    /// (the `Comparison` that `three_way` gave it). Without it, a changeset
+    /// that writes or deletes a file changed since the save was read puts the
+    /// save in question, as a `QuestionKind::Clash` naming that file: the
+    /// safety net of ADR 0001, section 2. Where what the save was read at
+    /// can't be read, every file it writes or deletes that is there from
+    /// elsewhere (in the server's commit the replay starts from) counts as
+    /// changed, so a new record, or one an earlier save here wrote, is not
+    /// put in question for it. With it, no file the changeset writes or
+    /// deletes is looked at: a use case whose save writes several files
+    /// compares each, or does not hand it back.
     Keep {
         changeset: Changeset,
         message: String,
@@ -137,14 +141,17 @@ enum Tried {
 }
 
 impl GitStore {
-    /// Have `app` replay a save on `tip`, given what it was read at, and make
-    /// its commit there, on no ref, if it fits; authored `authored`. A
-    /// failure of the disk or the copy is an error, and not a question.
+    /// Have `app` replay a save on `tip`, built on the server's commit
+    /// `there`, given what it was read at, and make its commit there, on no
+    /// ref, if it fits; authored `authored`. A failure of the disk or the
+    /// copy is an error, and not a question.
+    #[allow(clippy::too_many_arguments)]
     fn try_on(
         &self,
         repo: &Repository,
         intent: &str,
         read_at: Option<ObjectId>,
+        there: ObjectId,
         tip: ObjectId,
         authored: gix_date::Time,
         app: &impl Replay,
@@ -166,7 +173,7 @@ impl GitStore {
             Replayed::Ask(question) => return Ok(Tried::Asked(question)),
         };
         if compared.is_none() {
-            if let Some(path) = changed_since(repo, &changeset, read_at, tip)? {
+            if let Some(path) = changed_since(repo, &changeset, read_at, there, tip)? {
                 return Ok(Tried::Asked(Question {
                     kind: QuestionKind::Clash,
                     why: format!(
@@ -332,7 +339,7 @@ impl GitStore {
             }
             let read_at = save.read_at.as_deref().and_then(commit_id);
             let authored = save.saved.into();
-            match self.try_on(repo, &save.intent, read_at, tip, authored, app)? {
+            match self.try_on(repo, &save.intent, read_at, there, tip, authored, app)? {
                 Tried::Kept(id) => {
                     tip = id;
                     save.commit = Some(id.to_string());
@@ -418,19 +425,21 @@ fn wrote(repo: &Repository, save: &str, path: &str) -> Result<bool> {
 
 /// The first file a changeset writes or deletes that changed between
 /// `read_at` and `tip`. Where `read_at` can't be read (none), each that is
-/// there at `tip` counts as changed.
+/// there from elsewhere, in the server's commit `there` that `tip` was built
+/// on, counts as changed: one only an earlier save on `tip` wrote is the
+/// person's own.
 fn changed_since(
     repo: &Repository,
     changeset: &Changeset,
     read_at: Option<ObjectId>,
+    there: ObjectId,
     tip: ObjectId,
 ) -> Result<Option<String>> {
     let writes = changeset.writes.iter().map(|file| &file.path);
     for path in writes.chain(&changeset.deletes) {
-        let now = file_at(repo, tip, path)?;
         let changed = match read_at {
-            Some(read_at) => file_at(repo, read_at, path)? != now,
-            None => now.is_some(),
+            Some(read_at) => file_at(repo, read_at, path)? != file_at(repo, tip, path)?,
+            None => file_at(repo, there, path)?.is_some(),
         };
         if changed {
             return Ok(Some(path.clone()));

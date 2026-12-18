@@ -342,9 +342,12 @@ and `sent_already`, which stay as they are until git-data-store#15; its names ar
 - **The safety net** (ADR 0001, section 2; pilot-training#29, answer 8): a `Keep` without
   `compared` that writes or deletes a file changed between its `read_at` and the tip is put in
   question, as a `Clash` naming that path. Where `read_at` can't be read, each such file that
-  is there now counts as changed, so a new record is not (git-data-store#10, answer 3).
-  `compared` is a `Comparison`, which only `Compared::made` gives: a use case says the
-  comparison was made by having made it.
+  is there from elsewhere (in the server's commit the replay starts from) counts as changed,
+  so a new record is not (git-data-store#10, answer 3), nor one an earlier save in the same
+  replay wrote. `compared` is a `Comparison`, which only `three_way` gives, beside what it
+  answers: a use case says the comparison was made by having made it. It covers the whole
+  save: with it, no file the changeset writes is looked at, so a use case whose save writes
+  several files compares each, or does not pass it.
 - **A refusal and a failure are told apart** (`save::commit_or_refused`): a changeset, a
   message or an author the store refuses is a `Refused` question; the disk or the copy failing
   is an error, which stops the replay, and nobody is asked.
@@ -368,7 +371,8 @@ record as it was read when the save was made, as the save asks it to be, and as 
 each read by the application with the same function. `asked` and `now` are `None` where
 there is no record (a deletion, or one not there). The base is a `Base`, one of three:
 `Unknown` (its `read_at` can't be read), `Absent`, or `Present`, so that "can't be read" is
-never taken as "wasn't there" (decided on #10, answer 3). It answers a `Compared`:
+never taken as "wasn't there" (decided on #10, answer 3). It answers a `Compared`, and beside
+it the `Comparison` the safety net takes (above):
 
 - **`AlreadyThere`** where `now` is as `asked` (whatever the base); where the merge below
   comes to what is there now (the save changes nothing, or its changes are there already

@@ -78,8 +78,8 @@ impl Replay for Logbook<'_> {
         if self.unchecked {
             return keep(&asked, None);
         }
-        let compared = three_way(&base, Some(&asked), now.as_ref());
-        let made = Some(compared.made());
+        let (compared, made) = three_way(&base, Some(&asked), now.as_ref());
+        let made = Some(made);
         match compared {
             Compared::Unchanged => keep(&asked, made),
             Compared::Merged(record) => keep(&record, made),
@@ -468,8 +468,8 @@ fn a_save_in_question_depends_on_the_one_that_wrote_its_record() {
 
 /// The safety net: a `Keep` written without the comparison, over a file
 /// changed since the save was read, is put in question. Where what it was
-/// read at can't be read, a file there now counts as changed, and a new one
-/// does not.
+/// read at can't be read, a file the server has counts as changed, and a new
+/// one, or one an earlier save in the replay wrote, does not.
 #[test]
 fn a_keep_without_the_comparison_over_a_changed_file_is_put_in_question() {
     let server = Server::start();
@@ -482,6 +482,11 @@ fn a_keep_without_the_comparison_over_a_changed_file_is_put_in_question() {
     let save = writes(&[(&path("f9"), r#"{"landings":1}"#)]);
     store
         .keep(None, &save, "f9", &new, Some(NOWHERE), None)
+        .unwrap();
+    let again = correct("f9", 2).to_string();
+    let save = writes(&[(&path("f9"), r#"{"landings":2}"#)]);
+    store
+        .keep(None, &save, "f9", &again, Some(NOWHERE), None)
         .unwrap();
     let unknown = correct("f1", 4).to_string();
     let save = writes(&[(&path("f1"), r#"{"landings":4}"#)]);
@@ -505,7 +510,7 @@ fn a_keep_without_the_comparison_over_a_changed_file_is_put_in_question() {
     }
     assert_eq!(
         subjects(&server, &first),
-        "Made elsewhere\nMade elsewhere\nLog f9"
+        "Made elsewhere\nMade elsewhere\nLog f9\nCorrect f9"
     );
     assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 3 })));
 }
