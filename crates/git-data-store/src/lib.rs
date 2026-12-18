@@ -379,8 +379,10 @@ impl GitStore {
         self.shown_files()?.version()
     }
 
-    /// The full id of the commit the files are at: what a save made over what
-    /// was read is read at (`keep`'s `read_at`).
+    /// The full id of the commit the branch is at when this is asked: the
+    /// `read_at` of a save made over what `read` and `list` answered only as
+    /// long as nothing moved the branch between, which the crate does not
+    /// enforce (one client uses a copy at a time).
     pub fn commit(&self) -> Result<String> {
         let _held = self.place.enter();
         self.shown_files()?.commit()

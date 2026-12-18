@@ -65,8 +65,9 @@ impl Files {
         Ok(format!("commit {:.7}: {subject}", commit.to_string()))
     }
 
-    /// The full id of the commit these are: what a save made over them is read
-    /// at.
+    /// The full id of the commit these are. For the branch's files, it is
+    /// worked out when asked, as each read is: the commit of an earlier read
+    /// only while the branch has not moved.
     pub fn commit(&self) -> Result<String> {
         let (_, commit) = self
             .open()?
