@@ -23,7 +23,13 @@ pub enum Base {
     /// The commit the save was read at can't be read (its `read_at` is lost,
     /// or it has none), so what it was is not known.
     Unknown,
-    /// It was not there.
+    /// It was not there. Only for a record whose key the save itself made,
+    /// once (a new id): a record found at that key now is then taken to be
+    /// this save's, whatever it holds, and is [`Compared::AlreadyThere`]. A
+    /// record whose key is not made once, such as a natural key or a fixed
+    /// path, could have been made since by someone else: an application is
+    /// not to pass `Absent` for it, and decides itself what a record found
+    /// there means.
     Absent,
     /// It was this.
     Present(Value),
@@ -35,8 +41,10 @@ pub enum Compared {
     /// What is there now is as it was read: nobody else changed it, so the
     /// save goes ahead as asked.
     Unchanged,
-    /// What is there now is what the save asks, or the save makes a record
-    /// whose id is there already: there is nothing to do.
+    /// What is there now is what the save asks; every change the save makes
+    /// is there already, with others' changes to other fields beside them; or
+    /// the save makes a record whose id is there already. There is nothing to
+    /// do.
     AlreadyThere,
     /// Others changed it, and none of their changes clash with the save's:
     /// the record with both, to be run through the use case.
@@ -66,13 +74,18 @@ pub struct FieldClash {
 /// record is not there, or the save deletes it.
 ///
 /// - Where `now` is as `asked`, it is [`Compared::AlreadyThere`], whatever the
-///   base. So is a new record (`was` absent) whose id is there now: ids are
-///   made once, so the save has been there before.
+///   base. So is a new record (`was` absent) whose id is there now, whatever
+///   it holds: the save made its id, once, so the save has been there before.
+///   [`Base::Absent`] is therefore only for a record whose key the save itself
+///   made; one keyed otherwise (a natural key, a fixed path) is not to be
+///   passed as absent.
 /// - Where `now` is as `was`, it is [`Compared::Unchanged`].
 /// - Otherwise, with a record on every side, field by field: a field the save
 ///   left as it was takes what is there now; one only the save changed takes
 ///   the save's; one both changed to the same value stands; one both changed
-///   differently clashes. Objects are compared field by field where all three
+///   differently clashes. Where what that merges is what is there now (the
+///   save changes nothing, or its changes are there already), it is
+///   [`Compared::AlreadyThere`]; otherwise [`Compared::Merged`]. Objects are compared field by field where all three
 ///   are objects; anything else, a list included, is one value. A record and
 ///   nothing are not merged: a record deleted elsewhere, or one the save
 ///   deletes and that was changed since, clashes as a whole.
@@ -100,6 +113,7 @@ pub fn three_way(was: &Base, asked: Option<&Value>, now: Option<&Value>) -> Comp
     let mut clashes = Vec::new();
     if asked.is_some() && now.is_some() {
         match merge(&mut Vec::new(), was, asked, now, &mut clashes) {
+            Some(merged) if clashes.is_empty() && Some(&merged) == now => Compared::AlreadyThere,
             Some(merged) if clashes.is_empty() => Compared::Merged(merged),
             _ => Compared::Clash(clashes),
         }
@@ -269,14 +283,31 @@ mod tests {
 
     #[test]
     fn a_field_both_changed_to_the_same_value_stands() {
+        let was = json!({ "landings": 1, "night": false, "remarks": "" });
+        let asked = json!({ "landings": 2, "night": true, "remarks": "" });
+        let now = json!({ "landings": 2, "night": false, "remarks": "Gusty" });
+        let compared = three_way(&present(was), Some(&asked), Some(&now));
+        assert_eq!(
+            compared,
+            Compared::Merged(json!({ "landings": 2, "night": true, "remarks": "Gusty" }))
+        );
+    }
+
+    #[test]
+    fn a_save_whose_changes_are_there_already_beside_others_is_already_there() {
         let was = json!({ "landings": 1, "remarks": "" });
         let asked = json!({ "landings": 2, "remarks": "" });
         let now = json!({ "landings": 2, "remarks": "Gusty" });
         let compared = three_way(&present(was), Some(&asked), Some(&now));
-        assert_eq!(
-            compared,
-            Compared::Merged(json!({ "landings": 2, "remarks": "Gusty" }))
-        );
+        assert_eq!(compared, Compared::AlreadyThere);
+    }
+
+    #[test]
+    fn a_save_that_changes_nothing_over_a_record_changed_since_is_already_there() {
+        let was = json!({ "landings": 1, "remarks": "" });
+        let now = json!({ "landings": 4, "remarks": "Gusty" });
+        let compared = three_way(&present(was.clone()), Some(&was), Some(&now));
+        assert_eq!(compared, Compared::AlreadyThere);
     }
 
     #[test]

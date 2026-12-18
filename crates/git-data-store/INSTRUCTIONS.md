@@ -278,14 +278,20 @@ there is no record (a deletion, or one not there). The base is a `Base`, one of 
 `Unknown` (its `read_at` can't be read), `Absent`, or `Present`, so that "can't be read" is
 never taken as "wasn't there" (decided on #10, answer 3). It answers a `Compared`:
 
-- **`AlreadyThere`** where `now` is as `asked` (whatever the base), and for a new record
-  (`Absent`) whose id is there now, changed since or not: ids are made once.
+- **`AlreadyThere`** where `now` is as `asked` (whatever the base); where the merge below
+  comes to what is there now (the save changes nothing, or its changes are there already
+  beside others'); and for a new record (`Absent`) whose id is there now, whatever it holds.
+  So **`Absent` is only for a record whose key the save itself made, once** (a new id). A
+  record keyed otherwise (a natural key, a fixed path) may have been made since by someone
+  else: the application does not pass `Absent` for it, and decides itself what a record
+  found there means.
 - **`Unchanged`** where `now` is as `was`, a new record not there included.
 - Otherwise, with a record on every side, **field by field**: one the save left as it was
   takes `now`'s; one only the save changed takes the save's; one both changed alike stands;
   one both changed differently clashes. Objects are compared key by key where all three are
-  objects; anything else, a list included, is one value (answer 7 on pilot-training#29). No
-  clash is **`Merged`** with the record, which the use case still runs through the rules.
+  objects; anything else, a list included, is one value (answer 7 on pilot-training#29). With no
+  clash, a merged record that differs from `now` is **`Merged`**, which the use case still
+  runs through the rules.
 - **`Clash`**, with each field (its keys from the record down, none for the record as a
   whole) and its three values. A record and nothing are never merged: a record deleted
   elsewhere, or a deletion of one changed since, clashes as a whole.
