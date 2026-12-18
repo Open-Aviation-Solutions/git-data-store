@@ -114,6 +114,26 @@ pub(crate) fn read(repo: &Repository, commit: ObjectId, pattern: &str) -> Result
         .collect()
 }
 
+/// The id of what a commit holds at one path, if it holds a stored file
+/// there: two commits with the same file at a path hold the same id.
+pub(crate) fn file_at(repo: &Repository, commit: ObjectId, path: &str) -> Result<Option<ObjectId>> {
+    let (mut tree, ..) = repo.commit(commit)?;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let Some(entry) = repo.tree(tree)?.find(|entry| entry.filename == part) else {
+            return Ok(None);
+        };
+        if parts.peek().is_none() {
+            return Ok(is_file(entry.mode).then_some(entry.oid));
+        }
+        if !entry.mode.is_tree() {
+            return Ok(None);
+        }
+        tree = entry.oid;
+    }
+    Ok(None)
+}
+
 /// Whether it is an ordinary file. The repository can also hold links and
 /// other repositories (submodules), which are no stored files.
 pub(crate) fn is_file(mode: EntryMode) -> bool {
