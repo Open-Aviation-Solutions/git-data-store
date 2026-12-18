@@ -205,7 +205,7 @@ fn written(object: &impl WriteTo) -> Result<Vec<u8>> {
 
 /// Make the commit in git's storage, where nothing shows it, and have the disk
 /// hold it all. Answers its id, and what was made for it. `times` are when it
-/// is authored, which for a save planned again is when it was first saved, and
+/// is authored, which for a save replayed is when it was first saved, and
 /// when it is committed. With no `base`, it is the first commit of a copy
 /// started on the device.
 pub(crate) fn commit(

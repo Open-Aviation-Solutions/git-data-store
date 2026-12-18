@@ -14,8 +14,8 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 use crate::testing::{
-    digits, feed_git, fetched, git, refresh, stopped_at, store, thief, when_at, writes, Server,
-    FIRST, MAY_READ, MAY_WRITE,
+    digits, feed_git, fetched, git, keep, refresh, stopped_at, store, thief, when_at, writes, Kept,
+    Server, FIRST, MAY_READ, MAY_WRITE,
 };
 use crate::{forget_copy, Changeset, Error, GitStore};
 
@@ -1153,7 +1153,7 @@ fn the_current_directory_can_be_gone() {
 /// so in the store, and `start_again` waits for one. It skips that step: it
 /// clears the record's `unconfirmed` itself, so what it leaves is a save
 /// kept, known not to be sent, and with nothing in doubt.
-fn kept_and_known_unsent(store: &GitStore, server: &Server, path: &str, act: &str) -> crate::Kept {
+fn kept_and_known_unsent(store: &GitStore, server: &Server, path: &str, act: &str) -> Kept {
     let kept = hung_up_on(store, server, path, act);
     refresh(store).unwrap();
     let mut record = crate::Record::read(&store.place.waiting, &server.url()).unwrap();
@@ -1165,18 +1165,17 @@ fn kept_and_known_unsent(store: &GitStore, server: &Server, path: &str, act: &st
 
 /// Keep a save that the server hangs up on, so that it waits, and no refresh
 /// has said whether it was sent.
-fn hung_up_on(store: &GitStore, server: &Server, path: &str, act: &str) -> crate::Kept {
+fn hung_up_on(store: &GitStore, server: &Server, path: &str, act: &str) -> Kept {
     server.before_next_push(|| false);
-    let kept = store
-        .keep(
-            Some(MAY_WRITE),
-            &writes(&[(path, act)]),
-            path,
-            act,
-            None,
-            None,
-        )
-        .unwrap();
+    let kept = keep(
+        store,
+        Some(MAY_WRITE),
+        &writes(&[(path, act)]),
+        path,
+        act,
+        None,
+    )
+    .unwrap();
     assert!(
         matches!(kept.not_sent, Some(Error::Unreachable(_))),
         "{kept:?}"
@@ -1257,7 +1256,7 @@ fn saves_waiting_are_sent_together_with_their_own_dates() {
 }
 
 #[test]
-fn a_save_after_the_branch_moved_is_planned_again_with_every_act_in_order() {
+fn a_save_after_the_branch_moved_is_replayed_with_every_intent_in_order() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let one = kept_and_known_unsent(&store, &server, "one.json", "1");
@@ -1281,38 +1280,16 @@ fn a_save_after_the_branch_moved_is_planned_again_with_every_act_in_order() {
     assert!(shown.contains(&"elsewhere.json".to_string()), "{shown:?}");
     assert!(!shown.contains(&"one.json".to_string()), "{shown:?}");
 
-    let unknown = store.keep(
-        Some(MAY_WRITE),
-        &writes(&[("a", "")]),
-        "a",
-        "",
-        None,
-        Some("none"),
-    );
-    assert!(unknown.unwrap_err().why().contains("planned again"));
     sleep(Duration::from_millis(1100));
     let saves = store.waiting().unwrap().saves;
-    let mut sent = Vec::new();
-    for (save, path) in saves.iter().zip(["one.json", "two.json"]) {
-        let act = format!("{} again", save.intent);
-        let kept = store
-            .keep(
-                Some(MAY_WRITE),
-                &writes(&[(path, "")]),
-                path,
-                &act,
-                None,
-                Some(&save.id),
-            )
-            .unwrap();
-        assert_eq!(
-            (kept.save.as_str(), kept.not_sent),
-            (save.id.as_str(), None)
-        );
-        sent.push(kept.commit);
-    }
-    assert_eq!(server.head(), sent[1]);
-    let (authored, committed) = dates(&server, &sent[0]);
+    let replayed = store.replay_apart(MAY_WRITE, 1, &Again(None)).unwrap();
+    assert!(replayed.in_question.is_empty() && replayed.not_sent.is_none());
+    assert!(store.waiting().unwrap().saves.is_empty());
+    let range = format!("{elsewhere}..main");
+    let sent = git(&server.repo(), &["rev-list", "--reverse", &range]);
+    let sent: Vec<_> = sent.lines().collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (authored, committed) = dates(&server, sent[0]);
     assert_eq!(authored, saves[0].saved);
     assert_eq!(saves[0].id, one.save);
     assert!(committed > authored);
@@ -1325,9 +1302,15 @@ fn a_save_with_no_token_waits() {
     let server = Server::start();
     let (store, _root) = fetched(&server.url());
     let head = server.head();
-    let kept = store
-        .keep(None, &writes(&[("one.json", "1")]), "One", "1", None, None)
-        .unwrap();
+    let kept = keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "One",
+        "1",
+        None,
+    )
+    .unwrap();
     assert!(matches!(kept.not_sent, Some(Error::Other(_))), "{kept:?}");
     assert_eq!(server.head(), head);
     assert_eq!(acts(&store), [("1".to_string(), true)]);
@@ -1339,12 +1322,12 @@ fn a_save_with_no_token_waits() {
 fn a_save_killed_during_its_push_waits_to_be_sent() {
     let name = "a_save_killed_during_its_push_waits_to_be_sent";
     if let Some(store) = to_be_killed() {
-        let _ = store.keep(
+        let _ = keep(
+            &store,
             Some(MAY_WRITE),
             &writes(&[("kept.json", "{}")]),
             "Kept",
             "act",
-            None,
             None,
         );
         return;
@@ -1372,22 +1355,28 @@ fn a_save_killed_during_its_push_waits_to_be_sent() {
     is_the_servers(root.path(), &server);
 }
 
-/// Replan the one save waiting, and send it: once.
-fn planned_again_and_sent(store: &GitStore, server: &Server, path: &str, since: &str) {
+/// A use case that writes "again" at its path, or at its intent where it
+/// has none, whatever it is given.
+struct Again<'a>(Option<&'a str>);
+
+impl crate::Replay for Again<'_> {
+    fn replay(&self, intent: &str, _: Option<&crate::Files>, _: &crate::Files) -> crate::Replayed {
+        crate::Replayed::Keep {
+            changeset: writes(&[(self.0.unwrap_or(intent), "again")]),
+            message: "Again".to_string(),
+            compared: None,
+        }
+    }
+}
+
+/// Replay the one save to be tried, and send it: once.
+fn replayed_and_sent(store: &GitStore, server: &Server, path: &str, since: &str) {
     let save = store.waiting().unwrap().saves.remove(0);
     assert!(!save.committed);
-    let again = writes(&[(path, "again")]);
-    let kept = store
-        .keep(
-            Some(MAY_WRITE),
-            &again,
-            "Again",
-            &save.intent,
-            None,
-            Some(&save.id),
-        )
+    let replayed = store
+        .replay_apart(MAY_WRITE, 1, &Again(Some(path)))
         .unwrap();
-    assert!(kept.not_sent.is_none(), "{kept:?}");
+    assert!(replayed.in_question.is_empty() && replayed.not_sent.is_none());
     let range = format!("{since}..main");
     let sent = git(&server.repo(), &["rev-list", "--count", &range]);
     assert_eq!(sent, "1");
@@ -1416,7 +1405,7 @@ fn a_save_whose_commit_the_copy_lost_is_planned_again() {
     assert!(again[0].committed);
     refresh(&store).unwrap();
     assert_eq!(acts(&store), [("act".to_string(), false)]);
-    planned_again_and_sent(&store, &server, "lost.json", &first);
+    replayed_and_sent(&store, &server, "lost.json", &first);
     is_the_servers(root.path(), &server);
 }
 
@@ -1520,7 +1509,7 @@ fn a_keep_stopped_is_undone_until_the_branch_moved_and_finished_after() {
         let first = server.head();
         let save = writes(&[("kept.json", "{}")]);
         stopped_at(point, || {
-            store.keep(Some(MAY_WRITE), &save, "Kept", "act", None, None)
+            keep(&store, Some(MAY_WRITE), &save, "Kept", "act", None)
         });
 
         let expected: Vec<_> = made
@@ -1537,32 +1526,6 @@ fn a_keep_stopped_is_undone_until_the_branch_moved_and_finished_after() {
         assert_eq!(sent_since(&server, &first), sent, "{point}");
         is_the_servers(root.path(), &server);
     }
-}
-
-/// One planned again and stopped before its branch moved is to be planned
-/// again still, with its act as it was.
-#[test]
-fn a_save_planned_again_and_stopped_is_to_be_planned_again_still() {
-    let server = Server::start();
-    let (store, root) = fetched(&server.url());
-    let first = server.head();
-    kept_and_known_unsent(&store, &server, "again.json", "first");
-    let save = store.start_again().unwrap().remove(0);
-    let again = writes(&[("again.json", "")]);
-    stopped_at("keep: journal written", || {
-        store.keep(
-            Some(MAY_WRITE),
-            &again,
-            "Again",
-            "second",
-            None,
-            Some(&save.id),
-        )
-    });
-    let found = on_starting_again(root.path(), &server, "again.json");
-    assert_eq!(found, (false, vec![("first".to_string(), false)]));
-    planned_again_and_sent(&store, &server, "again.json", &first);
-    is_the_servers(root.path(), &server);
 }
 
 /// Stopped after the push: until the journal is written the saves wait,
@@ -1621,12 +1584,12 @@ fn a_start_again_stopped_is_finished_before_anything_is_read() {
         assert_eq!(found, (false, vec![("act".to_string(), false)]), "{point}");
         let copy = root.path().join("copy");
         assert_eq!(git(&copy, &["rev-parse", "main"]), first);
-        planned_again_and_sent(&store, &server, "dropped.json", &first);
+        replayed_and_sent(&store, &server, "dropped.json", &first);
         is_the_servers(root.path(), &server);
     }
 }
 
-/// A save planned again, sent with its answer lost, and built on by another
+/// A save replayed, sent with its answer lost, and built on by another
 /// device; then a refresh stopped wherever. It is finished: the save is not
 /// waiting, the server's is shown, and nothing is sent again.
 #[test]
@@ -1642,18 +1605,13 @@ fn a_refresh_stopped_is_finished_and_sends_nothing_twice() {
         kept_and_known_unsent(&store, &server, "again.json", "first");
         let save = store.start_again().unwrap().remove(0);
         server.before_next_push(|| false);
-        let again = writes(&[("again.json", "")]);
-        let kept = store
-            .keep(
-                Some(MAY_WRITE),
-                &again,
-                "Again",
-                "second",
-                None,
-                Some(&save.id),
-            )
-            .unwrap();
-        assert_ne!(kept.save, kept.commit);
+        let replayed = store.replay_apart(MAY_WRITE, 1, &Again(Some("again.json")));
+        let not_sent = replayed.unwrap().not_sent;
+        assert!(
+            matches!(not_sent, Some(Error::Unreachable(_))),
+            "{not_sent:?}"
+        );
+        assert_ne!(save.id, store.commit().unwrap());
         git(
             &copy,
             &["push", "--quiet", server.repo().to_str().unwrap(), "main"],
@@ -1736,7 +1694,7 @@ fn a_replace_stopped_is_undone_or_finished_by_where_the_copy_is() {
             refresh(&store).unwrap();
             assert_eq!(acts(&store), [("act".to_string(), false)]);
         }
-        planned_again_and_sent(&store, &server, "kept.json", &first);
+        replayed_and_sent(&store, &server, "kept.json", &first);
         is_the_servers(root.path(), &server);
     }
 }
@@ -1752,7 +1710,7 @@ fn a_keep_whose_branch_moved_and_was_not_synced_is_made() {
     set_mode(&heads, 0o300);
     server.before_next_push(|| false);
     let save = writes(&[("kept.json", "{}")]);
-    let kept = store.keep(Some(MAY_WRITE), &save, "Kept", "act", None, None);
+    let kept = keep(&store, Some(MAY_WRITE), &save, "Kept", "act", None);
     set_mode(&heads, 0o755);
     let kept = kept.unwrap();
     assert!(
@@ -1841,9 +1799,15 @@ fn commits_brought_back_without_their_saves_are_said_and_left() {
         assert_eq!(waiting.saves.len(), usize::from(older));
         for error in [
             store.send(MAY_WRITE).unwrap_err(),
-            store
-                .keep(Some(MAY_WRITE), &writes(&[("a", "")]), "a", "", None, None)
-                .unwrap_err(),
+            keep(
+                &store,
+                Some(MAY_WRITE),
+                &writes(&[("a", "")]),
+                "a",
+                "",
+                None,
+            )
+            .unwrap_err(),
             store
                 .apply(MAY_WRITE, &writes(&[("a", "")]), "a")
                 .unwrap_err(),
@@ -1882,10 +1846,16 @@ fn a_start_again_the_disk_will_not_finish_stops_only_reads() {
     assert_eq!(acts(&store), [("act".to_string(), false)]);
     assert!(!store.changed_elsewhere(MAY_READ).unwrap());
     let error = store.list(ALL).unwrap_err();
-    assert!(error.why().contains("planned again"), "{error}");
-    store
-        .keep(Some(MAY_WRITE), &writes(&[("a", "")]), "a", "", None, None)
-        .unwrap_err();
+    assert!(error.why().contains("to be tried"), "{error}");
+    keep(
+        &store,
+        Some(MAY_WRITE),
+        &writes(&[("a", "")]),
+        "a",
+        "",
+        None,
+    )
+    .unwrap_err();
     may_write(root.path(), true);
     let again = store.start_again().unwrap();
     assert_eq!(again.len(), 1);
@@ -1897,7 +1867,7 @@ fn a_start_again_the_disk_will_not_finish_stops_only_reads() {
     assert!(!paths(&store).contains(&"dropped.json".to_string()));
     assert_eq!(acts(&store), [("act".to_string(), false)]);
     may_write(root.path(), true);
-    planned_again_and_sent(&store, &server, "dropped.json", &first);
+    replayed_and_sent(&store, &server, "dropped.json", &first);
     is_the_servers(root.path(), &server);
 }
 
@@ -1941,9 +1911,7 @@ fn saves_kept_by_a_later_version_are_refused_and_left() {
     let error = store.waiting().unwrap_err();
     assert!(error.why().contains("later version"), "{error}");
     let save = writes(&[("a.json", "")]);
-    store
-        .keep(Some(MAY_WRITE), &save, "No", "", None, None)
-        .unwrap_err();
+    keep(&store, Some(MAY_WRITE), &save, "No", "", None).unwrap_err();
     store.apply(MAY_WRITE, &save, "No").unwrap_err();
     // A refresh must know whether saves wait, to know whether to show what it
     // fetched.
@@ -1952,7 +1920,8 @@ fn saves_kept_by_a_later_version_are_refused_and_left() {
     assert_eq!(fs::read_to_string(&file).unwrap(), later);
 }
 
-/// Killed wherever it has come to in keeping, sending and starting again:
+/// Killed wherever it has come to in keeping, sending, starting again and
+/// replaying:
 /// every save that has a commit has it waiting on the branch, and all can be
 /// sent after.
 #[test]
@@ -1961,26 +1930,17 @@ fn a_kill_while_saves_wait_is_recovered_from() {
         for n in 0..1000 {
             let path = format!("many/{}.json", n % 7);
             let token = if n % 3 == 0 { MAY_WRITE } else { "unknown" };
-            let _ = store.keep(
+            let _ = keep(
+                &store,
                 Some(token),
                 &writes(&[(&path, &n.to_string())]),
                 "Kept",
                 "act",
                 None,
-                None,
             );
             if n % 5 == 4 {
-                for save in store.start_again().unwrap_or_default() {
-                    let save_again = writes(&[(&path, &save.id)]);
-                    let _ = store.keep(
-                        Some("unknown"),
-                        &save_again,
-                        "Again",
-                        "act",
-                        None,
-                        Some(&save.id),
-                    );
-                }
+                let _ = store.start_again();
+                let _ = store.replay_apart(MAY_WRITE, 1, &Again(Some(&path)));
             }
         }
     }
@@ -2004,38 +1964,10 @@ fn a_kill_while_saves_wait_is_recovered_from() {
         }
 
         let sent = (0..10).any(|_| {
-            refresh(&store).unwrap();
-            for save in store
-                .waiting()
-                .unwrap()
-                .saves
-                .iter()
-                .filter(|s| !s.committed)
-            {
-                let save_again = writes(&[("again.json", &save.id)]);
-                store
-                    .keep(
-                        Some("unknown"),
-                        &save_again,
-                        "Again",
-                        "",
-                        None,
-                        Some(&save.id),
-                    )
-                    .unwrap();
-            }
-            match store.send(MAY_WRITE) {
-                Err(Error::MovedOn(_)) => {
-                    // A send the kill cut short may have landed, or may still:
-                    // `start_again` waits for a refresh to say, which the next
-                    // time round brings.
-                    if let Err(error) = store.start_again() {
-                        assert!(error.why().contains("may still"), "{error}");
-                    }
-                    false
-                }
-                sent => sent.is_ok(),
-            }
+            let again = Again(Some("again.json"));
+            let replayed = store.replay_apart(MAY_WRITE, 1, &again).unwrap();
+            assert!(replayed.in_question.is_empty(), "{replayed:?}");
+            replayed.not_sent.is_none()
         });
         assert!(sent);
         is_the_servers(root.path(), &server);
@@ -2104,7 +2036,7 @@ fn a_replace_stopped_never_finishes_the_old_copys_journal_on_the_new() {
     assert_eq!(found, (true, vec![("act".to_string(), false)]));
     assert_eq!(git(&copy, &["rev-parse", "main"]), reset);
     assert_eq!(git(&copy, &["rev-parse", "origin/main"]), reset);
-    planned_again_and_sent(&store, &server, "dropped.json", &reset);
+    replayed_and_sent(&store, &server, "dropped.json", &reset);
     is_the_servers(root.path(), &server);
 }
 
@@ -2123,7 +2055,7 @@ fn a_keep_whose_branch_cant_be_read_again_is_settled_by_the_next_use() {
         set_mode(&unread, 0o000)
     });
     let save = writes(&[("kept.json", "{}")]);
-    let kept = store.keep(Some(MAY_WRITE), &save, "Kept", "act", None, None);
+    let kept = keep(&store, Some(MAY_WRITE), &save, "Kept", "act", None);
     set_mode(&heads, 0o755);
     kept.unwrap_err();
 
@@ -2189,7 +2121,7 @@ fn saves_waiting_beside_a_copy_that_cant_be_read_are_said() {
         assert!(waiting.disagreement.unwrap().contains("can't be read"));
         refresh(&store).unwrap();
         assert_eq!(acts(&store), [("act".to_string(), false)]);
-        planned_again_and_sent(&store, &server, "kept.json", &first);
+        replayed_and_sent(&store, &server, "kept.json", &first);
         is_the_servers(root.path(), &server);
     }
 }
@@ -2293,7 +2225,7 @@ fn a_push_in_doubt_keeps_start_again_waiting_until_the_server_says() {
         if then == "moved on" {
             assert_eq!(again.len(), 1);
             let moved = server.head();
-            planned_again_and_sent(&store, &server, "late.json", &moved);
+            replayed_and_sent(&store, &server, "late.json", &moved);
         } else {
             assert!(again.is_empty(), "{then}: {again:?}");
             assert!(acts(&store).is_empty(), "{then}");
@@ -2368,18 +2300,12 @@ fn a_push_in_doubt_after_a_stopped_start_again_still_holds() {
         let save = store.waiting().unwrap().saves.remove(0);
         assert!(!save.committed, "{point}");
         server.before_next_push(|| false);
-        let again = writes(&[("dropped.json", "again")]);
-        let kept = store
-            .keep(
-                Some(MAY_WRITE),
-                &again,
-                "Again",
-                &save.intent,
-                None,
-                Some(&save.id),
-            )
-            .unwrap();
-        assert!(matches!(kept.not_sent, Some(Error::Unreachable(_))));
+        let replayed = store.replay_apart(MAY_WRITE, 1, &Again(Some("dropped.json")));
+        let not_sent = replayed.unwrap().not_sent;
+        assert!(
+            matches!(not_sent, Some(Error::Unreachable(_))),
+            "{not_sent:?}"
+        );
         refresh(&store).unwrap();
         assert!(store.start_again().is_err(), "{point}");
 
@@ -2394,10 +2320,8 @@ fn a_push_in_doubt_after_a_stopped_start_again_still_holds() {
     }
 }
 
-/// What a kill at any step of a keep or a send leaves, and what the parent of
-/// `a_kill_while_saves_wait_is_recovered_from` does about it: refresh, plan
-/// again what is not committed, send, and `start_again` where the send is
-/// `MovedOn`. Without the kill's timing: a step is stopped at, and for the one
+/// What a kill at any step of a keep or a send leaves, and that a refresh, a
+/// send, and `start_again` where the send is `MovedOn`, put it right. Without the kill's timing: a step is stopped at, and for the one
 /// step before the push (`send: unconfirmed noted`) the push lands after the
 /// refresh as well, which is what a push the killed app got to the server can
 /// do. `MovedOn` comes only then (the server's branch is not where the push
@@ -2420,7 +2344,7 @@ fn a_kill_at_any_step_leaves_what_a_refresh_and_a_send_put_right() {
         let first = server.head();
         let save = writes(&[("killed.json", "act")]);
         stopped_at(point, || {
-            store.keep(Some(MAY_WRITE), &save, "Kept", "act", None, None)
+            keep(&store, Some(MAY_WRITE), &save, "Kept", "act", None)
         });
 
         let store = self::store(root.path(), &server.url());
@@ -2432,26 +2356,10 @@ fn a_kill_at_any_step_leaves_what_a_refresh_and_a_send_put_right() {
                 let copy = root.path().join("copy");
                 git(&copy, &["push", "--quiet", repo.to_str().unwrap(), "main"]);
             }
-            for save in store
-                .waiting()
-                .unwrap()
-                .saves
-                .iter()
-                .filter(|s| !s.committed)
-            {
-                let again = writes(&[("killed.json", &save.id)]);
-                let planned = Some(save.id.as_str());
-                store
-                    .keep(
-                        Some("unknown"),
-                        &again,
-                        "Again",
-                        &save.intent,
-                        None,
-                        planned,
-                    )
-                    .unwrap();
-            }
+            // `start_again` is refused each time it is asked: no save is
+            // left to be tried.
+            let saves = store.waiting().unwrap().saves;
+            assert!(saves.iter().all(|s| s.committed), "{saves:?}");
             match store.send(MAY_WRITE) {
                 Err(Error::MovedOn(_)) => {
                     moved_on += 1;
@@ -2545,7 +2453,7 @@ fn a_replace_stopped_keeps_the_old_copys_unfinished_journal() {
         refresh(&store).unwrap();
         if !sent {
             assert_eq!(self::acts(&store), [("act".to_string(), false)], "{point}");
-            planned_again_and_sent(&store, &server, "kept.json", &server.head());
+            replayed_and_sent(&store, &server, "kept.json", &server.head());
         }
         let file = git(
             &server.repo(),
@@ -2576,9 +2484,7 @@ fn what_saves_leave_loose_is_packed_now_and_then() {
         assert!(saves < crate::packing::LOOSE, "never packed");
         let save = writes(&[(&format!("a/b/c/{saves}.json"), &digits(500))]);
         // Sent with the one waiting.
-        store
-            .keep(Some(MAY_WRITE), &save, "Save", "", None, None)
-            .unwrap();
+        keep(&store, Some(MAY_WRITE), &save, "Save", "", None).unwrap();
         saves += 1;
     }
     assert_eq!(packs(), before + 2);
@@ -2701,7 +2607,7 @@ fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
     }
 }
 
-/// Refresh, then send what waits, or plan it again, until nothing waits. An
+/// Refresh, then replay what waits, until nothing waits. An
 /// error of the system's, or a disagreement, is not mended.
 fn mended(store: &GitStore) -> Result<(), String> {
     let not_damage = |done: Result<(), Error>| match done {
@@ -2721,19 +2627,12 @@ fn mended(store: &GitStore) -> Result<(), String> {
         if waiting.saves.is_empty() {
             return Ok(());
         }
-        for save in waiting.saves.iter().filter(|save| !save.committed) {
-            let again = writes(&[(&save.intent, "again")]);
-            let kept = store.keep(
-                Some(MAY_WRITE),
-                &again,
-                "Again",
-                &save.intent,
-                None,
-                Some(&save.id),
-            );
-            not_damage(kept.map(|kept| assert!(kept.not_sent.is_none(), "{kept:?}")))?;
-        }
-        not_damage(store.send(MAY_WRITE))?;
+        // Damage met while sending is mended by the next refresh.
+        let replayed = store.replay_apart(MAY_WRITE, 1, &Again(None));
+        not_damage(replayed.and_then(|replayed| {
+            assert!(replayed.in_question.is_empty(), "{replayed:?}");
+            replayed.not_sent.map_or(Ok(()), Err)
+        }))?;
     }
     match store.waiting() {
         Ok(waiting) if waiting.saves.is_empty() => Ok(()),
@@ -2742,7 +2641,7 @@ fn mended(store: &GitStore) -> Result<(), String> {
 }
 
 /// A save is read at the commit it is given, or with none at the one the
-/// branch is at; one planned again keeps the one it was first kept with.
+/// branch is at, and keeps it after `start_again` and a refresh.
 #[test]
 fn a_save_keeps_the_commit_it_was_read_at() {
     let server = Server::start();
@@ -2751,9 +2650,7 @@ fn a_save_keeps_the_commit_it_was_read_at() {
     assert_eq!(first, server.head());
     kept_and_known_unsent(&store, &server, "one.json", "1");
     let save = writes(&[("two.json", "2")]);
-    let two = store
-        .keep(None, &save, "Two", "2", Some(&first), None)
-        .unwrap();
+    let two = keep(&store, None, &save, "Two", "2", Some(&first)).unwrap();
     let read_at = |store: &GitStore| {
         let saves = store.waiting().unwrap().saves;
         saves.into_iter().map(|s| s.read_at).collect::<Vec<_>>()
@@ -2761,29 +2658,18 @@ fn a_save_keeps_the_commit_it_was_read_at() {
     assert_eq!(read_at(&store), [Some(first.clone()), Some(first.clone())]);
     let three = writes(&[("three.json", "3")]);
     assert_eq!(store.commit().unwrap(), two.commit);
-    store.keep(None, &three, "Three", "3", None, None).unwrap();
-    assert_eq!(read_at(&store)[2], Some(two.commit));
+    keep(&store, None, &three, "Three", "3", None).unwrap();
+    assert_eq!(read_at(&store)[2], Some(two.commit.clone()));
 
     for not_one in ["", "main", "a commit"] {
-        let error = store.keep(None, &three, "Not", "", Some(not_one), None);
+        let error = keep(&store, None, &three, "Not", "", Some(not_one));
         assert!(error.unwrap_err().why().contains("not a commit's id"));
     }
     Server::move_on(&server.repo());
     refresh(&store).unwrap();
-    let saves = store.start_again().unwrap();
-    let error = store.keep(None, &three, "Again", "", Some(&first), Some(&saves[0].id));
-    assert!(error.unwrap_err().why().contains("first read at"));
-    store
-        .keep(
-            None,
-            &writes(&[("one.json", "")]),
-            "Again",
-            "1",
-            None,
-            Some(&saves[0].id),
-        )
-        .unwrap();
-    assert_eq!(read_at(&store)[0], Some(first));
+    store.start_again().unwrap();
+    let two = Some(two.commit);
+    assert_eq!(read_at(&store), [Some(first.clone()), Some(first), two]);
 }
 
 /// The files at a commit are read after the branch moved off it, and after
@@ -2824,18 +2710,6 @@ fn the_files_at_a_commit_are_read_after_the_branch_moved_off_it() {
     assert!(error.why().contains("not a commit's id"), "{error}");
 }
 
-struct KeepsAgain;
-
-impl crate::Replay for KeepsAgain {
-    fn replay(&self, intent: &str, _: Option<&crate::Files>, _: &crate::Files) -> crate::Replayed {
-        crate::Replayed::Keep {
-            changeset: writes(&[(intent, "again")]),
-            message: "Again".to_string(),
-            compared: None,
-        }
-    }
-}
-
 /// Nothing is removed from the copy's storage: a commit off every ref is
 /// still read, after packing too, whether it was the server's and the
 /// server's branch was put back by force, or a save's that a replay built
@@ -2852,7 +2726,7 @@ fn a_commit_off_every_ref_is_still_read_after_packing() {
     assert_eq!(store.commit().unwrap(), first);
     let kept = kept_and_known_unsent(&store, &server, "kept.json", "kept.json");
     Server::move_on(&server.repo());
-    let replayed = store.replay_apart(MAY_WRITE, 1, &KeepsAgain).unwrap();
+    let replayed = store.replay_apart(MAY_WRITE, 1, &Again(None)).unwrap();
     assert!(replayed.in_question.is_empty() && replayed.not_sent.is_none());
     assert_ne!(server.head(), kept.commit);
 
@@ -2898,9 +2772,15 @@ fn a_file_of_version_1_is_read_and_written_as_version_2() {
         .collect();
     assert_eq!(found, [("kept", None)]);
     assert_eq!(saves[0].id, kept.save);
-    store
-        .keep(None, &writes(&[("new.json", "")]), "New", "new", None, None)
-        .unwrap();
+    keep(
+        &store,
+        None,
+        &writes(&[("new.json", "")]),
+        "New",
+        "new",
+        None,
+    )
+    .unwrap();
     let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(written["version"], 2);
     let saves = written["saves"].as_array().unwrap();

@@ -21,7 +21,7 @@ use rustls::pki_types::PrivateKeyDer;
 use rustls::ServerConfig;
 use tempfile::{tempdir, TempDir};
 
-use crate::{Changeset, GitStore, Settings, StoredFile};
+use crate::{Changeset, Error, Files, GitStore, Replay, Replayed, Saved, Settings, StoredFile};
 
 pub const MAY_WRITE: &str = "may-write";
 pub const MAY_READ: &str = "may-read";
@@ -438,6 +438,50 @@ pub fn writes(files: &[(&str, &str)]) -> Changeset {
     Changeset {
         writes: files.iter().map(file).collect(),
         ..Default::default()
+    }
+}
+
+/// A save kept by `keep`: its name, its commit, and why it was not sent.
+#[derive(Debug)]
+pub struct Kept {
+    pub save: String,
+    pub commit: String,
+    pub not_sent: Option<Error>,
+}
+
+/// A use case that answers a changeset already made, whatever it is given.
+struct Made<'a>(&'a Changeset, &'a str);
+
+impl Replay for Made<'_> {
+    fn replay(&self, _: &str, _: Option<&Files>, _: &Files) -> Replayed {
+        Replayed::Keep {
+            changeset: self.0.clone(),
+            message: self.1.to_string(),
+            compared: None,
+        }
+    }
+}
+
+/// Keep a changeset already made as a save, with `intent`: `put`, with a
+/// use case that answers it. One asked about, or that changes nothing, is an
+/// error here, with the question's words.
+pub fn keep(
+    store: &GitStore,
+    token: Option<&str>,
+    changeset: &Changeset,
+    message: &str,
+    intent: &str,
+    read_at: Option<&str>,
+) -> crate::Result<Kept> {
+    let put = store.put(token, intent, read_at, &Made(changeset, message))?;
+    match put.saved {
+        Saved::Kept { save, commit } => Ok(Kept {
+            save,
+            commit,
+            not_sent: put.not_sent,
+        }),
+        Saved::Nothing => Err(Error::Other("it changes nothing".to_string())),
+        Saved::Asked(question) => Err(Error::Other(question.why)),
     }
 }
 

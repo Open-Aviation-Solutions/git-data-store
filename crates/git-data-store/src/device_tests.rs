@@ -9,7 +9,9 @@ use std::path::Path;
 
 use tempfile::tempdir;
 
-use crate::testing::{digits, fetched, git, refresh, stopped_at, store, writes, Server, MAY_WRITE};
+use crate::testing::{
+    digits, fetched, git, keep, refresh, stopped_at, store, writes, Server, MAY_WRITE,
+};
 use crate::{forget_copy, Error, Files, GitStore, Replay, Replayed, Settings, Waiting};
 
 const ALL: &str = "**";
@@ -55,28 +57,26 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     let copy = root.path().join("copy");
     let started = git(&copy, &["rev-parse", "main"]);
 
-    let first = store
-        .keep(
-            None,
-            &writes(&[("a/one.json", "{}")]),
-            "First",
-            "an act",
-            None,
-            None,
-        )
-        .unwrap();
+    let first = keep(
+        &store,
+        None,
+        &writes(&[("a/one.json", "{}")]),
+        "First",
+        "an act",
+        None,
+    )
+    .unwrap();
     assert_eq!((first.not_sent, &first.save), (None, &first.commit));
     // A token is not used: there is nowhere to send it.
-    let second = store
-        .keep(
-            Some(MAY_WRITE),
-            &writes(&[("b.json", "[]")]),
-            "Second",
-            "",
-            None,
-            None,
-        )
-        .unwrap();
+    let second = keep(
+        &store,
+        Some(MAY_WRITE),
+        &writes(&[("b.json", "[]")]),
+        "Second",
+        "",
+        None,
+    )
+    .unwrap();
     assert_eq!(second.not_sent, None);
     let read = store.read(ALL).unwrap();
     let read: Vec<_> = read.iter().map(|file| (&*file.path, &*file.text)).collect();
@@ -98,14 +98,7 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     // Nothing waits, and nothing is kept beside it.
     assert_eq!(store.waiting().unwrap(), Waiting::default());
     assert!(store.start_again().unwrap().is_empty());
-    let again = store.keep(
-        None,
-        &writes(&[("c.json", "")]),
-        "Again",
-        "",
-        None,
-        Some(&first.save),
-    );
+    let again = store.drop_in_question(None, &first.save, &NeverAsked);
     assert!(again.is_err());
     assert_eq!(beside(root.path()), ["copy"]);
 
@@ -125,7 +118,7 @@ fn what_a_copy_started_here_saves_is_packed_now_and_then() {
     while packs() == 0 {
         assert!(saves < crate::packing::LOOSE, "never packed");
         let save = writes(&[(&format!("a/b/c/{saves}.json"), &digits(500))]);
-        store.keep(None, &save, "Save", "", None, None).unwrap();
+        keep(&store, None, &save, "Save", "", None).unwrap();
         saves += 1;
     }
     let repo = crate::repository::Repository::open(&copy).unwrap();
@@ -153,9 +146,7 @@ fn a_store_with_no_repository_asks_no_server() {
     assert!(beside(root.path()).is_empty());
 
     store.start().unwrap();
-    store
-        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
-        .unwrap();
+    keep(&store, None, &writes(&[("a.json", "{}")]), "Kept", "", None).unwrap();
     let version = store.version().unwrap();
     is_no_repository(store.refresh(MAY_WRITE, &mut |_| {}));
     let accepted = store.refresh_if::<Error>(
@@ -181,8 +172,7 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
     let root = tempdir().unwrap();
     let here = on_device(root.path());
     here.start().unwrap();
-    here.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
-        .unwrap();
+    keep(&here, None, &writes(&[("a.json", "{}")]), "Kept", "", None).unwrap();
     let version = here.version().unwrap();
 
     let there = store(root.path(), &server.url());
@@ -196,16 +186,15 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
     assert!(there.start().is_err());
     assert!(!there.holds_repository());
     assert!(there.read(ALL).is_err());
-    assert!(there
-        .keep(
-            Some(MAY_WRITE),
-            &writes(&[("b.json", "")]),
-            "Not",
-            "",
-            None,
-            None
-        )
-        .is_err());
+    assert!(keep(
+        &there,
+        Some(MAY_WRITE),
+        &writes(&[("b.json", "")]),
+        "Not",
+        "",
+        None
+    )
+    .is_err());
     assert!(there.waiting().is_err());
     assert_eq!(here.version().unwrap(), version);
     assert_eq!(server.head(), head);
@@ -222,9 +211,7 @@ fn a_copy_started_here_and_a_repositorys_are_never_taken_for_each_other() {
         .unwrap_err()
         .why()
         .contains("not one started here"));
-    assert!(here
-        .keep(None, &writes(&[("b.json", "")]), "Not", "", None, None)
-        .is_err());
+    assert!(keep(&here, None, &writes(&[("b.json", "")]), "Not", "", None).is_err());
     assert!(here.waiting().is_err());
     is_no_repository(here.refresh(MAY_WRITE, &mut |_| {}));
     assert_eq!(there.version().unwrap(), version);
@@ -258,7 +245,7 @@ fn a_save_here_whose_branch_moved_and_was_not_synced_is_made() {
     };
     // Written to, and not opened to be synced.
     set_mode(0o300);
-    let kept = store.keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None);
+    let kept = keep(&store, None, &writes(&[("a.json", "{}")]), "Kept", "", None);
     set_mode(0o755);
     assert_eq!(git(&copy, &["rev-parse", "main"]), kept.unwrap().commit);
     assert_eq!(store.read(ALL).unwrap().len(), 1);
@@ -282,9 +269,7 @@ fn forgetting_removes_a_copy_started_here() {
     let root = tempdir().unwrap();
     let store = on_device(root.path());
     store.start().unwrap();
-    store
-        .keep(None, &writes(&[("a.json", "{}")]), "Kept", "", None, None)
-        .unwrap();
+    keep(&store, None, &writes(&[("a.json", "{}")]), "Kept", "", None).unwrap();
     forget_copy(root.path()).unwrap();
     assert!(!store.holds_repository());
     assert!(beside(root.path()).is_empty());
@@ -296,12 +281,24 @@ fn forgetting_removes_a_copy_started_here() {
 fn started_with_saves(root: &Path) -> (GitStore, String) {
     let store = on_device(root);
     store.start().unwrap();
-    store
-        .keep(None, &writes(&[("a.json", "{}")]), "First", "", None, None)
-        .unwrap();
-    let second = store
-        .keep(None, &writes(&[("b.json", "{}")]), "Second", "", None, None)
-        .unwrap();
+    keep(
+        &store,
+        None,
+        &writes(&[("a.json", "{}")]),
+        "First",
+        "",
+        None,
+    )
+    .unwrap();
+    let second = keep(
+        &store,
+        None,
+        &writes(&[("b.json", "{}")]),
+        "Second",
+        "",
+        None,
+    )
+    .unwrap();
     (store, second.commit)
 }
 
@@ -360,9 +357,7 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
             refused.why().contains("a repository's"),
             "{what}: {refused:?}"
         );
-        assert!(store
-            .keep(None, &writes(&[("c.json", "")]), "Not", "", None, None)
-            .is_err());
+        assert!(keep(&store, None, &writes(&[("c.json", "")]), "Not", "", None).is_err());
         assert!(store.start().is_err());
         assert!(!store.holds_repository(), "{what}");
     }
@@ -377,7 +372,14 @@ fn a_copy_is_a_repositorys_one_started_here_or_damaged() {
     // fetches it again.
     fs::remove_file(root.path().join("copy").join(crate::KEEPS_SAVES)).unwrap();
     is_damaged(store.read(ALL));
-    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Not", "", None, None));
+    is_damaged(keep(
+        &store,
+        None,
+        &writes(&[("c.json", "")]),
+        "Not",
+        "",
+        None,
+    ));
     is_damaged(store.start());
     assert!(!store.holds_repository());
     assert_eq!(
@@ -419,7 +421,14 @@ fn a_copy_started_here_that_cant_be_read_is_never_replaced() {
             "config" => assert_eq!(here.read(ALL).unwrap().len(), 2),
             _ => {
                 is_damaged(here.read(ALL));
-                is_damaged(here.keep(None, &writes(&[("c.json", "")]), "Not", "", None, None));
+                is_damaged(keep(
+                    &here,
+                    None,
+                    &writes(&[("c.json", "")]),
+                    "Not",
+                    "",
+                    None,
+                ));
             }
         }
         if damage == "HEAD" {
@@ -443,7 +452,14 @@ fn a_copy_started_here_whose_branch_is_lost_is_damaged() {
     assert!(!store.holds_repository() && !store.exists());
     is_damaged(store.read(ALL));
     is_damaged(store.waiting());
-    is_damaged(store.keep(None, &writes(&[("c.json", "")]), "Lost", "", None, None));
+    is_damaged(keep(
+        &store,
+        None,
+        &writes(&[("c.json", "")]),
+        "Lost",
+        "",
+        None,
+    ));
     assert_eq!(git(&copy, &["for-each-ref"]), "");
 }
 

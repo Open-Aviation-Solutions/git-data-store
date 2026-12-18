@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::testing::{fetched, git, refresh, stopped_at, when_at, writes, Server, MAY_WRITE};
+use crate::testing::{fetched, git, keep, refresh, stopped_at, when_at, writes, Server, MAY_WRITE};
 use crate::{
     three_way, Base, Compared, Error, FieldClash, Files, GitStore, InQuestion, Put, Question,
     QuestionKind, Replay, Replayed, Saved, REPLAY_ROUNDS,
@@ -120,7 +120,7 @@ fn kept(store: &GitStore, intent: Value) -> String {
         .unwrap();
     let record = json!({ "landings": intent["landings"] });
     let save = writes(&[(&path(id), &record.to_string())]);
-    let kept = store.keep(None, &save, id, &intent.to_string(), None, None);
+    let kept = keep(store, None, &save, id, &intent.to_string(), None);
     kept.unwrap().save
 }
 
@@ -338,7 +338,7 @@ fn a_push_in_doubt_is_settled_by_sending_again() {
         server.before_next_push(|| false);
         let intent = log("f1", 1).to_string();
         let save = writes(&[(&path("f1"), r#"{"landings":1}"#)]);
-        let kept = store.keep(Some(MAY_WRITE), &save, "Log f1", &intent, None, None);
+        let kept = keep(&store, Some(MAY_WRITE), &save, "Log f1", &intent, None);
         assert!(kept.unwrap().not_sent.is_some());
         assert!(store.waiting().unwrap().in_doubt);
         if moved {
@@ -366,7 +366,7 @@ fn a_push_in_doubt_and_then_a_copy_replaced_is_replayed_and_sent() {
     server.before_next_push(|| false);
     let intent = log("f1", 1).to_string();
     let save = writes(&[(&path("f1"), r#"{"landings":1}"#)]);
-    let kept = store.keep(Some(MAY_WRITE), &save, "Log f1", &intent, None, None);
+    let kept = keep(&store, Some(MAY_WRITE), &save, "Log f1", &intent, None);
     assert!(kept.unwrap().not_sent.is_some());
     std::fs::write(root.path().join("copy/HEAD"), "").unwrap();
     refresh(&store).unwrap();
@@ -483,18 +483,21 @@ fn a_keep_without_the_comparison_over_a_changed_file_is_put_in_question() {
     let changed = kept(&store, correct("f1", 2));
     let new = log("f9", 1).to_string();
     let save = writes(&[(&path("f9"), r#"{"landings":1}"#)]);
-    store
-        .keep(None, &save, "f9", &new, Some(NOWHERE), None)
-        .unwrap();
+    keep(&store, None, &save, "f9", &new, Some(NOWHERE)).unwrap();
     let again = correct("f9", 2).to_string();
     let save = writes(&[(&path("f9"), r#"{"landings":2}"#)]);
-    store
-        .keep(None, &save, "f9", &again, Some(NOWHERE), None)
-        .unwrap();
+    keep(&store, None, &save, "f9", &again, Some(NOWHERE)).unwrap();
     let unknown = correct("f1", 4).to_string();
     let save = writes(&[(&path("f1"), r#"{"landings":4}"#)]);
-    let unknown = store.keep(None, &save, "f1", &unknown, Some(NOWHERE), None);
-    let unknown = unknown.unwrap().save;
+    let unknown = keep(&store, None, &save, "f1", &unknown, None)
+        .unwrap()
+        .save;
+    // Kept now, it would be asked about on arrival: what it was read at is
+    // made unknown after.
+    let mut record = crate::Record::read(&store.place.waiting, &server.url()).unwrap();
+    let found = record.saves.iter_mut().find(|save| save.id == unknown);
+    found.unwrap().read_at = Some(NOWHERE.to_string());
+    record.write(&store.place.waiting).unwrap();
     Server::change(&server.repo(), &[(&path("f1"), r#"{"landings":3}"#)]);
 
     let unchecked = Logbook {

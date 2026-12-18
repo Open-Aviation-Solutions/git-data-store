@@ -79,18 +79,6 @@ pub struct Settings {
     pub author_email: String,
 }
 
-/// A save that `keep` made here.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Kept {
-    /// The store's name for the save, which `keep` is given back when the save
-    /// is planned again.
-    pub save: String,
-    /// Its commit here.
-    pub commit: String,
-    /// Why it was not sent, if it was not. It waits here, and is shown.
-    pub not_sent: Option<Error>,
-}
-
 /// What is kept here and not yet on the server. Spelled so for a host as
 /// it is here, each field by its name, and null where there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -121,19 +109,18 @@ pub struct Waiting {
 /// `Waiting` is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitingSave {
-    /// The store's name for it, the same as `Kept::save`.
+    /// The store's name for it, the same as `Saved::Kept`'s `save`.
     pub id: String,
-    /// What it asked, as the application gave it to `keep`: opaque to the store.
+    /// What it asked, as the application gave it to `put`: opaque to the store.
     pub intent: String,
-    /// The full id of the commit it was read at (`keep`'s `read_at`), whose
+    /// The full id of the commit it was read at (`put`'s `read_at`), whose
     /// files `files_at` reads. None for a save kept by a store before 0.5.0,
     /// which did not note it: what it was read at is not known.
     pub read_at: Option<String>,
     /// When it was first saved, in seconds since 1970.
     pub saved: i64,
     /// Whether it is a commit here, to be sent. If not, it is in question, or
-    /// to be tried: tried at the next replay (`replay_apart`) or answer, or
-    /// planned again and kept again by `keep`, naming it.
+    /// to be tried: tried at the next replay (`replay_apart`) or answer.
     pub committed: bool,
     /// Whether it is in question: `replay_apart` found that it no longer fits,
     /// and the person is to be asked. It is not shown among the records.
@@ -151,11 +138,12 @@ pub struct WaitingSave {
 /// put what they bring in git's storage beside what is there, and then move
 /// the branch, as their last step: until then the copy reads as it was.
 ///
-/// `apply` is a commit and a push, and refused while saves wait. `keep` is a
-/// commit here, kept with what the application says it did, and then a push
-/// of every save waiting; one that is not sent waits, and is shown. A copy
-/// that is damaged can be fetched again: the saves that waited in it are then
-/// sent, if the server has them, and to be planned again if not.
+/// `apply` is a commit and a push, and refused while saves wait. `put` is a
+/// commit here, if the application's use case finds that the save fits, kept
+/// with what it asked, and then a push of every save waiting; one that is not
+/// sent waits, and is shown. A copy that is damaged can be fetched again: the
+/// saves that waited in it are then sent, if the server has them, and to be
+/// tried if not.
 pub struct GitStore {
     settings: Settings,
     place: Place,
@@ -335,8 +323,8 @@ impl GitStore {
     }
 
     /// The files here, once what a kill left is put right (`saves`), so that
-    /// nothing is read, and planned on, that is no longer to be shown.
-    /// Refused while the branch shows saves to be planned again, as when the
+    /// nothing is read, and replayed on, that is no longer to be shown.
+    /// Refused while the branch shows saves to be tried, as when the
     /// disk would not let `start_again` move it off them. Saves that can't be
     /// read leave the files to be read as they are: nothing is known to put
     /// right.
@@ -349,7 +337,7 @@ impl GitStore {
         let saves = Repository::open(&self.place.copy).and_then(|repo| self.saves(&repo));
         match saves {
             Ok(saves) if saves.shows_dropped() => Err(Error::Other(
-                "the files here still show saves that are to be planned again, and \
+                "the files here still show saves that are to be tried, and \
                  could not be moved off them: try again"
                     .to_string(),
             )),
@@ -474,7 +462,7 @@ impl GitStore {
     /// they were made on, until they are sent or `start_again`; but those the
     /// server turns out to have already are shown as its. A copy that is
     /// replaced takes their commits with it, and those the server does not
-    /// have are then to be planned again. Where the saves and the copy
+    /// have are then to be tried. Where the saves and the copy
     /// disagree (`Waiting::disagreement`), only where the server's branch is
     /// is noted.
     pub fn refresh(&self, token: &str, on_progress: Progress) -> Result<()> {
@@ -533,7 +521,7 @@ impl GitStore {
 
     /// Write and delete as the changeset says, as one commit that is pushed: all
     /// of it is kept, or none. `MovedOn` if the repository is not where the copy
-    /// is. Answers the commit's id. Refused while saves made by `keep` wait to
+    /// is. Answers the commit's id. Refused while saves made by `put` wait to
     /// be sent, as it would be made on them, and while the saves and the copy
     /// disagree.
     ///
@@ -584,71 +572,6 @@ impl GitStore {
         Ok(commit.to_string())
     }
 
-    /// Write and delete as the changeset says, as one commit here, kept with
-    /// `intent`, what the application says the save asked, which is not read,
-    /// and `read_at`, the full id of the commit the person was shown when they
-    /// made it (`commit`); with none, the commit the branch is at now. Then
-    /// send it, with every save waiting before it, as `send` does. One that is
-    /// not sent waits here, and is shown: `Kept::not_sent` says why. An error
-    /// is a save not made, as `apply`'s are, and leaves the copy as it was;
-    /// but for one where the branch could not be moved and then could not be
-    /// read: the next use settles that by where it is, and `waiting` says.
-    ///
-    /// `planned_again` names a save waiting to be planned again, which this
-    /// takes the place of: its commit is authored when it was first saved, and
-    /// committed now, and it keeps the `read_at` it was first kept with, so
-    /// `read_at` is refused with it. Refused while the saves and the copy
-    /// disagree. With no token (the sign-in ended, or could not be renewed
-    /// offline), nothing is sent, and `not_sent` says so.
-    ///
-    /// Where the settings name no repository, it is a commit and no more: no
-    /// save waits, `intent` and `read_at` are not kept, the token is not used,
-    /// and `not_sent` is none. There is no save to be planned again.
-    pub fn keep(
-        &self,
-        token: Option<&str>,
-        changeset: &Changeset,
-        message: &str,
-        intent: &str,
-        read_at: Option<&str>,
-        planned_again: Option<&str>,
-    ) -> Result<Kept> {
-        let _held = self.place.enter();
-        self.is_ours()?;
-        if self.settings.repo_url.is_none() {
-            if let Some(id) = planned_again {
-                return Err(Error::Other(format!(
-                    "no save {id} is waiting to be planned again"
-                )));
-            }
-            let commit = self.noting_damage(self.commit_here(changeset, message))?;
-            self.pack_loose();
-            return Ok(Kept {
-                save: commit.clone(),
-                commit,
-                not_sent: None,
-            });
-        }
-        let kept = self.keep_here(changeset, message, intent, read_at, planned_again);
-        let (repo, mut saves, save, commit) = self.noting_damage(kept)?;
-        let not_sent = match token {
-            Some(token) => {
-                let sent = self.send_waiting(&repo, token, &mut saves);
-                self.noting_damage(sent).err()
-            }
-            None => Some(Error::Other(
-                "there was no token to send it with".to_string(),
-            )),
-        };
-        drop(repo);
-        self.pack_loose();
-        Ok(Kept {
-            save,
-            commit: commit.to_string(),
-            not_sent,
-        })
-    }
-
     /// Pack what saves left loose, now and then (`packing.rs`). A save is
     /// made whatever becomes of it.
     fn pack_loose(&self) {
@@ -657,95 +580,6 @@ impl GitStore {
         if let Err(error) = packed {
             log::warn!("could not pack what saves left loose: {error}");
         }
-    }
-
-    /// A save to a copy started on the device: a commit, and the branch moved
-    /// to it, which is the one step that shows. Nothing is noted beside it.
-    fn commit_here(&self, changeset: &Changeset, message: &str) -> Result<String> {
-        let repo = Repository::open(&self.place.copy)?;
-        let (branch, base) = started_at(&repo)?;
-        let now = gix_date::Time::now_local_or_utc();
-        let (commit, _) = save::commit(
-            &repo,
-            Some(base),
-            changeset,
-            message,
-            &self.settings,
-            (now, now),
-        )?;
-        show_here(&repo, &branch, commit)?;
-        Ok(commit.to_string())
-    }
-
-    fn keep_here(
-        &self,
-        changeset: &Changeset,
-        message: &str,
-        intent: &str,
-        read_at: Option<&str>,
-        planned_again: Option<&str>,
-    ) -> Result<(Repository, Saves, String, ObjectId)> {
-        let read_at = match read_at {
-            None => None,
-            Some(_) if planned_again.is_some() => {
-                return Err(Error::Other(
-                    "a save planned again keeps the commit it was first read at".to_string(),
-                ))
-            }
-            Some(hex) => Some(commit_id(hex).ok_or_else(|| {
-                Error::Other(format!(
-                    "{hex:?}, which the save was read at, is not a commit's id"
-                ))
-            })?),
-        };
-        let repo = Repository::open(&self.place.copy)?;
-        let mut saves = self.saves(&repo)?;
-        let origin = saves.settled()?;
-        let before = saves.record.saves.clone();
-        let again = match planned_again {
-            None => None,
-            Some(id) => {
-                let mut found = saves.record.saves.iter_mut();
-                let found = found.find(|save| save.id == id && save.commit.is_none());
-                Some(found.ok_or_else(|| {
-                    Error::Other(format!("no save {id} is waiting to be planned again"))
-                })?)
-            }
-        };
-        let now = gix_date::Time::now_local_or_utc();
-        let authored = again.as_ref().map_or(now, |save| save.saved.into());
-        let times = (authored, now);
-        let (commit, _) = save::commit(
-            &repo,
-            Some(saves.tip),
-            changeset,
-            message,
-            &self.settings,
-            times,
-        )?;
-        let id = match again {
-            Some(save) => {
-                save.commit = Some(commit.to_string());
-                save.intent = intent.to_string();
-                (save.in_question, save.depends_on) = (false, None);
-                save.id.clone()
-            }
-            None => {
-                saves.record.saves.push(Entry {
-                    id: commit.to_string(),
-                    saved: now.into(),
-                    commit: Some(commit.to_string()),
-                    read_at: Some(read_at.unwrap_or(saves.tip).to_string()),
-                    intent: intent.to_string(),
-                    in_question: false,
-                    depends_on: None,
-                });
-                commit.to_string()
-            }
-        };
-        self.show_kept(&repo, &mut saves, origin, before, commit)?;
-        saves.chain.push(commit);
-        Ok((repo, saves, id, commit))
     }
 
     /// Show saves kept on the branch's commit, up to `tip`: the saves as they
@@ -917,8 +751,10 @@ impl GitStore {
     }
 
     /// Start again from where the server's branch was last fetched: drop the
-    /// commits shown since, and keep the saves, every one to be planned again
-    /// from the records then shown. Answers them, in the order they were first
+    /// commits shown since, and keep the saves, every one to be tried, at the
+    /// next replay (`replay_apart`) or answer. It is the way out of a
+    /// disagreement (`Waiting::disagreement`), which is the person's to
+    /// decide: a replay does not need it. Answers them, in the order they were first
     /// saved. Those whose commits the server's branch has, as it was last
     /// fetched, were sent: they are dropped, and not answered. Refresh first,
     /// to start from where the server's branch is now: a save whose commit is
@@ -958,7 +794,7 @@ impl GitStore {
             commit.filter(|id| repo.has(*id))
         };
         // Those the server's branch has, as far as it was last fetched, were
-        // sent, and are not to be planned again.
+        // sent, and are not to be tried.
         let committed: BTreeSet<_> = record.saves.iter().filter_map(here).collect();
         let sent = reached(&repo, origin, &committed, None)?;
         record
@@ -1156,7 +992,7 @@ impl GitStore {
 
     /// Put the copy fetched apart in the place of the one here, and note when
     /// it was fetched. The saves whose commits it has were sent. The others'
-    /// commits go with the old copy, and they are to be planned again. While
+    /// commits go with the old copy, and they are to be tried. While
     /// saves wait, or the old copy's journal is unfinished, that is journaled,
     /// and a kill is put right by whether the copy in place is the new one
     /// (`Record::settle`): finished, or undone, with the file as it was. So
@@ -1278,7 +1114,7 @@ impl GitStore {
 
     /// Note a fetch of the server's branch, at `there`: the saves it has were
     /// sent, and those whose commits were not here and it lacks are to be
-    /// planned again. Show it, unless saves wait on what is shown: not a
+    /// tried. Show it, unless saves wait on what is shown: not a
     /// merge. Journaled, and finished by the next use if it is stopped.
     ///
     /// Where the saves and the copy disagree, only where the server's branch
@@ -1469,8 +1305,8 @@ struct Saves {
 
 impl Saves {
     /// Whether the branch is still where `start_again` was moving it off,
-    /// whose saves are to be planned again: what it shows is not to be read,
-    /// or planned on.
+    /// whose saves are to be tried: what it shows is not to be read, or
+    /// replayed on.
     fn shows_dropped(&self) -> bool {
         let journal = self.record.journal.as_ref();
         journal.is_some_and(|journal| journal.writer == Writer::StartAgain)
