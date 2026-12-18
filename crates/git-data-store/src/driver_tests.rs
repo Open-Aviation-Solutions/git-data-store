@@ -2,15 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Replaying the saves waiting apart, against a git server the test starts,
-//! with a small logbook of the tests' own.
+//! Replaying the saves waiting apart, and putting a save on the tip as it
+//! arrives or as an answer, against a git server the test starts, with a small
+//! logbook of the tests' own.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::driver::{InQuestion, Question, QuestionKind, Replay, Replayed};
+use crate::driver::{InQuestion, Put, Question, QuestionKind, Replay, Replayed, Saved};
 use crate::testing::{fetched, git, refresh, stopped_at, when_at, writes, Server, MAY_WRITE};
 use crate::{three_way, Base, Compared, Error, FieldClash, Files, GitStore, REPLAY_ROUNDS};
 
@@ -622,4 +623,301 @@ fn a_question_is_spelled_for_a_host_in_one_outline() {
             },
         })
     );
+}
+
+/// What a save put on the tip came to, for a test that expects it kept: its
+/// name.
+fn kept_on_tip(put: crate::Result<Put>) -> String {
+    match put.unwrap() {
+        Put {
+            saved: Saved::Kept { save, commit },
+            ..
+        } => {
+            assert_eq!(save, commit);
+            save
+        }
+        put => panic!("not kept: {put:?}"),
+    }
+}
+
+/// What a save put on the tip came to, for a test that expects it asked
+/// about: the question.
+fn asked_on_tip(put: crate::Result<Put>) -> Question {
+    match put.unwrap() {
+        Put {
+            saved: Saved::Asked(question),
+            ..
+        } => question,
+        put => panic!("not asked about: {put:?}"),
+    }
+}
+
+/// A save read before the record it corrects was changed is asked about as it
+/// arrives, with nothing kept: the page asks then and there. Read at what is
+/// shown, it is kept, and sent with the saves before it.
+#[test]
+fn a_save_read_before_a_change_is_asked_about_on_arrival_with_nothing_kept() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let first = server.head();
+    kept(&store, log("f1", 1));
+    let read_at = store.commit().unwrap();
+    kept(&store, correct("f1", 3));
+    let shown = store.commit().unwrap();
+    let before = waiting(&store);
+
+    let app = Logbook::default();
+    let intent = correct("f1", 2).to_string();
+    let question = asked_on_tip(store.put(Some(MAY_WRITE), &intent, Some(&read_at), &app));
+    assert_eq!(question.kind, QuestionKind::Clash);
+    let clash = FieldClash {
+        field: vec!["landings".to_string()],
+        was: Base::Present(json!(1)),
+        asked: Some(json!(2)),
+        now: Some(json!(3)),
+    };
+    assert_eq!(question.fields, [clash]);
+    assert_eq!(question.read_at.as_deref(), Some(shown.as_str()));
+    assert_eq!(question.depends_on, None);
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(waiting(&store), before);
+    assert_eq!(server.head(), first, "nothing was sent");
+
+    let save = kept_on_tip(store.put(Some(MAY_WRITE), &intent, Some(&shown), &app));
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+    assert_eq!(subjects(&server, &first), "f1\nf1\nCorrect f1");
+    assert!(waiting(&store).is_empty());
+    assert_eq!(store.commit().unwrap(), save);
+}
+
+/// Two logs put in question and a correction of the first: the correction
+/// depends on the log that wrote its record, not on the nearest before it.
+/// Answered in its place, the log is kept, made from the intent it replaces,
+/// and the correction that depended on it is released and kept after it.
+#[test]
+fn a_save_in_question_answered_releases_the_one_that_depended_on_it() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 5));
+    let corrected = kept(&store, correct("f1", 2));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1", "f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let depends: Vec<_> = replayed
+        .in_question
+        .iter()
+        .map(|q| &q.question.depends_on)
+        .collect();
+    assert_eq!(depends, [&None, &None, &Some(logged.clone())]);
+    let shown = store.commit().unwrap();
+
+    let replaced = RefCell::new(String::new());
+    let confirmed = |intent: &str| {
+        *replaced.borrow_mut() = intent.to_string();
+        let mut intent: Value = serde_json::from_str(intent).unwrap();
+        intent["confirmed"] = json!(true);
+        intent.to_string()
+    };
+    let put = store.in_place_of(None, &logged, Some(&shown), confirmed, &app);
+    let put = put.unwrap();
+    assert_eq!(replaced.into_inner(), log("f1", 1).to_string());
+    let Saved::Kept { save: answer, .. } = put.saved.clone() else {
+        panic!("{put:?}");
+    };
+    let [InQuestion { save, .. }] = &put.in_question[..] else {
+        panic!("{put:?}");
+    };
+    assert_eq!(save, &other);
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+    assert_eq!(
+        waiting(&store),
+        [
+            (other, false, true, None),
+            (answer, true, false, None),
+            (corrected, true, false, None),
+        ]
+    );
+}
+
+/// A save in question dropped: the one that depended on it is tried again,
+/// and still asked about, now depending on none.
+#[test]
+fn a_save_in_question_dropped_has_the_rest_tried_again() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let corrected = kept(&store, correct("f1", 2));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    app.asked.borrow_mut().clear();
+
+    let put = store.drop_in_question(None, &logged, &app).unwrap();
+    assert_eq!(put.saved, Saved::Nothing);
+    assert!(put.not_sent.is_none(), "nothing kept, nothing to send");
+    assert_eq!(app.asked.borrow().len(), 1);
+    let [InQuestion { save, question }] = &put.in_question[..] else {
+        panic!("{put:?}");
+    };
+    assert_eq!((save, question.kind), (&corrected, QuestionKind::Gone));
+    assert_eq!(question.depends_on, None);
+    assert_eq!(waiting(&store), [(corrected.clone(), false, true, None)]);
+
+    store.drop_in_question(None, &corrected, &app).unwrap();
+    assert!(waiting(&store).is_empty());
+    store.drop_in_question(None, &corrected, &app).unwrap_err();
+}
+
+/// An answer needs no server: nothing in it fetches. Made with no token, it
+/// is a commit here, shown, and sent later; made with one while the server's
+/// branch has moved on, it is `MovedOn`, and waits.
+#[test]
+fn an_answer_with_no_server_is_a_commit_here_and_sent_later() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 2));
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1", "f2"]),
+        ..Default::default()
+    };
+    Server::move_on(&server.repo());
+    store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let elsewhere = server.head();
+    let confirm = |intent: &str| {
+        let mut intent: Value = serde_json::from_str(intent).unwrap();
+        intent["confirmed"] = json!(true);
+        intent.to_string()
+    };
+
+    let shown = store.commit().unwrap();
+    let put = store.in_place_of(None, &logged, Some(&shown), confirm, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_some(), "{put:?}");
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
+    assert_eq!(server.head(), elsewhere);
+
+    let last = Server::move_on(&server.repo());
+    let shown = store.commit().unwrap();
+    let put = store.in_place_of(Some(MAY_WRITE), &other, Some(&shown), confirm, &app);
+    let put = put.unwrap();
+    assert!(matches!(put.not_sent, Some(Error::MovedOn(_))), "{put:?}");
+    assert_eq!(server.head(), last);
+    assert_eq!(landings(&store, "f2"), Some(json!({ "landings": 2 })));
+
+    store
+        .replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Logbook::default())
+        .unwrap();
+    assert_eq!(subjects(&server, &last), "Log f1\nLog f2");
+    assert!(waiting(&store).is_empty());
+}
+
+/// The safety net: a `Keep` written without the comparison, over a file
+/// changed since the save was read, is put in question as it arrives. Where what it was read at can't be read, a file there now counts
+/// as changed, and a new one does not.
+#[test]
+fn a_keep_without_the_comparison_is_put_in_question_on_arrival() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    kept(&store, log("f1", 1));
+    let read_at = store.commit().unwrap();
+    kept(&store, correct("f1", 3));
+    let shown = store.commit().unwrap();
+    let unchecked = Logbook {
+        unchecked: true,
+        ..Default::default()
+    };
+
+    let intent = correct("f1", 2).to_string();
+    let question = asked_on_tip(store.put(None, &intent, Some(&read_at), &unchecked));
+    assert_eq!(question.kind, QuestionKind::Clash);
+    assert_eq!(question.path, Some(path("f1")));
+    assert_eq!(store.commit().unwrap(), shown);
+    let question = asked_on_tip(store.put(None, &intent, Some(NOWHERE), &unchecked));
+    assert_eq!(question.path, Some(path("f1")));
+    let new = log("f9", 1).to_string();
+    kept_on_tip(store.put(None, &new, Some(NOWHERE), &unchecked));
+    kept_on_tip(store.put(None, &intent, Some(&store.commit().unwrap()), &unchecked));
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+}
+
+/// A changeset the store refuses is asked about; a disk that fails while
+/// the commit is made is an error, the save not made, and nobody asked.
+#[test]
+fn a_disk_error_on_arrival_is_not_a_refusal() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    kept(&store, log("f1", 1));
+    let before = waiting(&store);
+    let shown = store.commit().unwrap();
+
+    let beneath = Writes(writes(&[(&format!("{}/x", path("f1")), "{}")]));
+    let question = asked_on_tip(store.put(None, "{}", None, &beneath));
+    assert_eq!(question.kind, QuestionKind::Refused);
+
+    let objects = root.path().join("copy/objects");
+    may_write(&objects, false);
+    let new = Writes(writes(&[(&path("f2"), r#"{"landings":2}"#)]));
+    let failed = store.put(None, "{}", None, &new);
+    may_write(&objects, true);
+    assert!(matches!(failed, Err(Error::Other(_))), "{failed:?}");
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(waiting(&store), before);
+}
+
+/// An answer stopped at each step of its write leaves the save in question
+/// as it was, or the answer kept, whole; and the next use goes on.
+#[test]
+fn an_answer_stopped_at_each_step_leaves_it_whole() {
+    for (point, finished) in [
+        ("put: built", false),
+        ("keep: journal written", false),
+        ("keep: branch moved", true),
+    ] {
+        let server = Server::start();
+        let (store, _root) = fetched(&server.url());
+        let logged = kept(&store, log("f1", 1));
+        let corrected = kept(&store, correct("f1", 2));
+        Server::move_on(&server.repo());
+        let app = Logbook {
+            cautions: BTreeSet::from(["f1"]),
+            ..Default::default()
+        };
+        store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+        let shown = store.commit().unwrap();
+        let confirm = |intent: &str| {
+            let mut intent: Value = serde_json::from_str(intent).unwrap();
+            intent["confirmed"] = json!(true);
+            intent.to_string()
+        };
+
+        stopped_at(point, || {
+            store.in_place_of(None, &logged, Some(&shown), confirm, &app)
+        });
+        // What the app does when it starts again: a read, then `waiting`.
+        let f1 = landings(&store, "f1");
+        let saves = waiting(&store);
+        assert_eq!(f1.is_some(), finished, "{point}");
+        assert_eq!(
+            saves.iter().all(|save| save.1),
+            finished,
+            "{point}: {saves:?}"
+        );
+        if !finished {
+            assert_eq!(saves[0], (logged.clone(), false, true, None), "{point}");
+            let put = store.in_place_of(None, &logged, Some(&shown), confirm, &app);
+            assert!(matches!(put.unwrap().saved, Saved::Kept { .. }), "{point}");
+        }
+        assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+        let last = waiting(&store).pop().unwrap();
+        assert_eq!(last, (corrected, true, false, None), "{point}");
+    }
 }

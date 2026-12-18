@@ -95,7 +95,9 @@ pub struct Kept {
 /// What is kept here and not yet on the server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Waiting {
-    /// In the order they were first saved.
+    /// In the order they are replayed: the order they were first saved, but
+    /// that a save kept in place of one in question, or one in question that
+    /// fits once another is answered, goes after those on the branch.
     pub saves: Vec<WaitingSave>,
     /// When the server's branch was last fetched, in seconds since 1970.
     pub fetched: Option<i64>,
@@ -670,13 +672,7 @@ impl GitStore {
             &self.settings,
             (now, now),
         )?;
-        if let Err(error) = repo.set_branch(&branch, commit) {
-            // It may have moved all the same, as in `keep_here`.
-            if !matches!(repo.at(&branch), Ok(Some(at)) if at == commit) {
-                return Err(error);
-            }
-            log::warn!("the save is shown, and the disk may not hold it yet: {error}");
-        }
+        show_here(&repo, &branch, commit)?;
         Ok(commit.to_string())
     }
 
@@ -746,9 +742,25 @@ impl GitStore {
                 commit.to_string()
             }
         };
-        // The saves as they will be, with the journal, then the branch, then
-        // the saves without it. A kill between leaves the save made if the
-        // branch is at its commit, and not made if not (`Record::settle`).
+        self.show_kept(&repo, &mut saves, origin, before, commit)?;
+        saves.chain.push(commit);
+        Ok((repo, saves, id, commit))
+    }
+
+    /// Show saves kept on the branch's commit, up to `tip`: the saves as they
+    /// will be, with the journal, then the branch, then the saves without it.
+    /// A kill between leaves them made if the branch is at `tip`, and as they
+    /// were `before` if not (`Record::settle`). An error is saves not made,
+    /// and the file as it was; but for one where the branch could not be moved
+    /// and then could not be read: the next use settles that by where it is.
+    fn show_kept(
+        &self,
+        repo: &Repository,
+        saves: &mut Saves,
+        origin: ObjectId,
+        before: Vec<Entry>,
+        commit: ObjectId,
+    ) -> Result<()> {
         let record = &mut saves.record;
         record.journal = Some(journal(Writer::Keep, commit, origin, Some(before.clone())));
         record.write(&self.place.waiting)?;
@@ -784,8 +796,7 @@ impl GitStore {
         }
         saves.tip = commit;
         saves.shown = commit;
-        saves.chain.push(commit);
-        Ok((repo, saves, id, commit))
+        Ok(())
     }
 
     /// Send every save waiting here, as one push that moves the server's branch
@@ -1420,6 +1431,19 @@ fn started_at(repo: &Repository) -> Result<(String, ObjectId)> {
             "the copy's branch {branch} is lost"
         ))),
     }
+}
+
+/// Show a commit made on the branch of a copy started here: the one step that
+/// shows it.
+fn show_here(repo: &Repository, branch: &str, commit: ObjectId) -> Result<()> {
+    if let Err(error) = repo.set_branch(branch, commit) {
+        // It may have moved all the same, as in `show_kept`.
+        if !matches!(repo.at(branch), Ok(Some(at)) if at == commit) {
+            return Err(error);
+        }
+        log::warn!("the save is shown, and the disk may not hold it yet: {error}");
+    }
+    Ok(())
 }
 
 /// A copy that is neither a repository's nor one started here, with no

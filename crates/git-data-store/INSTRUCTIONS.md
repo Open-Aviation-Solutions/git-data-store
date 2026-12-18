@@ -13,7 +13,7 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
   `src/packing.rs`: packing what saves leave loose. `src/replay.rs`: replaying the saves
-  waiting, as 0.3.0 does. `src/driver.rs`: replaying them apart, and moving the branch once
+  waiting, as 0.3.0 does. `src/driver.rs`: replaying them apart, and moving the branch once, and putting a save on the tip as it arrives or as an answer
   (ADR 0001). `src/transport.rs`: how that reaches the
   server.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
@@ -34,8 +34,9 @@ fetched is a second ref, `refs/remotes/origin/<branch>`. A refresh and a save pu
 bring in git's storage, beside what is there, and move the branch last. So one that fails or
 is killed, on a full disk too, leaves the files as they were, with nothing to undo. **Keep it
 so: nothing but a refresh (`show`, `update`), the end of a save (`save`, `keep_here`,
-`commit_here`), `start_again`, the end of a replay apart (`build`), and `GitStore::saves` finishing a write its journal names, moves
-the branch.**
+`commit_here`), the end of a save put on the tip or an answer (`put_on_tip` and `save_here`,
+through `show_kept` and `show_here`), `start_again`, the end of a replay apart (`build`), and
+`GitStore::saves` finishing a write its journal names, moves the branch.**
 Where both refs move, `refs/remotes/origin/<branch>` is written first and the branch last.
 `apply` (`save`) and a fresh copy (`show`) need no journal for it: between the two the server's
 has all that is shown and nothing waits, which is a state that needs nothing put right. The
@@ -76,10 +77,10 @@ others are journaled ("A write stopped part-way", below).
   so there is no username setting (read, not tried).
 - **One client uses a copy at a time, and it refreshes, reads and saves in one go.** The
   crate relies on this and does not enforce it. A save keeps the commit it was read at
-  (`read_at`, below). `replay_apart` hands it to the application, which compares
-  ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)); but `keep` does not yet (arriving is
-  git-data-store#13), so a save kept is made over what is shown, whatever it was read at
-  (decided on pilot-logbook#395). A `Files` from `files_at` is
+  (`read_at`, below). `put` and `replay_apart` hand it to the application, which compares
+  ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)); `keep`, which is given a changeset
+  already made, does not, so a save kept by it is made over what is shown, whatever it was
+  read at (decided on pilot-logbook#395). A `Files` from `files_at` is
   read outside the copy's lock, which this covers too.
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
   it, as `apply` does. With no copy there are no files. A copy started on the device and a
@@ -230,12 +231,15 @@ commit on the branch, in question (`in_question`, with no commit), or to be trie
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken; for `replay`, it is to be planned again). `in_question` and
 `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
-are not there.
+are not there. The saves are in the order they are replayed: the order they were first saved,
+but that one kept in place of a save in question, or one in question that fits once another is
+answered, goes after those on the branch, so that those with commits are in their commits'
+order.
 
 **A save is read at a commit** ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)):
 `read_at` is the full id of the commit the person was shown when they made it, which an
 application asks for beside the files (`commit`, beside `version`, which is for display) and
-hands to `keep`. To read for a save, an application asks `commit` first, then reads everything
+hands to `put` (or `keep`). To read for a save, an application asks `commit` first, then reads everything
 through `files_at` of that commit: that `Files` is fixed to the commit and has public `read` and
 `list`, so what was read and the `read_at` sent back can't differ, however the branch moves in
 between. A `read_at` newer than what the person saw would make a change from elsewhere look
@@ -361,6 +365,33 @@ and `sent_already`, which stay as they are until git-data-store#15; its names ar
 - The copy is held while it builds, the application's answers included: that one client uses
   a copy at a time is relied on.
 
+### Putting a save on the tip, and answering (`driver.rs`, git-data-store#13)
+
+Arriving, answering and sending are one operation (ADR 0001, section 3): a save is replayed
+over the branch by the same `driver::Replay`, given the files at its `read_at` and at the tip,
+with the safety net, `depends_on` by path and a refusal told from a failure as for a replay
+apart (above). **None of them fetches**: what they keep is a commit here, sent as far as it can
+be, as `keep` sends (with no token, or the server out of reach, or `MovedOn`, it waits, shown,
+and `not_sent` says why).
+
+- **`put`**: a new save, read at the commit the person was shown (none: the branch's). `Keep`
+  is a commit on the branch, kept as `keep` keeps one, with its intent and `read_at`. `Ask`
+  keeps nothing, and the question is answered then and there (`Saved::Asked`), depending on
+  any save in question by path. `Nothing` keeps nothing. No other save is tried. With no
+  repository in the settings, a save that fits is a commit and no more.
+- **`in_place_of`**: an answer that saves again in the place of a save in question; confirming
+  cautions is this too. The application is given the intent it replaces, so that it can keep
+  the ids that one made, and answers the new one's; the new save carries the commit the panel
+  was showing. Asked about, nothing is written, and the save in question stays as it was.
+- **`drop_in_question`**: an answer that drops it.
+- **After any answer, every save in question, or to be tried, is tried again**, in order, on
+  the tip: one that fits is kept after those on the branch, and the rest are asked about
+  again (`Put::in_question`). A save on the branch is never rebuilt by an answer.
+- **One write**: the saves as they stand and the branch to the new tip, journaled as `keep`'s
+  (`show_kept`), so a kill leaves the answer made, whole, or not at all
+  (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing (a drop
+  that releases none) writes the file alone.
+
 ### A record compared three ways (`three_way.rs`, git-data-store#14)
 
 `three_way(was, asked, now)` is the comparison of ADR 0001's section 2, over JSON values: a
@@ -404,7 +435,7 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
 
 | Write | Its steps, after the journal | A stopped one is |
 |---|---|---|
-| `keep` | the branch to the new commit | finished if the branch is at it, and undone if not: the save was not made, or one planned again is to be planned again still |
+| `keep`, `put` and an answer | the branch to the new commit, or the last of those made | finished if the branch is at it, and undone if not: the save was not made, or one planned again is to be planned again still |
 | `send` (after the push) | the server's ref to the newest save | finished |
 | `start_again` | the branch to the server's ref | finished, before anything is read, planned or kept on it |
 | a refresh (`update`) | the server's ref to what was fetched, then the branch to it, unless saves still wait on what is shown | finished |
