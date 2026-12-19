@@ -228,7 +228,8 @@ file, not the application's records:
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>",
-      "came_to_nothing": false, "not_all_noted": false }
+      "came_to_nothing_over": "<for a save to be tried that came to nothing, the tip it was tried over, or null>",
+      "not_all_noted": false }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -265,11 +266,15 @@ did. It is false where it is not there. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
-**`came_to_nothing`** (git-data-store#29) says that a save to be tried is so because it came to
-nothing when last tried, as against never tried since a `start_again` or a `replace`: a drop
-removes the first once nothing holds it, and leaves the second. It is false for any other, and
-where it is not there (version 2). `start_again` and a `replace` clear it on every save, as none
-has been tried over what they leave. **A save to be tried is tried at the next answer or replay**, not
+**`came_to_nothing_over`** (git-data-store#29) says that a save to be tried is so because it
+came to nothing when last tried, and names the tip it was tried over then, as against never
+tried since a `start_again` or a `replace`: a drop removes the first once nothing holds it, but
+only while the tip is still the one named, and leaves the second. Once the tip has moved (a
+refresh, or a save kept after it, by a replay, an answer or a plain `put`), the save was never
+tried over what is there now, and counts as never tried. It is null for any other, and where it
+is not there (version 2). `start_again` and a `replace` clear it on every save, as none has been
+tried over what they leave. (It was a flag, `came_to_nothing`, before the second review of
+#29's part 2; that was never released, so nothing migrates it.) **A save to be tried is tried at the next answer or replay**, not
 at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
 `start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
 the saves still to be tried and shows them again (git-data-store#15). Until then they are not
@@ -480,15 +485,21 @@ and `not_sent` says why).
   the saves still in question, and no question, as none was asked; and **the ids of the saves
   still to be tried, which the application replays as soon as it can**, as after a
   `start_again` (git-data-store#26, its third review's answers). **What nothing holds any
-  more goes with it** (git-data-store#29): a save that came to nothing when last tried
-  (`came_to_nothing`), with no save in question it was read over, while no save is still to be
-  sent (on the branch, or never tried, the one dropped among them, wherever it is in the list),
-  is removed too, as the push would have dropped
+  more goes with it** (git-data-store#29): a save that came to nothing when last tried, over
+  the tip as it is now (`came_to_nothing_over`), with no save in question it was read over,
+  while no save is still to be sent (on the branch, or never tried, the one dropped among them,
+  wherever it is in the list), is removed too, as the push would have dropped
   it, with nothing tried: left untried, it would be tried by a later replay over whatever is
   there then, and could undo what the person saved meanwhile at the same path. A save never
-  tried (after a `start_again` or a `replace`) stays, and is answered among those to be tried
+  tried over the tip as it is now stays, counts as still to be sent, and is answered among
+  those to be tried: one never tried (after a `start_again` or a `replace`), or one that came
+  to nothing over a tip a refresh, or a save kept after it, has moved since. That errs towards
+  keeping a save: it goes at the next replay
   (`a_drop_removes_a_save_that_came_to_nothing_and_leaves_one_never_tried`,
   `a_drop_leaves_a_save_not_tried_since_the_copy_was_replaced`,
+  `a_drop_leaves_a_save_that_came_to_nothing_before_a_refresh_moved_the_branch`,
+  `a_drop_leaves_an_answer_held_before_a_save_kept_after_it`,
+  `a_drop_leaves_a_deletion_held_as_it_arrived_before_a_save_put_after_it`,
   `dropping_a_save_never_tried_leaves_one_that_came_to_nothing_after_it`,
   `a_drop_leaves_a_save_that_came_to_nothing_over_one_not_yet_sent`,
   `a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped`). The rest are tried at that replay or an answer in another's place: until

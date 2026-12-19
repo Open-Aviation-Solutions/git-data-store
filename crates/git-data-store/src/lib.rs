@@ -811,7 +811,7 @@ impl GitStore {
             }
             // Each is tried again from the server's commit: none has been
             // tried over it yet (git-data-store#29).
-            save.came_to_nothing = false;
+            save.came_to_nothing_over = None;
         }
         // The saves first, with the journal, then the branch: a kill between
         // leaves it to the next use, which moves it before anything is read.
@@ -1036,7 +1036,7 @@ impl GitStore {
             for save in &mut record.saves {
                 // None has been tried over the copy fetched again
                 // (git-data-store#29).
-                (save.commit, save.came_to_nothing) = (None, false);
+                (save.commit, save.came_to_nothing_over) = (None, None);
             }
             record.fetched = Some(waiting::now());
             if record.saves.is_empty() {

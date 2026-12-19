@@ -151,9 +151,10 @@ page's release was tested with, so that cargo has one choice for each crate
   `not_all_noted` in `waiting.json`) it is held; one that comes to nothing **as it arrives**, read over a save in
   question, is kept to be tried and answered **`Saved::Held { save }`** (`{"held": {"save"}}`);
   and **a drop removes the saves that came to nothing and that nothing holds any more**, told
-  by each save's new `came_to_nothing` in `waiting.json` (cleared by `start_again` and a
-  `replace`), while no save is still to be sent, and leaves a save never tried, so `Dropped` no
-  longer answers them among those to be tried. After an answer in another's place the saves
+  by each save's new `came_to_nothing_over` in `waiting.json`, the tip it came to nothing over
+  (cleared by `start_again` and a `replace`), and trusted only while that is still the tip,
+  while no save is still to be sent, and leaves a save never tried over the tip as it is now,
+  so `Dropped` no longer answers the ones it removes among those to be tried. After an answer in another's place the saves
   stay in the order they were tried (the tip's), not with those that fitted after the rest. Breaking: a new answer of `Saved`,
   for an application that matches every answer. Known no more: the arrival case listed in
   0.5.1, and the cost of holding a save about another record behind any save in question.

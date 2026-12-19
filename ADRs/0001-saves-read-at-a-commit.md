@@ -338,11 +338,19 @@ What follows:
   question, and no question, as none is asked; and the ids of the saves still to be tried,
   which the application replays as soon as it can, as after a `start_again` (#26, its third
   review's answers). **A drop removes what nothing holds any more** (#29, from #26's third
-  review): `waiting.json` notes which saves to be tried came to nothing when last tried
-  (`came_to_nothing`), as against never tried (after a `start_again` or a `replace`), and a
-  drop removes those with no save in question they were read over, while no save is still to
-  be sent (one on the branch, or one never tried, the one dropped among them, wherever it is
-  in the list), as the push would have, with nothing tried. Left untried, such a save
+  review): `waiting.json` notes, for each save to be tried that came to nothing when last
+  tried, the tip it was tried over then (`came_to_nothing_over`), as against never tried
+  (after a `start_again` or a `replace`), and a drop removes those with no save in question
+  they were read over, while no save is still to be sent (one on the branch, or one never
+  tried, the one dropped among them, wherever it is in the list), as the push would have,
+  with nothing tried. **It trusts that note only while the tip is still the one noted**
+  (#29, the second review of its part 2): once a refresh, or a save kept after it, has moved
+  the tip, the save was never tried over what is there now, so it counts as never tried: it
+  stays, and is still to be sent. So no further place that moves the tip needs to clear the
+  note. The cost is known: where the tip has moved, a drop leaves a held save it might have
+  removed, which goes at the application's next replay, as in 0.5.1; it errs towards keeping
+  a save. (Before that review the note was a flag, `came_to_nothing`, trusted whatever had
+  moved the tip since; it was never released.) Left untried, such a save
   would be tried by a later replay over whatever is there then, and could undo what the
   person saved meanwhile at the same path. A save never tried stays, as removing it would lose
   a real save. (Until #29 the drop removed none of them, and answered them among those still

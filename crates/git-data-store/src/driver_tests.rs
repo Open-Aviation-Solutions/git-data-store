@@ -1116,6 +1116,78 @@ fn a_drop_leaves_a_save_not_tried_since_the_copy_was_replaced() {
     assert_eq!(waiting(&store), [(deletion, false, false, None)]);
 }
 
+/// The same after a refresh moves the branch to a newer server commit,
+/// where another device made the log again: the deletion came to nothing
+/// over the commit before, not over this one, so a drop leaves it, and the
+/// next replay tries it there, and it deletes the log.
+#[test]
+fn a_drop_leaves_a_save_that_came_to_nothing_before_a_refresh_moved_the_branch() {
+    let (server, store, _root, _, logged, deletion) = a_deletion_behind_a_log_in_question();
+    let elsewhere = Server::change(&server.repo(), &[(&path("f1"), r#"{"landings":1}"#)]);
+    refresh(&store).unwrap();
+    assert_eq!(store.commit().unwrap(), elsewhere, "the branch moved");
+    let dropped = store.drop_save(&logged).unwrap();
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&deletion));
+    assert_eq!(waiting(&store), [(deletion, false, false, None)]);
+
+    let app = Logbook::default();
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Delete f1");
+    assert_eq!(landings(&store, "f1"), None);
+    assert!(waiting(&store).is_empty());
+}
+
+/// Three logs put in question, and the first answered by its deletion, read
+/// over all three: it finds nothing there, and is held behind the others.
+/// The second is kept after it and sent; the third is asked about again.
+/// The deletion came to nothing over the tip before the second, never over
+/// the second, so dropping the third leaves it, and the next replay, which
+/// tries it there, drops it.
+#[test]
+fn a_drop_leaves_an_answer_held_before_a_save_kept_after_it() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let first = kept(&store, log("f0", 1));
+    kept(&store, log("f1", 1));
+    let third = kept(&store, log("f2", 1));
+    let shown = store.commit().unwrap();
+    let elsewhere = Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f0", "f1", "f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 3, "{replayed:?}");
+
+    let app = Logbook {
+        cautions: BTreeSet::from(["f2"]),
+        ..Default::default()
+    };
+    let deleting = |_: &str| json!({ "delete": "f0" }).to_string();
+    let put = store.in_place_of(Some(MAY_WRITE), &first, Some(&shown), deleting, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    let Saved::Held { save: answer } = put.saved else {
+        panic!("{put:?}");
+    };
+    assert_eq!(subjects(&server, &elsewhere), "Log f1");
+    assert_eq!(
+        waiting(&store),
+        [
+            (third.clone(), false, true, None),
+            (answer.clone(), false, false, None)
+        ]
+    );
+
+    let dropped = store.drop_save(&third).unwrap();
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&answer));
+    assert_eq!(waiting(&store), [(answer, false, false, None)]);
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert!(waiting(&store).is_empty());
+}
+
 /// Edit the saves in `waiting.json`, as a file written otherwise would be.
 fn edit_saves(root: &std::path::Path, edit: impl FnOnce(&mut Vec<Value>)) {
     let file = root.join("waiting.json");
@@ -1302,6 +1374,36 @@ fn a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped() {
     assert_eq!(server.head(), elsewhere);
 }
 
+/// A log kept by a plain `put` after the deletion held as it arrived, and
+/// sent with no replay: the deletion came to nothing over the commit before
+/// that log, never over it, so dropping the log in question leaves it, and
+/// the next replay, which tries it there, drops it.
+#[test]
+fn a_drop_leaves_a_deletion_held_as_it_arrived_before_a_save_put_after_it() {
+    let (server, store, _root, elsewhere, logged, put) =
+        a_deletion_arriving_over_a_log_in_question(false);
+    let Saved::Held { save: deletion } = put.saved else {
+        panic!("{put:?}");
+    };
+    let app = Logbook::default();
+    let shown = store.commit().unwrap();
+    let intent = log("f3", 1).to_string();
+    let put = store
+        .put(Some(MAY_WRITE), &intent, Some(&shown), &app)
+        .unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f3");
+    assert_eq!(app.asked.borrow().len(), 1, "sent with no replay");
+
+    let dropped = store.drop_save(&logged).unwrap();
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&deletion));
+    assert_eq!(waiting(&store), [(deletion, false, false, None)]);
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert!(waiting(&store).is_empty());
+}
+
 /// A deletion arriving read before the log in question was made is not read
 /// over it: it comes to nothing, as before git-data-store#29.
 #[test]
@@ -1372,7 +1474,12 @@ fn as_version_2(root: &std::path::Path) {
     for save in record["saves"].as_array_mut().unwrap() {
         save["id"] = save["commits"][0].clone();
         let save = save.as_object_mut().unwrap();
-        for added in ["commits", "answered", "came_to_nothing", "not_all_noted"] {
+        for added in [
+            "commits",
+            "answered",
+            "came_to_nothing_over",
+            "not_all_noted",
+        ] {
             save.remove(added);
         }
     }
