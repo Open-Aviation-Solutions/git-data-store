@@ -127,14 +127,16 @@ page's release was tested with, so that cargo has one choice for each crate
   answers `Error::ReplayFailed { save, why }`, naming the save that failed, and the try that
   failed writes nothing, wherever a save is tried (`put`, `in_place_of` and the saves tried
   again after it, `replay_apart`). What an earlier round of `replay_apart` wrote, and the
-  round's refresh, stand: the host reads `waiting` after the error. `drop_in_question` also
-  drops a save to be tried, by the id the error names, and **a drop tries no save**: it
-  removes the save and writes `waiting.json` alone, answering `Dropped`, the ids still in
-  question; the rest, a save that depended on the one dropped among them, are tried at the
-  next replay or answer in another's place. Breaking: a new kind of `Error`, for an
+  round's refresh, stand: the host reads `waiting` after the error. `drop_in_question` is
+  renamed **`drop_save`**: it also drops a save to be tried, by the id the error names, and
+  refuses a save on the branch; and **a drop tries no save**: it removes the save and writes
+  `waiting.json` alone, answering `Dropped`, the ids still in question and the ids still to be
+  tried, which the application replays as soon as it can (a save that came to nothing, held
+  behind the one dropped, among them); the rest, a save that depended on the one dropped among
+  them, are tried at that replay or an answer in another's place. Breaking: a new kind of `Error`, for an
   application that matches every kind; a new answer of `Replayed`, for one that matches every
-  answer; and `drop_in_question(save)` takes no token or `Replay` and answers `Dropped`, not
-  `Put`. Known: while a replay fails, why the other saves are in question is not answered.
+  answer; and `drop_in_question(token, save, app)` becomes `drop_save(save)`, takes no token or
+  `Replay`, and answers `Dropped`, not `Put`. Known: while a replay fails, why the other saves are in question is not answered.
   Nothing in `waiting.json` changed.
 
 ## Releasing

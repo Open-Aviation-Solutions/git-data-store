@@ -12,9 +12,11 @@ them, and from #21, were made as it was accepted (#15). Amended on 19 December 2
 deciding which rule): a save that comes to nothing is not dropped while any save before it is
 in question, as a deletion of a record a save in question makes was lost so. The paragraphs it
 changed say what they said before. Amended on 19 December 2026 by #26 (for 0.6.0), from its
-"Answers (2026-12-19)", "Answers (2026-12-19), the review's four points" and "Answers
-(2026-12-19), the second review": a replay the application could not make
-(`Replayed::Failed`) stops the call, and nothing more changes; and a drop tries no save. The
+"Answers (2026-12-19)", "Answers (2026-12-19), the review's four points", "Answers
+(2026-12-19), the second review" and "Answers (2026-12-19), the third review": a replay the
+application could not make (`Replayed::Failed`) stops the call, and nothing more changes; a
+drop tries no save, and answers the saves still to be tried; and `drop_in_question` is
+renamed `drop_save`. The
 paragraphs it added say so, and the one it changed ("A save in question keeps back only what
 depends on it") says what it said before.
 
@@ -37,6 +39,8 @@ comparison. `keep` becomes internal to the driver; `start_again` stays, as the w
 a disagreement alone. `answer` (with `drop` and `in_place_of`) is the application's word,
 and the concept's; the store's calls are `put`, `in_place_of` and `drop_in_question`
 (decided by the owner on #13), as a call named `drop` would read as Rust's destructor.
+`drop_in_question` is renamed `drop_save` (#26, its third review's answers), as it drops a
+save to be tried too.
 
 ## Context
 
@@ -318,12 +322,21 @@ What follows:
   question. Nothing is lost: the questions come back with the next replay once the failure is
   gone, and an application can ask its own `Replay` again meanwhile. **A save that fails every
   time can be let go**: the person may drop a save to be tried by the id the error names
-  (`drop_in_question`), so that it does not hold every send and answer; a save on the branch
-  is first made to be tried by `start_again`, which keeps every save. **A drop tries no save**
+  (`drop_save`), so that it does not hold every send and answer; a save on the branch (one
+  with a commit) is refused, and is first made to be tried by `start_again`, which keeps every
+  save. **A drop tries no save**
   (#26, its second review's answers), whether the save is in question or to be tried: it
   removes the save and writes `waiting.json` alone, so it can't fail on another save, and two
   saves that both fail can each be dropped. It answers the ids of the saves still in
-  question, and no question, as none is asked.
+  question, and no question, as none is asked; and the ids of the saves still to be tried,
+  which the application replays as soon as it can, as after a `start_again` (#26, its third
+  review's answers). A save that came to nothing and was held behind the one dropped (#27) is
+  among them: left untried, it would be tried by a later replay over whatever is there then,
+  and could undo what the person saved meanwhile at the same path. The drop does not remove it
+  itself, as `waiting.json` marks a save that came to nothing exactly as it marks one never
+  tried (after a `start_again` or a `replace`: no commit, not in question), and removing those
+  would lose real saves. #29 notes in the file which saves to be tried came to nothing when
+  last tried, and a drop then removes those that nothing holds any more.
 - **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
   again" goes, and with it the need for an application to plan the waiting saves over the
   files on every read. A read is the branch's commit. A save **to be tried** has no commit
@@ -348,7 +361,8 @@ What follows:
   is tried again. After a drop none is (#26; until then a drop tried them all again too): a
   save that depended on the one dropped is left as it was, its `depends_on` naming a save no
   longer waiting, which an application reads as none, and is asked again at the next replay
-  or answer in another's place. No save is lost by it.
+  or answer in another's place. A save held to be tried behind it (below) is answered among
+  those still to be tried, for the application to replay at once. No save is lost by it.
   **A save that comes to nothing is not dropped while any save before it is in question**
   (#27, its answers of 19 December 2026; added then, and before it such a save was dropped
   once the push was taken, whatever was in question). A deletion of a record that a save in

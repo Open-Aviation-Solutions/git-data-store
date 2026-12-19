@@ -387,7 +387,7 @@ are the crate's.
 - **What a host passes on is spelled one way** (ADR 0001, section 5): a `Question` and an
   `InQuestion` (`save` and `question`), what became of a save put on the tip (`Saved`:
   `{"kept": {"save", "commit"}}`, `"nothing"` or `{"asked": <question>}`), what a drop came
-  to (`Dropped`: `{"in_question": [<id>, …]}`), and the saves waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
+  to (`Dropped`: `{"in_question": [<id>, …], "to_be_tried": [<id>, …]}`), and the saves waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
   none), through serde (`a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host`).
   `Put` and `ReplayedApart` are not: their `not_sent` is an `Error`, which a host words.
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
@@ -416,23 +416,32 @@ and `not_sent` says why).
   cautions is this too. The application is given the intent it replaces, so that it can keep
   the ids that one made, and answers the new one's; the new save carries the commit the panel
   was showing. Asked about, nothing is written, and the save in question stays as it was.
-- **`drop_in_question`**: an answer that drops it. It also drops a save that is **to be
-  tried** (no commit, not in question), by the id an `Error::ReplayFailed` names, so that one
-  the application fails at every time does not hold every send and every answer for good
-  (git-data-store#26): the person's choice, offered when a send fails on it. A save on the
-  branch that fails is first made to be tried by `start_again`, which keeps every save. With
-  git-data-store#29's ids of their own, the call may be renamed, as it no longer drops only a
-  save in question.
+- **`drop_save`** (`drop_in_question` until 0.6.0): an answer that drops a save in question.
+  It also drops a save that is **to be tried** (no commit, not in question), by the id an
+  `Error::ReplayFailed` names, so that one the application fails at every time does not hold
+  every send and every answer for good (git-data-store#26): the person's choice, offered when
+  a send fails on it. A save on the branch (one with a commit) is refused
+  (`a_save_on_the_branch_is_refused_by_a_drop`): one that fails is first made to be tried by
+  `start_again`, which keeps every save.
 - **A drop tries no save** (git-data-store#26, its second review's answers), whichever it
   drops: it removes the save from `waiting.json`, writes the file alone, and fetches, asks and
   sends nothing, so it can't fail on another save, and two saves that both fail are each
-  dropped (`two_failing_saves_in_question_are_each_dropped`). It answers `Dropped`, the ids of
-  the saves still in question, and no question, as none was asked. The rest are tried at the
-  next replay or answer in another's place: until then a save that depended on the one
-  dropped is as it was, its `depends_on` naming a save no longer waiting, which an
-  application reads as none, and a save held to be tried behind it (git-data-store#27) stays
+  dropped (`two_failing_saves_in_question_are_each_dropped`). It answers `Dropped`: the ids of
+  the saves still in question, and no question, as none was asked; and **the ids of the saves
+  still to be tried, which the application replays as soon as it can**, as after a
+  `start_again` (git-data-store#26, its third review's answers). A save that came to nothing
+  and was held behind the one dropped (git-data-store#27) is among them: left untried, it is
+  tried by the next replay over whatever is there then, and could undo what the person saved
+  meanwhile at the same path. The drop does not remove it itself, as `waiting.json` can't tell
+  a save that came to nothing from one never tried (after a `start_again` or a `replace`), and
+  removing a save never tried loses it; git-data-store#29 notes it in the file, and then the
+  drop removes it. The rest are tried at that replay or an answer in another's place: until
+  then a save that depended on the one dropped is as it was, its `depends_on` naming a save no
+  longer waiting, which an application reads as none
   (`a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was`,
-  `a_save_to_be_tried_that_fails_is_dropped_by_its_id`). No save is lost by it.
+  `a_save_to_be_tried_that_fails_is_dropped_by_its_id`,
+  `a_deletion_behind_a_save_in_question_dropped_is_answered_to_be_tried_and_goes_at_the_next_replay`).
+  No save is lost by it.
 - **A replay that fails** (`Replayed::Failed`), of a save arriving, of an answer's new save,
   or of any save tried again after an answer in its place, is the call's error (`Error::ReplayFailed`,
   naming the save that failed, or none for a save not kept yet), and nothing is written or

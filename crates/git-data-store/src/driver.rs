@@ -185,12 +185,22 @@ pub struct Put {
     pub not_sent: Option<Error>,
 }
 
-/// What a drop came to (`GitStore::drop_in_question`): the ids of the saves
-/// still in question, in order, and no question, as a drop asks the
-/// application nothing. Spelled so for a host: `{"in_question": [<id>, …]}`.
+/// What a drop came to (`GitStore::drop_save`): the ids of the saves still
+/// in question, in order, and no question, as a drop asks the application
+/// nothing; and the ids of the saves still to be tried (no commit, and not
+/// in question), in order, which the application replays (`replay_apart`) as
+/// soon as it can, as after a `start_again`. Among them may be a save that
+/// came to nothing and was held behind the one dropped (git-data-store#27):
+/// left untried, it is tried by the next replay over whatever is there then,
+/// and could undo what the person saved meanwhile at the same path.
+/// `waiting.json` does not say which saves to be tried came to nothing and
+/// which were never tried (after a `start_again` or a `replace`), so the drop
+/// can't remove them itself (that is git-data-store#29). Spelled so for a
+/// host: `{"in_question": [<id>, …], "to_be_tried": [<id>, …]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Dropped {
     pub in_question: Vec<String>,
+    pub to_be_tried: Vec<String>,
 }
 
 /// What became of a save tried on a tip.
@@ -267,15 +277,20 @@ impl GitStore {
     /// the application can't replay (git-data-store#26): it is the way out
     /// when a save can't be replayed, the person's choice, offered when a
     /// send fails on that save (by the id `Error::ReplayFailed` names). A save
-    /// on the branch is first made to be tried by `start_again`, which keeps
-    /// every save. Nothing is fetched or sent.
+    /// on the branch (one with a commit) is refused: it is first made to be
+    /// tried by `start_again`, which keeps every save. Nothing is fetched or
+    /// sent.
     ///
     /// Answers the ids of the saves still in question, and no question, as
-    /// none is asked. The rest are tried at the next replay or answer in
-    /// another's place: until then a save that depended on the one dropped
-    /// is as it was, its `depends_on` naming a save no longer waiting (read
-    /// as none), and a save held to be tried behind it stays.
-    pub fn drop_in_question(&self, save: &str) -> Result<Dropped> {
+    /// none is asked, and the ids of the saves still to be tried, which the
+    /// application replays (`replay_apart`) as soon as it can, as after a
+    /// `start_again`: a save held to be tried behind the one dropped
+    /// (git-data-store#27) is among them, and left untried it could undo
+    /// what the person saves meanwhile at the same path (see `Dropped`). The
+    /// rest are tried at the next replay or answer in another's place: until
+    /// then a save that depended on the one dropped is as it was, its
+    /// `depends_on` naming a save no longer waiting (read as none).
+    pub fn drop_save(&self, save: &str) -> Result<Dropped> {
         let _held = self.place.enter();
         self.is_ours()?;
         self.noting_damage(self.dropping(save))
@@ -316,6 +331,15 @@ impl GitStore {
         let mut saves = self.saves(&repo)?;
         saves.settled()?;
         let record = &mut saves.record;
+        if record
+            .saves
+            .iter()
+            .any(|entry| entry.id == save && entry.commit.is_some())
+        {
+            return Err(Error::Other(format!(
+                "save {save} is on the branch: start again to make it to be tried"
+            )));
+        }
         let dropped = |entry: &Entry| entry.id == save && entry.commit.is_none();
         if !record.saves.iter().any(dropped) {
             return Err(none());
@@ -325,9 +349,14 @@ impl GitStore {
             record.backed_up = record.backed_up.max(record.fetched);
         }
         record.write(&self.place.waiting)?;
-        let in_question = record.saves.iter().filter(|entry| entry.in_question);
+        let ids = |in_question: bool| {
+            let waiting = record.saves.iter().filter(|entry| entry.commit.is_none());
+            let these = waiting.filter(|entry| entry.in_question == in_question);
+            these.map(|entry| entry.id.clone()).collect()
+        };
         Ok(Dropped {
-            in_question: in_question.map(|entry| entry.id.clone()).collect(),
+            in_question: ids(true),
+            to_be_tried: ids(false),
         })
     }
 
@@ -466,7 +495,7 @@ impl GitStore {
             record.saves.retain(|save| save.id != answered);
             // After an answer in its place, every save in question is tried
             // again, and those to be tried with them; one that fits goes after
-            // those on the branch. A drop tries none (`drop_in_question`).
+            // those on the branch. A drop tries none (`drop_save`).
             let mut earlier = Vec::new();
             let mut stay = Vec::new();
             for mut save in std::mem::take(&mut record.saves) {

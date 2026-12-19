@@ -31,7 +31,7 @@ pub enum Error {
     /// why: the records as they are could not be read, say, or the save's
     /// intent is of a version it does not read (git-data-store#26). `save` is
     /// the id of the save waiting that failed (`WaitingSave::id`), which
-    /// `drop_in_question` takes, and none for a save not kept yet: one
+    /// `GitStore::drop_save` takes, and none for a save not kept yet: one
     /// arriving, or an answer's new save. The try that failed wrote nothing:
     /// no save was kept, dropped, put in question or sent by it, and the next
     /// replay tries them all again. What an earlier round of `replay_apart`

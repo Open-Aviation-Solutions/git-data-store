@@ -928,8 +928,9 @@ fn a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was() {
     let shown = store.commit().unwrap();
     app.asked.borrow_mut().clear();
 
-    let dropped = store.drop_in_question(&logged).unwrap();
+    let dropped = store.drop_save(&logged).unwrap();
     assert_eq!(dropped.in_question, std::slice::from_ref(&corrected));
+    assert!(dropped.to_be_tried.is_empty(), "{dropped:?}");
     assert!(app.asked.borrow().is_empty(), "no save was tried");
     let depending = (corrected.clone(), false, true, Some(logged.clone()));
     assert_eq!(waiting(&store), [depending]);
@@ -944,10 +945,10 @@ fn a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was() {
     assert_eq!(question.depends_on, None);
     assert_eq!(waiting(&store), [(corrected.clone(), false, true, None)]);
 
-    let dropped = store.drop_in_question(&corrected).unwrap();
+    let dropped = store.drop_save(&corrected).unwrap();
     assert!(dropped.in_question.is_empty(), "{dropped:?}");
     assert!(waiting(&store).is_empty());
-    store.drop_in_question(&corrected).unwrap_err();
+    store.drop_save(&corrected).unwrap_err();
 }
 
 /// Two saves in question that the application fails at both: a replay stops
@@ -978,12 +979,15 @@ fn two_failing_saves_in_question_are_each_dropped() {
         assert_eq!(replayed.unwrap_err(), failed(Some(save), failing));
     }
 
-    let dropped = store.drop_in_question(&logged).unwrap();
+    let dropped = store.drop_save(&logged).unwrap();
     assert_eq!(dropped.in_question, std::slice::from_ref(&other));
     let spelled = serde_json::to_value(&dropped).unwrap();
-    assert_eq!(spelled, json!({ "in_question": [other] }));
+    assert_eq!(
+        spelled,
+        json!({ "in_question": [other], "to_be_tried": [] })
+    );
     assert_eq!(waiting(&store), [(other.clone(), false, true, None)]);
-    let dropped = store.drop_in_question(&other).unwrap();
+    let dropped = store.drop_save(&other).unwrap();
     assert!(dropped.in_question.is_empty(), "{dropped:?}");
     assert!(waiting(&store).is_empty());
     assert_eq!(store.commit().unwrap(), shown);
@@ -1064,13 +1068,17 @@ fn a_deletion_behind_a_save_in_question_kept_deletes_its_record() {
 }
 
 /// The log in question dropped: the deletion behind it is left to be tried,
-/// and the next replay finds it comes to nothing with no save in question
-/// before it, and drops it.
+/// and the drop answers it among the saves still to be tried, for the
+/// application to replay at once (git-data-store#26). That replay finds it
+/// comes to nothing with no save in question before it, and drops it, so
+/// the log made again afterwards is not deleted by it.
 #[test]
-fn a_deletion_behind_a_save_in_question_dropped_comes_to_nothing_at_the_next_replay() {
+fn a_deletion_behind_a_save_in_question_dropped_is_answered_to_be_tried_and_goes_at_the_next_replay(
+) {
     let (server, store, _root, elsewhere, logged, deletion) = a_deletion_behind_a_log_in_question();
-    let dropped = store.drop_in_question(&logged).unwrap();
+    let dropped = store.drop_save(&logged).unwrap();
     assert!(dropped.in_question.is_empty(), "{dropped:?}");
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&deletion));
     assert_eq!(waiting(&store), [(deletion, false, false, None)]);
 
     let app = Logbook::default();
@@ -1081,6 +1089,12 @@ fn a_deletion_behind_a_save_in_question_dropped_comes_to_nothing_at_the_next_rep
     assert!(waiting(&store).is_empty());
     assert_eq!(server.head(), elsewhere, "nothing was sent");
     assert_eq!(landings(&store, "f1"), None);
+
+    kept(&store, log("f1", 1));
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert_eq!(subjects(&server, &elsewhere), "f1");
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
 }
 
 /// A save that comes to nothing with no save in question before it is
@@ -1619,15 +1633,34 @@ fn a_save_to_be_tried_that_fails_is_dropped_by_its_id() {
     );
 
     app.asked.borrow_mut().clear();
-    let dropped = store.drop_in_question(&id).unwrap();
+    let dropped = store.drop_save(&id).unwrap();
     assert!(dropped.in_question.is_empty(), "{dropped:?}");
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&other));
     assert!(app.asked.borrow().is_empty(), "no save was tried");
     assert_eq!(waiting(&store), [(other, false, false, None)]);
     assert_eq!(server.head(), elsewhere);
-    store.drop_in_question(&id).unwrap_err();
+    store.drop_save(&id).unwrap_err();
 
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
     assert!(replayed.not_sent.is_none() && replayed.in_question.is_empty());
     assert_eq!(subjects(&server, &elsewhere), "Log f2");
     assert!(waiting(&store).is_empty());
+}
+
+/// A save on the branch (one with a commit) is not dropped: the drop is
+/// refused, and nothing is written. `start_again` first makes it to be tried
+/// (git-data-store#26).
+#[test]
+fn a_save_on_the_branch_is_refused_by_a_drop() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let shown = store.commit().unwrap();
+    let file = waiting_file(&root);
+
+    let error = store.drop_save(&logged).unwrap_err();
+    assert!(error.why().contains("on the branch"), "{error}");
+    assert_eq!(waiting(&store), [(logged, true, false, None)]);
+    assert_eq!(waiting_file(&root), file);
+    assert_eq!(store.commit().unwrap(), shown);
 }
