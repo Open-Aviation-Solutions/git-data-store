@@ -463,18 +463,20 @@ impl GitStore {
                     save: id.clone(),
                     commit: commit.to_string(),
                 };
-                // Kept in place of a save in question, it carries on that one's
-                // commits.
+                // Kept in place of a save in question, it notes the commits that
+                // carried that one apart from its own.
                 let answered = before
                     .iter()
-                    .find(|save| Some(save.id.as_str()) == answering);
-                let mut commits = answered.map_or_else(Vec::new, |save| save.commits.clone());
-                commits.push(commit.to_string());
+                    .find(|save| Some(save.id.as_str()) == answering)
+                    .map_or_else(Vec::new, |save| {
+                        [save.answered.as_slice(), &save.commits].concat()
+                    });
                 kept.push(Entry {
                     id,
                     saved: now.into(),
                     commit: Some(commit.to_string()),
-                    commits,
+                    commits: vec![commit.to_string()],
+                    answered,
                     read_at: Some(read_at.to_string()),
                     intent,
                     in_question: false,
@@ -856,8 +858,9 @@ impl GitStore {
     }
 }
 
-/// A save in question before the one being asked about: its id, and the
-/// first of the commits that have carried it.
+/// A save in question before the one being asked about: its id, and its
+/// first commit, the first of its own `commits` (for an answer, its own and
+/// not the answered save's, as in 0.5).
 struct Earlier {
     id: String,
     first: Option<String>,

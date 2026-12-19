@@ -120,13 +120,18 @@ pub(crate) struct Entry {
     pub saved: Saved,
     /// Its commit here, or none while it is in question or to be tried.
     pub commit: Option<String>,
-    /// Every commit that has carried it, oldest first: its first, each a
-    /// replay or an answer in another's place made of it again, and, for a
-    /// save kept in place of one in question, that one's before them. Kept
-    /// where the commit is no longer on the branch, or not here at all (after
-    /// a `replace`). A save kept by version 2 has its first commit and the one
+    /// Every commit that has carried it, oldest first: its first, then each a
+    /// replay or an answer in another's place made of it again. Kept where the
+    /// commit is no longer on the branch, or not here at all (after a
+    /// `replace`). A save kept by version 2 has its first commit and the one
     /// it has now (`from_version_2`). Came in version 3.
     pub commits: Vec<String>,
+    /// For a save kept in place of one in question (an answer), the commits
+    /// that carried that one, oldest first: its own `answered`, then its
+    /// `commits`. Apart from `commits`, so that the first of those is still
+    /// the save's own. None for any other, and for a save kept by version 2,
+    /// which did not note them. Came in version 3.
+    pub answered: Vec<String>,
     /// The commit it was read at: the one the person was shown when they made
     /// it. None for a save kept by version 1, which did not note it: its base
     /// is unknown, and none is worked out for it (decided on git-data-store#10).
@@ -284,7 +289,7 @@ fn from_version_1(record: &mut serde_json::Value) {
 /// Version 2's file as version 3: each save keeps its id, which was its
 /// first commit's, and the commits that have carried it are that one and the
 /// one it has now, if it has another. Those a replay made between the two,
-/// and those of a save it was kept in place of, were not noted.
+/// and those of a save it was kept in place of (`answered`), were not noted.
 fn from_version_2(record: &mut serde_json::Value) {
     each_save(record, &mut |save| {
         let mut commits: Vec<serde_json::Value> = Vec::new();
@@ -297,6 +302,10 @@ fn from_version_2(record: &mut serde_json::Value) {
             }
         }
         save.insert("commits".to_string(), commits.into());
+        save.insert(
+            "answered".to_string(),
+            Vec::<serde_json::Value>::new().into(),
+        );
     });
 }
 
@@ -439,6 +448,7 @@ mod tests {
         let journal = record.journal.unwrap();
         let carried = journal.carried.unwrap();
         let saves = [record.saves, journal.undo.unwrap(), carried.undo.unwrap()].concat();
+        assert!(saves.iter().all(|s| s.answered.is_empty()));
         let found: Vec<_> = saves.iter().map(|s| (&*s.id, s.commits.clone())).collect();
         let commits = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         assert_eq!(

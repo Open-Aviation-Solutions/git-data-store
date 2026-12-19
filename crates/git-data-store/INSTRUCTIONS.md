@@ -224,6 +224,7 @@ file, not the application's records:
     { "id": "<the store's own for it, tied to no commit>", "saved": { "seconds": 1765800000, "offset": 36000 },
       "commit": "<its commit here, or null while it is in question or to be tried>",
       "commits": ["<each commit that has carried it, oldest first>"],
+      "answered": ["<for an answer, each commit that carried the save it answered>"],
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>" }
@@ -242,19 +243,21 @@ own; one written by a later version is refused, and never written over. Version 
 `intent`, and it has no `read_at`, so what it was read at is not known. None is worked out
 from the commit its own was made on (decided on git-data-store#10, answer 2). Version 2 to 3
 (git-data-store#29): each save keeps its id, which was its first commit's, and the commits that
-have carried it are that one and the one it has now, where it has another; those a replay made
-between the two, and those of a save it was kept in place of, were not noted, and are not
-worked out. **A save's id is the store's own from version 3** (`waiting::new_id`), made when it
+have carried it are that one and the one it has now, where it has another, and it has no
+`answered`; those a replay made between the two, and those of a save it was kept in place of,
+were not noted, and are not worked out. **A save's id is the store's own from version 3** (`waiting::new_id`), made when it
 is first kept and tied to no commit, so it stays the same when a replay commits the save again
 or puts it in question, and after a `replace`; one made by 0.6.0 is 32 hexadecimal digits, so
 not taken for a commit's id. Before, it was its first commit's, which a replay, an answer and
 a `replace` left behind (git-data-store#27). **`commits` notes every commit that has carried
-the save**, oldest first: its first, each a replay or an answer in another's place made of it
-again, and, for a save kept in place of one in question (`in_place_of`), that one's before
-them, as the answer is a save with a new id carrying on the one it answers. They stay noted
-where the commit is no longer on the branch, or no longer here (after a `replace`). Nothing
-reads them yet but `depends_on` (below), which takes the first: they are there for telling
-which save another was read over, the rest of git-data-store#29. A save is a
+the save**, oldest first: its first, then each a replay or an answer in another's place made of
+it again. **`answered`**, for a save kept in place of one in question (`in_place_of`), notes
+the commits that carried that one (its `answered`, then its `commits`), as the answer is a save
+with a new id carrying on the one it answers; it is kept apart so that the first of `commits`
+is still the save's own. Both stay noted where the commit is no longer on the branch, or no
+longer here (after a `replace`). Nothing reads them yet but `depends_on` (below), which takes
+the first of `commits`, the save's own first commit as in 0.5: they are there for telling which
+save another was read over, the rest of git-data-store#29. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save before it is in question). **A save to be tried is tried at the next answer or replay**, not
@@ -362,8 +365,8 @@ are the crate's.
   `read_at` are never written.
 - **`depends_on`, by path** (git-data-store#12's answers): the application's `Question`
   names the path of the record it is about (`path`), and a save put in question names the
-  nearest save in question before it whose first commit (the first of its `commits`: for a
-  save kept in place of another, that one's) wrote or deleted the file at
+  nearest save in question before it whose first commit (the first of its `commits`: for an
+  answer, its own, not the answered save's) wrote or deleted the file at
   that path. Where that commit is not here (after a `replace`), or the question names no
   path, it names none. It is worked out again each time.
 - **The safety net** (ADR 0001, section 2; pilot-training#29, answer 8): a `Keep` without
