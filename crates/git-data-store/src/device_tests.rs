@@ -98,7 +98,7 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     // Nothing waits, and nothing is kept beside it.
     assert_eq!(store.waiting().unwrap(), Waiting::default());
     assert!(store.start_again().unwrap().is_empty());
-    let again = store.drop_in_question(None, &first.save, &NeverAsked);
+    let again = store.drop_save(&first.save);
     assert!(again.is_err());
     assert_eq!(beside(root.path()), ["copy"]);
 

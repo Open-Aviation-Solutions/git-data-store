@@ -296,8 +296,9 @@ lost (pilot-logbook#425).
 `GitStore::replay_apart` is the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md),
 section 3, with its own `driver::Replay`: the application is given a save's intent, the files at
 its `read_at` (none where that commit is not here) and the files at the tip being built, and
-answers `Keep`, `Nothing` or `Ask(Question)`. It took the place of 0.3.0's `GitStore::replay`,
-its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are the crate's.
+answers `Keep`, `Nothing`, `Ask(Question)` or `Failed(why)`. It took the place of 0.3.0's
+`GitStore::replay`, its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names
+are the crate's.
 
 - **A push in doubt is settled first**, by `send`: taken or `MovedOn`, the replay goes on. One
   still in doubt after the refresh (the server's branch is back where the push would move it
@@ -318,8 +319,9 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
   there what it would change: a deletion of a record that a save in question makes finds
   nothing there, and, dropped, the record would be back once the person kept that save. So it
   stays to be tried (no commit, not in question, nobody asked), and is tried again at the
-  next replay and after every answer: with the save before it kept it deletes the record, and
-  with that one dropped it comes to nothing again, and goes. Holding only a save read over
+  next replay and after every answer in another's place: with the save before it kept it
+  deletes the record, and with that one dropped it comes to nothing again at the next replay,
+  and goes. Holding only a save read over
   the one in question can't be told reliably while a save's id is its first commit (a replay
   commits it again, an answer in its place gives it a new id, a `replace` loses the commit),
   so the precise rule waits for git-data-store#29 (0.6.0). **The cost, known**: a held save is
@@ -358,6 +360,25 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
 - **A refusal and a failure are told apart** (`save::commit_or_refused`): a changeset, a
   message or an author the store refuses is a `Refused` question; the disk or the copy failing
   is an error, which stops the replay, and nobody is asked.
+- **A replay the application could not make stops the call, and nothing more changes**
+  (git-data-store#26): `Replayed::Failed`, with why (the records as they are could not be
+  read, or the intent is of a version the application does not read), is no question, as no
+  answer of the person's changes it. `try_on` answers it as `Error::ReplayFailed`, with why
+  and the id of the save that failed (`save`), before anything is written, as a failure of
+  the disk is: the round writes nothing, so no save is kept, dropped, put in question or sent
+  by it, those tried before it included, the branch does not move, and the next replay tries
+  them all again (`a_replay_that_fails_apart_after_saves_that_fit_changes_nothing`).
+  `ReplayedApart` does not carry it: the call answers the error alone. **What it leaves
+  written**: the round's refresh, before it, is a write of its own, as above, so what it
+  fetched stays noted (when, the server's ref, the saves it found sent), while the saves,
+  `backed_up`, the branch and the server are as they were; and **what an earlier round of
+  the same call wrote stands** (a round on `MovedOn`): the branch and the saves are as that
+  round left them, and the host reads `waiting` after the error, which holds each save in
+  question (`a_replay_that_fails_in_a_second_round_leaves_what_the_first_wrote`). The call is
+  not made one write. **Known, and left**: while the failure lasts, why the other saves are
+  in question is not answered, as the error comes alone and `waiting.json` keeps no question.
+  Nothing is lost: the questions come back with the next replay once the failure is gone, and
+  an application can ask its own `Replay` again meanwhile.
 - **A `Question` is spelled one way for a host** (ADR 0001, sections 4 and 5): `kind` in lower
   case, `why`, `path`, `fields`, `read_at` and `depends_on`, null where there are none. Each
   field is `field` (its keys from the record down, `[]` for the whole), `was`, `yours` and
@@ -365,8 +386,8 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
   place of `was` where its base can't be read.
 - **What a host passes on is spelled one way** (ADR 0001, section 5): a `Question` and an
   `InQuestion` (`save` and `question`), what became of a save put on the tip (`Saved`:
-  `{"kept": {"save", "commit"}}`, `"nothing"` or `{"asked": <question>}`), and the saves
-  waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
+  `{"kept": {"save", "commit"}}`, `"nothing"` or `{"asked": <question>}`), what a drop came
+  to (`Dropped`: `{"in_question": [<id>, …], "to_be_tried": [<id>, …]}`), and the saves waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
   none), through serde (`a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host`).
   `Put` and `ReplayedApart` are not: their `not_sent` is an `Error`, which a host words.
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
@@ -395,8 +416,40 @@ and `not_sent` says why).
   cautions is this too. The application is given the intent it replaces, so that it can keep
   the ids that one made, and answers the new one's; the new save carries the commit the panel
   was showing. Asked about, nothing is written, and the save in question stays as it was.
-- **`drop_in_question`**: an answer that drops it.
-- **After any answer, every save in question, or to be tried, is tried again**, in order, on
+- **`drop_save`** (`drop_in_question` until 0.6.0): an answer that drops a save in question.
+  It also drops a save that is **to be tried** (no commit, not in question), by the id an
+  `Error::ReplayFailed` names, so that one the application fails at every time does not hold
+  every send and every answer for good (git-data-store#26): the person's choice, offered when
+  a send fails on it. A save on the branch (one with a commit) is refused
+  (`a_save_on_the_branch_is_refused_by_a_drop`): one that fails is first made to be tried by
+  `start_again`, which keeps every save.
+- **A drop tries no save** (git-data-store#26, its second review's answers), whichever it
+  drops: it removes the save from `waiting.json`, writes the file alone, and fetches, asks and
+  sends nothing, so it can't fail on another save, and two saves that both fail are each
+  dropped (`two_failing_saves_in_question_are_each_dropped`). It answers `Dropped`: the ids of
+  the saves still in question, and no question, as none was asked; and **the ids of the saves
+  still to be tried, which the application replays as soon as it can**, as after a
+  `start_again` (git-data-store#26, its third review's answers). A save that came to nothing
+  and was held behind the one dropped (git-data-store#27) is among them: left untried, it is
+  tried by the next replay over whatever is there then, and could undo what the person saved
+  meanwhile at the same path. The drop does not remove it itself, as `waiting.json` can't tell
+  a save that came to nothing from one never tried (after a `start_again` or a `replace`), and
+  removing a save never tried loses it; git-data-store#29 notes it in the file, and then the
+  drop removes it. The rest are tried at that replay or an answer in another's place: until
+  then a save that depended on the one dropped is as it was, its `depends_on` naming a save no
+  longer waiting, which an application reads as none
+  (`a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was`,
+  `a_save_to_be_tried_that_fails_is_dropped_by_its_id`,
+  `a_deletion_behind_a_save_in_question_dropped_is_answered_to_be_tried_and_goes_at_the_next_replay`).
+  No save is lost by it.
+- **A replay that fails** (`Replayed::Failed`), of a save arriving, of an answer's new save,
+  or of any save tried again after an answer in its place, is the call's error (`Error::ReplayFailed`,
+  naming the save that failed, or none for a save not kept yet), and nothing is written or
+  sent: nothing is kept, and an answer is not made, its save in
+  question as it was (`a_replay_that_fails_on_arrival_keeps_nothing_and_answers_the_error`,
+  `an_answer_whose_replay_fails_is_not_made`).
+- **After an answer in another's place, every save in question, or to be tried, is tried
+  again**, in order, on
   the tip: one that fits is kept after those on the branch, and the rest are asked about
   again (`Put::in_question`). A save on the branch is never rebuilt by an answer. One that
   now changes nothing is dropped once nothing waits to be sent ahead of it (the push taken,
@@ -404,8 +457,8 @@ and `not_sent` says why).
   logged, the answer still made, and the next replay sent drops it).
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
-  (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing (a drop
-  that releases none) writes the file alone. Dropping the saves that changed nothing, after
+  (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the
+  file alone, as a drop does. Dropping the saves that changed nothing, after
   it, is a write of the file alone too.
 
 ### A record compared three ways (`three_way.rs`, git-data-store#14)
