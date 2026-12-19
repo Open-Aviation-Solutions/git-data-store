@@ -277,9 +277,12 @@ person (pilot-logbook#426). **Which failures leave a doubt** goes by how far the
 (git-data-store#31, ADR 0001 section 3): `protocol::push` answers an error only for a push
 known not to have been taken, one that failed before the pack's request was begun (the
 connection, the certificate, the token, or any status to the request for the refs, a 5xx
-too), or that the server refused (`ng` in its report, git's `ERR` or band 3, or 401 or 403 to
-the pack); anything that failed after the request was begun is `Answer::InDoubt`, and a report
-that does not name the branch is `Unsaid`, in doubt too. A push known not taken puts back the
+too), or before that request had a connection of its own (`Exchange::never_connected`: a
+connection not made, or a certificate that does not hold), or that the server answered with
+401 or 403. Anything else that failed after the request was begun is `Answer::InDoubt`, and a
+report that does not name the branch is `Unsaid`, in doubt too. `ng` in the report is
+`Refused`, and so is a report the server gave up on part-way (git's `ERR`, or band 3) unless
+what came before said `ok`: both are checked against where the server's branch is. A push known not taken puts back the
 `unconfirmed` that was there before it, so a doubt an earlier push left stands. A push that git's wait gave up on may still land, but only while the server's
 branch is at `base`: the push names it as where the branch must be, and is never forced, so
 git refuses it once the branch is anywhere else. So it is cleared by that send's own journal,

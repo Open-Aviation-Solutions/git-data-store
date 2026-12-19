@@ -301,7 +301,8 @@ builds, as saves built again could be sent twice. A push that failed is in doubt
 the server may have taken it, which is judged by how far it got, not by a list of errors
 (added by #31). **No doubt** where it failed before the pack's request was begun (the name not
 found, the connection refused, the certificate not checked, the token refused, or any error
-status, a 5xx among them, when the server's refs were asked for), or where the server refused
+status, a 5xx among them, when the server's refs were asked for), or before that request had a
+connection (one not made, or a certificate that does not hold), or where the server refused
 it: it reported that it did not take the ref, or answered the pack with 401 or 403. **In
 doubt** where the pack's request was begun and no answer of the server's own came: a timeout, a
 connection cut, a 5xx (which may be a proxy's while the server took the push), or an answer

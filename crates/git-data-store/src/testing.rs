@@ -45,6 +45,8 @@ struct Shared {
     before_push: Mutex<Option<Once>>,
     /// What the next push's pack is answered with, in place of git's answer.
     push_status: Mutex<Option<&'static str>>,
+    /// Why the next push's report is given up on, at its end, as band 3.
+    give_up: Mutex<Option<&'static str>>,
     redirect: Mutex<Option<(String, When)>>,
     /// How many bytes the last push was.
     pushed: AtomicUsize,
@@ -90,6 +92,7 @@ impl Server {
                 accept,
                 before_push: Mutex::new(None),
                 push_status: Mutex::new(None),
+                give_up: Mutex::new(None),
                 redirect: Mutex::new(None),
                 pushed: AtomicUsize::new(0),
             }),
@@ -155,6 +158,12 @@ impl Server {
     /// Answer the next push's pack with an HTTP status, and not take it.
     pub fn answer_next_push(&self, status: &'static str) {
         *self.shared.push_status.lock().unwrap() = Some(status);
+    }
+
+    /// Take the next push, and end its report with git's fatal error (band
+    /// 3), after it has said so.
+    pub fn give_up_after_next_report(&self, why: &'static str) {
+        *self.shared.give_up.lock().unwrap() = Some(why);
     }
 
     /// How many bytes the last push was.
@@ -302,6 +311,11 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
         }
     }
 
+    let give_up = match method == "POST" && pushes {
+        true => shared.give_up.lock().unwrap().take(),
+        false => None,
+    };
+
     let mut git = Command::new("git")
         .arg("http-backend")
         .env("GIT_PROJECT_ROOT", shared.root.path())
@@ -330,13 +344,19 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
         .lines()
         .find_map(|l| l.strip_prefix("Status: "))
         .unwrap_or("200 OK");
-    let answer = output.get(end + 4..).unwrap_or_default();
+    let mut answer = output.get(end + 4..).unwrap_or_default().to_vec();
+    if let Some(why) = give_up {
+        // Before the flush that ends it.
+        let at = answer.len().saturating_sub(4);
+        let line = format!("{:04x}\x03{why}", why.len() + 5);
+        answer.splice(at..at, line.into_bytes());
+    }
     let length = answer.len();
     write!(
         out,
         "HTTP/1.1 {status}\r\n{head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
     )?;
-    out.write_all(answer)?;
+    out.write_all(&answer)?;
     out.flush()
 }
 

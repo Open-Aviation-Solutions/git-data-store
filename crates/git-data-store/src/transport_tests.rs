@@ -261,3 +261,42 @@ fn the_store_can_be_used_within_tokio() {
     let commit = runtime.block_on(runtime.spawn(command)).unwrap().unwrap();
     assert_eq!(server.head(), commit);
 }
+
+/// A pack's request that could not connect, as its server's certificate does
+/// not hold there, sent nothing: the push is not in doubt (git-data-store#31).
+/// Each request has a connection of its own here, so the refs are asked for
+/// over one, and the pack sent over another.
+#[test]
+fn a_pack_that_never_connected_is_not_in_doubt() {
+    let (untrusted, _) = tls();
+    let trusted_left = Arc::new(AtomicUsize::new(usize::MAX));
+    let left = trusted_left.clone();
+    let server = Server::start_with(Box::new(move |mut stream| {
+        // The server's connections come one at a time.
+        let trusted = left.load(Ordering::Relaxed);
+        left.store(trusted.saturating_sub(1), Ordering::Relaxed);
+        let config = match trusted {
+            0 => untrusted.clone(),
+            _ => TRUSTED.0.clone(),
+        };
+        let mut connection = ServerConnection::new(config).map_err(io::Error::other)?;
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream)?;
+        }
+        Ok(Box::new(StreamOwned::new(connection, stream)))
+    }));
+    let (store, _root) = fetched(&https(&server));
+    crate::testing::keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    trusted_left.store(1, Ordering::Relaxed);
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(matches!(error, Error::Certificate(_)), "{error:?}");
+    assert!(!store.waiting().unwrap().in_doubt);
+}

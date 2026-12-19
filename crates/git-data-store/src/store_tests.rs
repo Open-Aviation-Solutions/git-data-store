@@ -2323,6 +2323,29 @@ fn an_error_status_to_the_pack_is_in_doubt_unless_it_refuses_the_token() {
     is_the_servers(root.path(), &server);
 }
 
+/// A push the server took, and whose report it then gave up on (band 3), is
+/// taken: what it said first is not thrown away (git-data-store#31).
+#[test]
+fn a_report_given_up_on_after_it_said_taken_is_taken() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    server.give_up_after_next_report("made up: gave up");
+    store.send(MAY_WRITE).unwrap();
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
 /// A device offline when it last sent (the connection refused), whose saves
 /// and copy then come to disagree, starts again (git-data-store#31): the push
 /// is known not to have reached the server, so nothing is in doubt, and the

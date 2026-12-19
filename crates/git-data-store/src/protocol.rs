@@ -22,7 +22,7 @@ use gix_utils::progress::{Count, Id, NestedProgress, Progress as Told, Step, Ste
 
 use crate::pack::{self, Made};
 use crate::repository::{Repository, SHA1};
-use crate::transport::{Connection, Service};
+use crate::transport::{Connection, Exchange, Service};
 use crate::{head, Error, Progress, Result};
 
 /// As much as a line of git's can hold, after its length.
@@ -374,8 +374,10 @@ pub(crate) enum Answer {
 /// Push a commit as the branch, if the server's is still at `base`: the server
 /// is told where it must be, and moves it from there alone. An error is a push
 /// known not to have been taken: one that failed before the pack's request
-/// was begun, or that the server refused (git's `ERR`, or 401 or 403 to the
-/// request). What failed after that is `InDoubt`.
+/// was begun, or before it had a connection, or that the server answered with
+/// 401 or 403. What failed after that is `InDoubt`; a report the server gave
+/// up on part-way (git's `ERR`, or band 3) is `Refused`, unless it had said
+/// that it took the push (git-data-store#31).
 pub(crate) fn push(
     connection: &mut Connection,
     branch: &str,
@@ -390,16 +392,19 @@ pub(crate) fn push(
     if !refs.can("report-status") {
         return Err(not_gits("it would not say whether it took the save"));
     }
-    match post(connection, &refs, branch, base, commit, objects) {
+    let request = connection.send(Service::Push);
+    let never_connected = request.never_connected();
+    match post(request, &refs, branch, base, commit, objects) {
         Ok(answer) => Ok(answer),
-        Err(error @ (Error::NotTaken(_) | Error::TokenRefused(_))) => Err(error),
+        Err(error) if never_connected.load(Ordering::Relaxed) => Err(error),
+        Err(error @ Error::TokenRefused(_)) => Err(error),
         Err(error) => Ok(Answer::InDoubt(error)),
     }
 }
 
 /// The pack's request, and the server's report of it.
 fn post(
-    connection: &Connection,
+    mut request: Exchange,
     refs: &Refs,
     branch: &str,
     base: ObjectId,
@@ -409,7 +414,6 @@ fn post(
     let name = head(branch);
     let banded = refs.can("side-band-64k");
     let bands = if banded { " side-band-64k" } else { "" };
-    let mut request = connection.send(Service::Push);
     write_line(
         &mut request,
         &format!("{base} {commit} {name}\0report-status{bands}"),
@@ -422,21 +426,33 @@ fn post(
     let mut report = Vec::new();
     let mut words = Vec::new();
     let mut answer = BufReader::new(request);
-    if banded {
+    let read = if banded {
         let mut bands = Bands::new(answer);
-        bands.read_to_end(&mut report)?;
+        let read = bands.read_to_end(&mut report);
         words = bands.words;
+        read
     } else {
-        answer.read_to_end(&mut report)?;
-    }
+        answer.read_to_end(&mut report)
+    };
     let words = String::from_utf8_lossy(&words);
-    Ok(match status(&report, &name)? {
-        Some(Ok(())) => Answer::Taken,
-        Some(Err(status)) => Answer::Refused(with_words(status, &words)),
-        None => Answer::Unsaid(with_words(
+    let said = read
+        .map_err(Error::from)
+        .and_then(|_| status(&report, &name));
+    Ok(match said {
+        Ok(Some(Ok(()))) => Answer::Taken,
+        Ok(Some(Err(status))) => Answer::Refused(with_words(status, &words)),
+        Ok(None) => Answer::Unsaid(with_words(
             "the server did not say whether it took the save".to_string(),
             &words,
         )),
+        // It gave up part-way through its report (git's `ERR`, or band 3),
+        // which may already have said that it took the push: where its branch
+        // is then says (`Refused`).
+        Err(Error::NotTaken(why)) => match status(&report, &name) {
+            Ok(Some(Ok(()))) => Answer::Taken,
+            _ => Answer::Refused(with_words(why, &words)),
+        },
+        Err(error) => return Err(error),
     })
 }
 
