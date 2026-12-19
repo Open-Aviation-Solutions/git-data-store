@@ -112,12 +112,14 @@ page's release was tested with, so that cargo has one choice for each crate
   public `keep` (with `Kept`) go; a save arrives through `put`, and one to be tried is tried
   at the next replay or answer. `start_again` stays, as the way out of a disagreement.
   Nothing is removed from the copy's storage, which is now said and tested.
-- **0.5.1**: a save that comes to nothing is not dropped while a save it was read over is in
-  question (git-data-store#27, amending ADR 0001), nor, where that can't be told, while any
-  save before it is: it stays to be tried, and is tried again at the next replay and after
-  every answer, so that a deletion of a record a save in question makes is not lost. Nothing
-  in the API or in `waiting.json` changed. Known: such a save as it arrives is still lost
-  (git-data-store#29).
+- **0.5.1**: a save that comes to nothing is not dropped while any save before it is in
+  question (git-data-store#27, amending ADR 0001): it stays to be tried, and is tried again at
+  the next replay and after every answer, so that a deletion of a record a save in question
+  makes is not lost. Nothing in the API or in `waiting.json` changed. Known: a held deletion
+  deletes a record deleted and made again with the same content while it was held, with no
+  one asked (the cost of holding every such save); and such a save as it arrives is still
+  lost. That, and holding only a save read over the one in question, are git-data-store#29
+  (0.6.0).
 
 ## Releasing
 

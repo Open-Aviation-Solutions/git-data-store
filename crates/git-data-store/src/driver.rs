@@ -20,11 +20,9 @@ use crate::files::file_at;
 use crate::save;
 use crate::waiting::{self, Entry, Writer};
 use crate::{
-    commit_id, journal, move_refs, reached, show_here, started_at, step, Changeset, Comparison,
-    Error, FieldClash, Files, GitStore, Result, Saves,
+    commit_id, journal, move_refs, show_here, started_at, step, Changeset, Comparison, Error,
+    FieldClash, Files, GitStore, Result, Saves,
 };
-
-use std::collections::BTreeSet;
 
 use gix_hash::ObjectId;
 use serde::Serialize;
@@ -73,9 +71,9 @@ pub enum Replayed {
     },
     /// What it asked is there already, or it changes nothing. It is dropped
     /// once the push is taken, as that may be so only because of saves before
-    /// it not yet sent, and only if it was not read over a save now in
-    /// question, which, kept, may put there what it would change (a deletion
-    /// of the record that save makes): until then it is to be tried.
+    /// it not yet sent, and only while no save before it is in question, as
+    /// that one, kept, may put there what it would change (a deletion of the
+    /// record it makes): until then it is to be tried.
     Nothing,
     /// The person is to be asked: the save is in question.
     Ask(Question),
@@ -307,7 +305,7 @@ impl GitStore {
     /// to be tried again; then, with any kept, send. Those tried again that
     /// changed nothing are dropped once nothing waits to be sent: not before,
     /// as they may be there only because of saves ahead of them not yet sent;
-    /// nor while a save they were read over is in question (`drop_nothing`).
+    /// nor while a save before them is in question (`drop_nothing`).
     fn answering(
         &self,
         token: Option<&str>,
@@ -612,7 +610,7 @@ impl GitStore {
         };
         let not_sent = self.send(token).err();
         // Not before: they may be there only because of saves sent with it.
-        // Nor those read over a save in question (`drop_nothing`).
+        // Nor those with a save in question before them (`drop_nothing`).
         // The push was taken: a failure here is logged, not answered, so that
         // the questions of the round are still shown. The saves that changed
         // nothing wait, to be tried, and are dropped by the next replay sent.
@@ -634,33 +632,29 @@ impl GitStore {
 
     /// Drop the saves named in `nothing` that are still to be tried (no
     /// commit, and not in question), once nothing waits to be sent ahead of
-    /// them, with the copy held: but not one read over a save now in question
-    /// (git-data-store#27), which, kept, may yet put there what it would
-    /// change, as a deletion of the record that save makes. That one stays to
-    /// be tried, and is tried again at the next answer or replay. With none
-    /// left waiting, the server held everything at `held_at`, or else when it
-    /// was last fetched.
+    /// them, with the copy held: but not one with a save in question before
+    /// it, which may yet put there what it would change (git-data-store#27).
+    /// That one stays to be tried, and is tried again at the next answer or
+    /// replay. Any save in question before it holds it, whichever record
+    /// either is about: holding only one read over the save in question can't
+    /// be told while a save's id is its first commit, and waits for
+    /// git-data-store#29. The cost, known: tried later, a held deletion
+    /// deletes a record deleted and made again with the same content
+    /// meanwhile, with no one asked. With none left waiting, the server held everything at
+    /// `held_at`, or else when it was last fetched.
     fn drop_nothing(&self, nothing: &[String], held_at: Option<i64>) -> Result<()> {
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
         saves.settled()?;
         let record = &mut saves.record;
-        let in_question = record.saves.iter().filter(|save| save.in_question);
-        let in_question: BTreeSet<_> = in_question.filter_map(|save| commit_id(&save.id)).collect();
-        let mut held = BTreeSet::new();
         let mut behind_a_question = false;
-        for save in &record.saves {
-            behind_a_question |= save.in_question;
-            let to_drop = save.commit.is_none() && !save.in_question && nothing.contains(&save.id);
-            if to_drop && read_over(&repo, save, &in_question, behind_a_question)? {
-                held.insert(save.id.clone());
-            }
-        }
         record.saves.retain(|save| {
-            save.commit.is_some()
+            let stays = save.commit.is_some()
                 || save.in_question
-                || held.contains(&save.id)
-                || !nothing.contains(&save.id)
+                || behind_a_question
+                || !nothing.contains(&save.id);
+            behind_a_question |= save.in_question;
+            stays
         });
         if record.saves.is_empty() {
             record.backed_up = record.backed_up.max(held_at.or(record.fetched));
@@ -763,26 +757,6 @@ fn asked(
         }
     }
     Ok(question)
-}
-
-/// Whether a save was read over one of the saves now in question: its
-/// `read_at` is, or is after, the first commit (the id) of one of them, as a
-/// deletion of the record that save makes must have been read. Where that
-/// can't be told (no `read_at`, or one not here, as after a `replace`), it
-/// is taken to be, if a save before it is in question (`behind_a_question`):
-/// a deletion lost without a word is worse than one tried again later.
-fn read_over(
-    repo: &Repository,
-    save: &Entry,
-    in_question: &BTreeSet<ObjectId>,
-    behind_a_question: bool,
-) -> Result<bool> {
-    match save.read_at.as_deref().and_then(commit_id) {
-        Some(read_at) if repo.has_commit(read_at)? => {
-            Ok(!reached(repo, read_at, in_question, None)?.is_empty())
-        }
-        _ => Ok(behind_a_question),
-    }
 }
 
 /// Whether a save's first commit (its id) wrote or deleted the file at

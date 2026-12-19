@@ -253,8 +253,8 @@ fn a_correction_behind_a_log_changed_in_question_is_asked_about() {
 }
 
 /// A save about another record is sent past one in question. One whose
-/// record is there already, read over the save in question, is not dropped
-/// while that one is in question (git-data-store#27): it waits, to be tried.
+/// record is there already is not dropped while a save before it is in
+/// question (git-data-store#27): it waits, to be tried.
 #[test]
 fn a_save_about_another_record_is_sent_past_one_in_question() {
     let server = Server::start();
@@ -1017,9 +1017,9 @@ fn a_deletion_behind_a_save_in_question_dropped_comes_to_nothing_and_goes() {
     assert_eq!(landings(&store, "f1"), None);
 }
 
-/// A save that comes to nothing with no save in question before it (and so
-/// read over none) is dropped once the push is taken, as before
-/// git-data-store#27, though a save after it is in question.
+/// A save that comes to nothing with no save in question before it is
+/// dropped once the push is taken, as before git-data-store#27, though a save
+/// after it is in question.
 #[test]
 fn a_save_that_comes_to_nothing_before_any_in_question_is_dropped() {
     let server = Server::start();
@@ -1041,27 +1041,32 @@ fn a_save_that_comes_to_nothing_before_any_in_question_is_dropped() {
     assert_eq!(waiting(&store), [(logged, false, true, None)]);
 }
 
-/// A deletion read before the save in question was made (of another record,
-/// read at the server's commit), which another device's deletion leaves with
-/// nothing to do, is dropped once the push is taken, though a save before it
-/// is in question. So when that device makes the record again, and the save
-/// in question is then kept, the deletion is not tried over it: nothing
-/// deletes the new record unasked.
+/// Confirm a log's cautions, answering it in its place.
+fn confirming(intent: &str) -> String {
+    let mut intent: Value = serde_json::from_str(intent).unwrap();
+    intent["confirmed"] = json!(true);
+    intent.to_string()
+}
+
+/// A log kept by a replay, its commit made again on a new tip, and the push
+/// refused; then deleted, read over that new commit, not over the log's
+/// first (its id). Put in question by the next replay, the log holds the
+/// deletion, which waits, to be tried; kept, the deletion deletes it.
 #[test]
-fn a_save_read_before_the_one_in_question_was_made_is_dropped() {
+fn a_deletion_read_over_a_save_committed_again_by_a_replay_is_held() {
     let server = Server::start();
     let (store, _root) = fetched(&server.url());
-    Server::change(&server.repo(), &[(&path("f2"), r#"{"landings":2}"#)]);
-    refresh(&store).unwrap();
-    let read_at = store.commit().unwrap();
     let logged = kept(&store, log("f1", 1));
-    let save = Changeset {
-        deletes: vec![path("f2")],
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        contended: Some(&server),
         ..Default::default()
     };
-    let intent = json!({ "delete": "f2" }).to_string();
-    keep(&store, None, &save, "f2", &intent, Some(&read_at)).unwrap();
-    delete_elsewhere(&server.repo(), &path("f2"));
+    let replayed = store.replay_apart(MAY_WRITE, 1, &app).unwrap();
+    assert!(matches!(replayed.not_sent, Some(Error::MovedOn(_))));
+    let again = store.commit().unwrap();
+    assert_ne!(again, logged, "its commit made again");
+    let deletion = deleted(&store, "f1");
 
     let app = Logbook {
         cautions: BTreeSet::from(["f1"]),
@@ -1069,35 +1074,86 @@ fn a_save_read_before_the_one_in_question_was_made_is_dropped() {
     };
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
     assert!(replayed.not_sent.is_none(), "{replayed:?}");
-    assert_eq!(app.asked.borrow().len(), 2);
-    assert_eq!(waiting(&store), [(logged, false, true, None)]);
+    assert_eq!(replayed.in_question.len(), 1);
+    assert_eq!(
+        waiting(&store),
+        [
+            (logged.clone(), false, true, None),
+            (deletion, false, false, None)
+        ]
+    );
 
-    // Made again elsewhere, as it was; then the log fits.
-    let elsewhere = Server::change(&server.repo(), &[(&path("f2"), r#"{"landings":2}"#)]);
-    let app = Logbook::default();
-    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
-    assert!(replayed.not_sent.is_none(), "{replayed:?}");
-    assert!(replayed.in_question.is_empty(), "{replayed:?}");
-    assert_eq!(subjects(&server, &elsewhere), "Log f1");
-    assert_eq!(landings(&store, "f2"), Some(json!({ "landings": 2 })));
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nDelete f1");
+    assert_eq!(landings(&store, "f1"), None);
     assert!(waiting(&store).is_empty());
 }
 
-/// A save that comes to nothing behind one in question, read at a commit
-/// that is not here (as after a `replace`), can't be told not to have been
-/// read over it: it is held, to be tried.
+/// A log in question answered in its place, as it was, with no server: a
+/// save with a new id, and the deletion behind it kept over it. Put in
+/// question again by the next replay, the answer holds the deletion, which
+/// was read over the log's first commit, not the answer's: it waits, to be
+/// tried; and the answer kept, it deletes the log.
 #[test]
-fn a_save_whose_read_at_cannot_be_read_is_held_behind_one_in_question() {
+fn a_deletion_behind_a_save_answered_in_its_place_is_held() {
+    let (server, store, _root, _, logged, deletion) = a_deletion_behind_a_log_in_question();
+    let shown = store.commit().unwrap();
+    let as_it_was = |intent: &str| intent.to_string();
+    let put = store.in_place_of(None, &logged, Some(&shown), as_it_was, &Logbook::default());
+    let Saved::Kept { save: answer, .. } = put.unwrap().saved else {
+        panic!("not kept");
+    };
+    assert_ne!(answer, logged, "a new id");
+    let both = [
+        (answer.clone(), true, false, None),
+        (deletion.clone(), true, false, None),
+    ];
+    assert_eq!(waiting(&store), both);
+    Server::move_on(&server.repo());
+
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert_eq!(replayed.in_question.len(), 1);
+    assert_eq!(
+        waiting(&store),
+        [
+            (answer.clone(), false, true, None),
+            (deletion, false, false, None)
+        ]
+    );
+
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    let put = store.in_place_of(Some(MAY_WRITE), &answer, Some(&shown), confirming, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nDelete f1");
+    assert_eq!(landings(&store, "f1"), None);
+    assert!(waiting(&store).is_empty());
+}
+
+/// The cost of holding, as it is known (git-data-store#27): a deletion of
+/// another record, held behind a save in question as another device deleted
+/// that record too, is tried again once the save is kept. Meanwhile that
+/// device made the record again with the same content: the deletion, compared
+/// by content, finds it as it read it, and deletes it, with no one asked.
+#[test]
+fn a_deletion_held_deletes_a_record_made_again_with_the_same_content() {
     let server = Server::start();
     let (store, _root) = fetched(&server.url());
+    Server::change(&server.repo(), &[(&path("f2"), r#"{"landings":2}"#)]);
+    refresh(&store).unwrap();
     let logged = kept(&store, log("f1", 1));
-    let nowhere = "0123456789abcdef0123456789abcdef01234567";
-    let save = writes(&[(&path("f3"), r#"{"landings":3}"#)]);
-    let intent = log("f3", 3).to_string();
-    let unknown = keep(&store, None, &save, "f3", &intent, Some(nowhere));
-    let unknown = unknown.unwrap().save;
-    // Another device sent f3 already, as it was.
-    Server::change(&server.repo(), &[(&path("f3"), r#"{"landings":3}"#)]);
+    let deletion = deleted(&store, "f2");
+    delete_elsewhere(&server.repo(), &path("f2"));
 
     let app = Logbook {
         cautions: BTreeSet::from(["f1"]),
@@ -1108,8 +1164,18 @@ fn a_save_whose_read_at_cannot_be_read_is_held_behind_one_in_question() {
     assert_eq!(app.asked.borrow().len(), 2);
     assert_eq!(
         waiting(&store),
-        [(logged, false, true, None), (unknown, false, false, None)]
+        [(logged, false, true, None), (deletion, false, false, None)]
     );
+
+    // Made again elsewhere, as it was; then the log fits.
+    let elsewhere = Server::change(&server.repo(), &[(&path("f2"), r#"{"landings":2}"#)]);
+    let app = Logbook::default();
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert!(replayed.in_question.is_empty(), "{replayed:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nDelete f2");
+    assert_eq!(landings(&store, "f2"), None, "deleted, unasked");
+    assert!(waiting(&store).is_empty());
 }
 
 /// Delete a file on the server's branch, as another device would.
