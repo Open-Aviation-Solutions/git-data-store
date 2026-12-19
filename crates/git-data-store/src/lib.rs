@@ -47,7 +47,8 @@ use gix_hash::ObjectId;
 
 pub use changeset::{Changeset, StoredFile};
 pub use driver::{
-    InQuestion, Put, Question, QuestionKind, Replay, Replayed, ReplayedApart, Saved, REPLAY_ROUNDS,
+    Dropped, InQuestion, Put, Question, QuestionKind, Replay, Replayed, ReplayedApart, Saved,
+    REPLAY_ROUNDS,
 };
 pub use error::Error;
 pub use files::Files;

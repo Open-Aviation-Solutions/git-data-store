@@ -907,10 +907,12 @@ fn a_save_in_question_that_changes_nothing_after_an_answer_is_dropped_once_sent(
     assert!(waiting.backed_up >= waiting.fetched, "{waiting:?}");
 }
 
-/// A save in question dropped: the one that depended on it is tried again,
-/// and still asked about, now depending on none.
+/// A save in question dropped: no save is tried, and the drop answers the
+/// ids still in question. The one that depended on it is left as it was,
+/// naming the save dropped, until the next replay asks about it again,
+/// depending on none (git-data-store#26).
 #[test]
-fn a_save_in_question_dropped_has_the_rest_tried_again() {
+fn a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was() {
     let server = Server::start();
     let (store, _root) = fetched(&server.url());
     let logged = kept(&store, log("f1", 1));
@@ -920,23 +922,72 @@ fn a_save_in_question_dropped_has_the_rest_tried_again() {
         cautions: BTreeSet::from(["f1"]),
         ..Default::default()
     };
-    store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 2);
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
     app.asked.borrow_mut().clear();
 
-    let put = store.drop_in_question(None, &logged, &app).unwrap();
-    assert_eq!(put.saved, Saved::Nothing);
-    assert!(put.not_sent.is_none(), "nothing kept, nothing to send");
-    assert_eq!(app.asked.borrow().len(), 1);
-    let [InQuestion { save, question }] = &put.in_question[..] else {
-        panic!("{put:?}");
+    let dropped = store.drop_in_question(&logged).unwrap();
+    assert_eq!(dropped.in_question, std::slice::from_ref(&corrected));
+    assert!(app.asked.borrow().is_empty(), "no save was tried");
+    let depending = (corrected.clone(), false, true, Some(logged.clone()));
+    assert_eq!(waiting(&store), [depending]);
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(server.head(), elsewhere);
+
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let [InQuestion { save, question }] = &replayed.in_question[..] else {
+        panic!("{replayed:?}");
     };
     assert_eq!((save, question.kind), (&corrected, QuestionKind::Gone));
     assert_eq!(question.depends_on, None);
     assert_eq!(waiting(&store), [(corrected.clone(), false, true, None)]);
 
-    store.drop_in_question(None, &corrected, &app).unwrap();
+    let dropped = store.drop_in_question(&corrected).unwrap();
+    assert!(dropped.in_question.is_empty(), "{dropped:?}");
     assert!(waiting(&store).is_empty());
-    store.drop_in_question(None, &corrected, &app).unwrap_err();
+    store.drop_in_question(&corrected).unwrap_err();
+}
+
+/// Two saves in question that the application fails at both: a replay stops
+/// on either, but each is dropped, as a drop tries no other save
+/// (git-data-store#26).
+#[test]
+fn two_failing_saves_in_question_are_each_dropped() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 2));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1", "f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 2);
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    for (failing, save) in [("f1", &logged), ("f2", &other)] {
+        let app = Logbook {
+            cautions: BTreeSet::from(["f1", "f2"]),
+            failing: Some(failing),
+            ..Default::default()
+        };
+        let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+        assert_eq!(replayed.unwrap_err(), failed(Some(save), failing));
+    }
+
+    let dropped = store.drop_in_question(&logged).unwrap();
+    assert_eq!(dropped.in_question, std::slice::from_ref(&other));
+    let spelled = serde_json::to_value(&dropped).unwrap();
+    assert_eq!(spelled, json!({ "in_question": [other] }));
+    assert_eq!(waiting(&store), [(other.clone(), false, true, None)]);
+    let dropped = store.drop_in_question(&other).unwrap();
+    assert!(dropped.in_question.is_empty(), "{dropped:?}");
+    assert!(waiting(&store).is_empty());
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(server.head(), elsewhere, "nothing was sent");
 }
 
 /// A log made offline and then deleted, the log put in question by a replay
@@ -1012,18 +1063,20 @@ fn a_deletion_behind_a_save_in_question_kept_deletes_its_record() {
     assert!(waiting(&store).is_empty());
 }
 
-/// The log in question dropped: the deletion behind it, tried again, comes
-/// to nothing with no save in question before it, and goes.
+/// The log in question dropped: the deletion behind it is left to be tried,
+/// and the next replay finds it comes to nothing with no save in question
+/// before it, and drops it.
 #[test]
-fn a_deletion_behind_a_save_in_question_dropped_comes_to_nothing_and_goes() {
-    let (server, store, _root, elsewhere, logged, _) = a_deletion_behind_a_log_in_question();
+fn a_deletion_behind_a_save_in_question_dropped_comes_to_nothing_at_the_next_replay() {
+    let (server, store, _root, elsewhere, logged, deletion) = a_deletion_behind_a_log_in_question();
+    let dropped = store.drop_in_question(&logged).unwrap();
+    assert!(dropped.in_question.is_empty(), "{dropped:?}");
+    assert_eq!(waiting(&store), [(deletion, false, false, None)]);
+
     let app = Logbook::default();
-    let put = store
-        .drop_in_question(Some(MAY_WRITE), &logged, &app)
-        .unwrap();
-    assert_eq!(put.saved, Saved::Nothing);
-    assert!(put.not_sent.is_none(), "{put:?}");
-    assert!(put.in_question.is_empty(), "{put:?}");
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert!(replayed.in_question.is_empty(), "{replayed:?}");
     assert_eq!(app.asked.borrow().len(), 1);
     assert!(waiting(&store).is_empty());
     assert_eq!(server.head(), elsewhere, "nothing was sent");
@@ -1439,8 +1492,8 @@ fn a_replay_that_fails_apart_after_saves_that_fit_changes_nothing() {
     assert_eq!(store.commit().unwrap(), server.head());
 }
 
-/// An answer whose replay fails is not made: of the new save, or of a save
-/// tried again after it, in its place or dropping it. The save in question
+/// An answer in its place whose replay fails is not made: of the new save, or
+/// of a save tried again after it. The save in question
 /// stays as it was, and nothing is written or sent. With the failure gone,
 /// the answer is made, and every save sent (git-data-store#26).
 #[test]
@@ -1475,14 +1528,6 @@ fn an_answer_whose_replay_fails_is_not_made() {
         assert_eq!(put.unwrap_err(), why, "in place of, {failing} failing");
         as_it_was(&format!("in place of, {failing} failing"));
     }
-    let app = Logbook {
-        failing: Some("f2"),
-        ..Default::default()
-    };
-    let dropped = store.drop_in_question(Some(MAY_WRITE), &logged, &app);
-    assert_eq!(dropped.unwrap_err(), failed(Some(&other), "f2"));
-    as_it_was("dropped");
-
     let app = Logbook::default();
     let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
     let put = put.unwrap();
@@ -1574,13 +1619,12 @@ fn a_save_to_be_tried_that_fails_is_dropped_by_its_id() {
     );
 
     app.asked.borrow_mut().clear();
-    let dropped = store.drop_in_question(Some(MAY_WRITE), &id, &app).unwrap();
-    assert_eq!(dropped.saved, Saved::Nothing);
-    assert!(dropped.in_question.is_empty() && dropped.not_sent.is_none());
+    let dropped = store.drop_in_question(&id).unwrap();
+    assert!(dropped.in_question.is_empty(), "{dropped:?}");
     assert!(app.asked.borrow().is_empty(), "no save was tried");
     assert_eq!(waiting(&store), [(other, false, false, None)]);
     assert_eq!(server.head(), elsewhere);
-    store.drop_in_question(None, &id, &app).unwrap_err();
+    store.drop_in_question(&id).unwrap_err();
 
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
     assert!(replayed.not_sent.is_none() && replayed.in_question.is_empty());

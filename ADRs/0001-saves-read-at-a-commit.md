@@ -12,9 +12,11 @@ them, and from #21, were made as it was accepted (#15). Amended on 19 December 2
 deciding which rule): a save that comes to nothing is not dropped while any save before it is
 in question, as a deletion of a record a save in question makes was lost so. The paragraphs it
 changed say what they said before. Amended on 19 December 2026 by #26 (for 0.6.0), from its
-"Answers (2026-12-19)" and "Answers (2026-12-19), the review's four points": a replay the
-application could not make (`Replayed::Failed`) stops the call, and nothing more changes; the
-paragraphs it added say so.
+"Answers (2026-12-19)", "Answers (2026-12-19), the review's four points" and "Answers
+(2026-12-19), the second review": a replay the application could not make
+(`Replayed::Failed`) stops the call, and nothing more changes; and a drop tries no save. The
+paragraphs it added say so, and the one it changed ("A save in question keeps back only what
+depends on it") says what it said before.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -311,10 +313,17 @@ What follows:
   as it left them, and the call answers the error alone, with no result beside it. The host
   reads `waiting` after it, which holds each save in question; the call is not made one write
   (decided on #26: a failure in a later round needs another device to push records this app
-  can't read between two rounds). **A save that fails every time can be let go**: the person
-  may drop a save to be tried by the id the error names (`drop_in_question`, which tries no
-  save to do so), so that it does not hold every send and answer; a save on the branch is
-  first made to be tried by `start_again`, which keeps every save.
+  can't read between two rounds). **Known, and left**: while the failure lasts, why the other
+  saves are in question is not answered, as the error comes alone and `waiting.json` keeps no
+  question. Nothing is lost: the questions come back with the next replay once the failure is
+  gone, and an application can ask its own `Replay` again meanwhile. **A save that fails every
+  time can be let go**: the person may drop a save to be tried by the id the error names
+  (`drop_in_question`), so that it does not hold every send and answer; a save on the branch
+  is first made to be tried by `start_again`, which keeps every save. **A drop tries no save**
+  (#26, its second review's answers), whether the save is in question or to be tried: it
+  removes the save and writes `waiting.json` alone, so it can't fail on another save, and two
+  saves that both fail can each be dropped. It answers the ids of the saves still in
+  question, and no question, as none is asked.
 - **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
   again" goes, and with it the need for an application to plan the waiting saves over the
   files on every read. A read is the branch's commit. A save **to be tried** has no commit
@@ -335,7 +344,11 @@ What follows:
 - **A save in question keeps back only what depends on it** (decided by the owner, answer
   4). A later save about another record fits and is sent. One that corrects a record the save
   in question would have made finds nothing there and is asked about, marked as depending on
-  the earlier one (`depends_on`). After any answer, every save in question is tried again.
+  the earlier one (`depends_on`). After an answer in another's place, every save in question
+  is tried again. After a drop none is (#26; until then a drop tried them all again too): a
+  save that depended on the one dropped is left as it was, its `depends_on` naming a save no
+  longer waiting, which an application reads as none, and is asked again at the next replay
+  or answer in another's place. No save is lost by it.
   **A save that comes to nothing is not dropped while any save before it is in question**
   (#27, its answers of 19 December 2026; added then, and before it such a save was dropped
   once the push was taken, whatever was in question). A deletion of a record that a save in
@@ -343,8 +356,8 @@ What follows:
   once the person kept the save that made it, and nothing would say so. It stays to be tried,
   the state that exists (no commit, not in question, so nobody is asked about it, and
   `waiting` lists it as any save to be tried), and is tried again at the next replay and
-  after every answer: with the save before it kept it deletes the record, and with that one
-  dropped it comes to nothing again, and goes. It holds for any save that comes to nothing,
+  after every answer in another's place: with the save before it kept it deletes the record,
+  and with that one dropped it comes to nothing again at the next replay, and goes. It holds for any save that comes to nothing,
   behind any save in question, whichever record either is about: the store can't tell a
   deletion from another save. Holding only a save read over the one in question can't be told
   in 0.5: a save's id is its first commit, a replay that keeps it commits it again and an
@@ -367,7 +380,8 @@ What follows:
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer
-  is the same call, in place of the save in question, or a drop.
+  is the same call, in place of the save in question. A drop is not (#26): it removes the save
+  and tries none.
 - **An answer needs no server.** Nothing in it fetches: it is a commit here, sent with the
   rest.
 - **Why a save is in question is kept nowhere.** It is what `Replay::replay` answers for it
