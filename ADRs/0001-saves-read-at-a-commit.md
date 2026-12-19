@@ -1,12 +1,13 @@
 # 0001: A save is read at a commit, and replayed as a three-way comparison
 
-**Status:** Proposed. The direction and each point marked "decided by the owner" are the
+**Status:** Accepted on 19 December 2026, built in #11 to #15 and released as 0.5.0. The direction and each point marked "decided by the owner" are the
 owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7850434525)
 on pilot-training#29, to [the proposal](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7838755444)
 there, whose design this records. The points marked "decided by the owner on #10" are the
 owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/10#issuecomment-7852567038)
-on #10, to the questions its review raised. It is accepted when it is built and released as
-0.5.0 (#15). Nothing here is built yet.
+on #10, to the questions its review raised. Those marked "decided by the owner on #12" or
+"on #13" are the owner's answers of 18 December 2026 on those issues, and the changes from
+them, and from #21, were made as it was accepted (#15).
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -24,7 +25,9 @@ longer fits is **in question** (not `held`); a question is **answered** (`answer
 kept. Unchanged: `waiting`, `send`, `in_doubt`, `disagreement`, `MovedOn`, `drop`,
 `in_place_of`, `cautions`, and `was`, `asked` and `now` for the three sides of the
 comparison. `keep` becomes internal to the driver; `start_again` stays, as the way out of
-a disagreement alone.
+a disagreement alone. `answer` (with `drop` and `in_place_of`) is the application's word,
+and the concept's; the store's calls are `put`, `in_place_of` and `drop_in_question`
+(decided by the owner on #13), as a call named `drop` would read as Rust's destructor.
 
 ## Context
 
@@ -171,8 +174,9 @@ pub trait Replay {
 }
 
 pub enum Replayed {
-    /// It fits: what to write, and the commit's message.
-    Keep { changeset: Changeset, message: String },
+    /// It fits: what to write, the commit's message, and whether the use case
+    /// compared what it writes (the safety net, below).
+    Keep { changeset: Changeset, message: String, compared: Option<Comparison> },
     /// What it asked is there already, or changes nothing. Dropped once sent.
     Nothing,
     /// The person is asked: fields that clash, cautions to confirm, or a refusal
@@ -190,7 +194,7 @@ let was = match was_files {
     None => Base::Unknown,                  // `read_at` can't be read
     Some(files) => match view(files, key) { // as the person saw it
         None => Base::Absent,
-        Some(record) => Base::Record(record),
+        Some(record) => Base::Present(record),
     },
 };
 let now = view(now_files, key); // as it is
@@ -263,8 +267,10 @@ The store's principle that one step shows a change holds for the replay as a who
    and the files at the tip being built. `Keep` makes a commit on that tip, on no ref.
    `Nothing` is noted, to be dropped once the push is taken (as in 0.3.0, and for the same
    reason). `Ask` puts the save in question, and **the next save is still tried**.
-3. In one journaled write: the saves as they now stand, the server's ref, then the branch to
-   the new tip.
+3. In two journaled writes (decided by the owner on #12): first the refresh's own, which
+   moves the server's ref and leaves what is shown alone, as an ordinary refresh does while
+   saves wait; then the replay's, which writes the saves as they now stand and the server's
+   ref, then moves the branch to the new tip. Only the second moves the branch.
 4. Push, naming where the server's branch must still be. On `MovedOn`, go round again, up to
    the limit.
 
@@ -281,8 +287,10 @@ What follows:
   there" only because of waiting saves ahead of it not yet sent; a replace leaves the saves it
   keeps with no commit; and a save whose commit is not in the copy (a `waiting.json` newer
   than the copy) waits for the next refresh, as now; if the server lacks it, it is then to be
-  tried. A save to be tried is not shown among the records. It is tried at the store's next
-  operation, which needs no server.
+  tried. A save to be tried is not shown among the records. It is tried at the next answer
+  or replay, not at the store's next operation of any kind: arriving (`put`) tries no other
+  save (decided by the owner on #13). So after a replace or a `start_again`, an application
+  replays at once (`replay_apart`).
 - **A save's intent and `read_at` never change.** A replay is a pure function of them and of
   what is there, so any round can be run again, and nothing records which round's answer
   stands. An application migrates an intent on every read and never writes it back (decided
@@ -291,7 +299,10 @@ What follows:
   4). A later save about another record fits and is sent. One that corrects a record the save
   in question would have made finds nothing there and is asked about, marked as depending on
   the earlier one (`depends_on`). After any answer, every save in question is tried again.
-  Dependence is found by the comparison, not assumed from the order. This replaces "hold
+  Dependence is found by the comparison, not assumed from the order, and is marked by the
+  path its question names (decided by the owner on #12): a save put in question depends on
+  the nearest earlier save in question whose first commit wrote or deleted the file at that
+  path, and on none where that commit is not in the copy, or the question names no path. This replaces "hold
   everything after the first", answered "yes, for now" on pilot-logbook#440.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
@@ -318,7 +329,8 @@ store gives it one outline, which every application spells alike:
 ```json
 { "kind": "clash" | "cautions" | "refused" | "gone",
   "why": "<the application's words>",
-  "fields": [ { "field": "landings", "was": 1, "yours": 2, "now": 4 } ],
+  "path": "<the record it is about, if it is about one>",
+  "fields": [ { "field": ["landings"], "was": 1, "yours": 2, "now": 4 } ],
   "read_at": "<the commit this was worked out at>",
   "depends_on": "<an earlier save in question, if there is one>" }
 ```
@@ -390,19 +402,23 @@ For the applications:
 - **Nothing on the server checks the rules.** Anyone who can push can store what the rules
   would refuse. That matters once a school's repository has several writers; a check run by
   the repository's host on each push is the usual answer, and a later issue.
+- **Saves to be tried after a `start_again` with no server.** Until the next replay or
+  answer they are not shown, and a `put` made meanwhile is sent ahead of them (decided by the
+  owner on #15, answer (a)). Nothing is written over silently: they are compared when they
+  are next replayed, and `waiting` still lists them.
 - **Contention.** A replay that keeps meeting `MovedOn` still stops at its limit and waits.
 - **Who made a save.** A commit's author is what the device says it is. Worth its own look
   before training records carry weight.
 
 ## Not yet verified
 
-- None of it is built. What it removes from pilot-logbook is from reading the code, not from
-  removing it.
-- That no object is ever removed from the copy is a reading of `packing.rs` and
-  `start_again`. It is stated in the instructions and tested before the design rests on it
-  (#15).
-- The journal gains one write (the replay's single move) and loses `start_again` as a step of
-  every replay. Each stop point is to be worked through as the store's tests do (#12).
+- The store's part is built (#11 to #15), and no application uses it yet. What it removes
+  from pilot-logbook is from reading the code, not from removing it.
+- That no object is ever removed from the copy, a reading of `packing.rs` and `start_again`,
+  is stated in the store's instructions and tested (#15:
+  `a_commit_off_every_ref_is_still_read_after_packing`).
+- The journal gained the replay's write and lost `start_again` as a step of every replay;
+  each stop point is worked through as the store's tests do (#12).
 - Reading the files at `read_at` and at the tip for each replayed save costs reads; expected
   to be cheaper than planning every save again, unmeasured.
 - pilot-logbook's view of an entry (`entry_to_correct`) and the request of `correct_entry`

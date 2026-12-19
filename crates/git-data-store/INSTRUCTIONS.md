@@ -241,8 +241,12 @@ own; one written by a later version is refused, and never written over. Version 
 from the commit its own was made on (decided on git-data-store#10, answer 2). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
-until its push is taken). `in_question` and
-`depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
+until its push is taken). **A save to be tried is tried at the next answer or replay**, not
+at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
+`start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
+the saves still to be tried and shows them again (git-data-store#15). Until then they are not
+shown, and a `put` made meanwhile is sent ahead of them: a known case, decided on
+git-data-store#15 (answer (a)). `in_question` and `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
 are not there. The saves are in the order they are replayed: the order they were first saved,
 but that one kept in place of a save in question, or one in question that fits once another is
 answered, goes after those on the branch, so that those with commits are in their commits'
@@ -301,8 +305,9 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
   is here (after a `replace`), which no send can settle. The saves are then rebuilt on the
   same commit the push would move the server's branch from, so the server takes one of the
   two at most, and if the old one lands, the next round finds each save there already.
-- **A round**: a refresh (its own journaled write: the saves the server has are sent, and the
-  server's ref moves; the branch does not, while saves wait). Then, from the server's commit,
+- **A round is two journaled writes** (git-data-store#12's answers): first a refresh's own
+  (the saves the server has are sent, and the server's ref moves; the branch does not, while
+  saves wait, so what is shown is left alone). Then, from the server's commit,
   each save in order. One whose commit is on what is being built (nothing changed under it)
   stands, and the application is not asked: so with the server where it was and nothing in
   question or to be tried, a round is a push. `Keep` is a commit on the tip, on no ref,
@@ -311,8 +316,9 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
   next replay sent drops them). `Ask`, a changeset the store refuses (`Refused`), or the
   safety net (below), puts the save in question, and **the next is still tried**. A failure
   of the disk or the copy while a commit is made is not a refusal: it stops the replay, and
-  what is shown stays as it was. Then **one journaled write**: the saves as they stand, the
-  server's ref, the branch to the tip; then the push. Another round on `MovedOn`, up to the
+  what is shown stays as it was. Then **the replay's journaled write**, the only one that
+  moves the branch: the saves as they stand, the server's ref, the branch to the tip; then
+  the push. So one step still shows the change. Another round on `MovedOn`, up to the
   limit.
 - **Every save waiting is tried**, those in question too: a replay is a pure function of the
   intent, `read_at` and what is there, so one in question that fits now is kept. Intents and
@@ -445,9 +451,10 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
   would hand them back to be sent twice. A `MovedOn` does not clear it: the push may have
   landed, and only a refresh says which.
 - A refresh's journal holds what it worked out from what it fetched: the saves the server
-  has (`reached`) are sent, those whose commits were not here and it lacks are to be tried, and the branch moves to the server's only if none still waits on it. The order
-  matters: the other way round, a save replayed and sent, then built on by another
-  device, would be on neither ref, and be sent twice.
+  has (`reached`) are sent, those whose commits were not here and it lacks are to be tried,
+  and the branch moves to the server's only if none still waits on it. The order matters:
+  the other way round, a save replayed and sent, then built on by another device, would be
+  on neither ref, and be sent twice.
 - `replace` with nothing waiting writes the file only after the copy is in place, for when it
   was fetched. A journal the old copy did not finish is settled first, in what the `replace`
   journal leaves, and carried in it: so it is never finished on the new copy, and is put right

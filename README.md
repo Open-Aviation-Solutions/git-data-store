@@ -44,7 +44,12 @@ connected. `0.3.0` adds the replay of saves made offline (`GitStore::replay`):
 each is run again through the application's own use case, over the server's
 newest files, and sent. `0.4.0` folds `git-data-store-changeset`, which held
 the changeset and the patterns apart for code compiled to wasm, back into
-`git-data-store`, and retires it.
+`git-data-store`, and retires it. `0.5.0` replays each save as a three-way
+comparison of what it was read at, what it asked and what is there now
+([ADR 0001](ADRs/0001-saves-read-at-a-commit.md)): saves are built again apart and the
+branch moved once (`replay_apart`), a save arrives and a question is answered through the
+same use case (`put`, `in_place_of`, `drop_in_question`), and 0.3.0's `GitStore::replay`,
+`sent_already` and the public `keep` go.
 
 ## Reporting a problem, and contributing
 
