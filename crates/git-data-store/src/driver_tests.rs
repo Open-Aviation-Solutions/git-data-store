@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::driver::{InQuestion, Put, Question, QuestionKind, Replay, Replayed, Saved};
 use crate::testing::{fetched, git, refresh, stopped_at, when_at, writes, Server, MAY_WRITE};
-use crate::{three_way, Base, Compared, Error, FieldClash, Files, GitStore, REPLAY_ROUNDS};
+use crate::{
+    three_way, Base, Compared, Error, FieldClash, Files, GitStore, InQuestion, Put, Question,
+    QuestionKind, Replay, Replayed, Saved, REPLAY_ROUNDS,
+};
 
 /// A logbook: each log is `logs/<id>.json`, `{"landings": n}`. An intent is
 /// `{"log": id, "landings": n}`, a new log, or `{"correct": id, "landings":
@@ -626,6 +628,70 @@ fn a_question_is_spelled_for_a_host_in_one_outline() {
                 "read_at": "abc",
                 "depends_on": null,
             },
+        })
+    );
+}
+
+/// What a host passes on of a save put on the tip, and of the saves waiting,
+/// is spelled one way, as a question is (above).
+#[test]
+fn a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host() {
+    let kept = Saved::Kept {
+        save: "abc".to_string(),
+        commit: "def".to_string(),
+    };
+    let spelled = |saved: &Saved| serde_json::to_value(saved).unwrap();
+    assert_eq!(
+        spelled(&kept),
+        json!({ "kept": { "save": "abc", "commit": "def" } })
+    );
+    assert_eq!(spelled(&Saved::Nothing), json!("nothing"));
+    let question = Question {
+        kind: QuestionKind::Gone,
+        why: "Deleted elsewhere".to_string(),
+        path: None,
+        fields: Vec::new(),
+        read_at: None,
+        depends_on: None,
+    };
+    let asked = spelled(&Saved::Asked(question.clone()));
+    assert_eq!(
+        asked,
+        json!({ "asked": serde_json::to_value(&question).unwrap() })
+    );
+    assert_eq!(asked["asked"]["kind"], "gone");
+
+    let waiting = crate::Waiting {
+        saves: vec![crate::WaitingSave {
+            id: "abc".to_string(),
+            intent: "{}".to_string(),
+            read_at: None,
+            saved: 1765800000,
+            committed: false,
+            in_question: true,
+            depends_on: Some("def".to_string()),
+        }],
+        fetched: Some(1765800001),
+        backed_up: None,
+        disagreement: None,
+        in_doubt: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&waiting).unwrap(),
+        json!({
+            "saves": [{
+                "id": "abc",
+                "intent": "{}",
+                "read_at": null,
+                "saved": 1765800000,
+                "committed": false,
+                "in_question": true,
+                "depends_on": "def",
+            }],
+            "fetched": 1765800001,
+            "backed_up": null,
+            "disagreement": null,
+            "in_doubt": false,
         })
     );
 }

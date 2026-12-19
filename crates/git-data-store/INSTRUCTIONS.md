@@ -12,9 +12,9 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
-  `src/packing.rs`: packing what saves leave loose. `src/replay.rs`: replaying the saves
-  waiting, as 0.3.0 does. `src/driver.rs`: replaying them apart, and moving the branch once, and putting a save on the tip as it arrives or as an answer
-  (ADR 0001). `src/transport.rs`: how that reaches the
+  `src/packing.rs`: packing what saves leave loose. `src/driver.rs`: replaying the saves
+  waiting apart, and moving the branch once, and putting a save on the tip as it arrives or
+  as an answer (ADR 0001). `src/transport.rs`: how that reaches the
   server.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
   (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
@@ -85,6 +85,17 @@ others are journaled ("A write stopped part-way", below).
 - **Another repository's copy is not read as the settings'**: `read`, `list` and `version` refuse
   it, as `apply` does. With no copy there are no files. A copy started on the device and a
   repository's are never taken for each other (below).
+- **Nothing is removed from the copy's storage.** `start_again` and a replay move refs, a
+  refresh fetches beside what is there, packing keeps every loose object, reachable or not,
+  and there is no garbage collection. So a commit once here is still read by its id
+  (`files_at`) after every ref moved off it, and after packing: one a save made and a replay
+  built again, and one the server's branch had and was put back from by force
+  (`a_commit_off_every_ref_is_still_read_after_packing`). A save's `read_at` rests on it
+  (ADR 0001). **The one exception is a copy fetched again** after damage (`replace`): it
+  holds only what the server sent, so a commit only the old copy had (a save made here, or
+  one the server has since dropped) is gone with it, and `files_at` answers none for it.
+  Keep it so: anything that removed objects (a `gc`, a prune, packing that left out what no
+  ref reaches) would lose what saves were read at.
 - **One process to a directory.** Within it every use of the copy waits for the others
   (`Place::enter`), whichever path it is named by, which is what makes a `.lock` file found
   there one left by a kill, and safe to remove. `changed_elsewhere` does not hold it
@@ -183,11 +194,10 @@ against 41.5 MB (sizes of the files; pilot-logbook#412). Packing took about 70 m
 waiting, and it is shown. `send` pushes every save waiting in one push, forward only.
 `waiting` says what waits, and when the server's branch was last fetched and last held
 everything. `keep` with no token (the application has none: a sign-in ended, or not renewed offline)
-commits here and sends nothing. `sent_already` drops a save to be planned again whose
-records the application found on the server already, by the ids its intent made once
-(pilot-logbook#413): the store
-can't tell that by commits where the server has the save by another, as after a `replace`
-that followed a push in doubt. It writes the file alone, so it needs no journal. `start_again`, after a refresh that found the server's branch elsewhere, drops
+commits here and sends nothing. A save the server has by another commit, as after a
+`replace` that followed a push in doubt, is one the application finds there already when it
+is replayed (`Nothing`, from `three_way`'s `AlreadyThere`), and is dropped once the push is
+taken: 0.4.0's `sent_already` (pilot-logbook#413) went in 0.5.0. `start_again`, after a refresh that found the server's branch elsewhere, drops
 the waiting commits and keeps the saves (but those the server's branch has, as last fetched,
 which were sent), to be planned again by the application from the records then
 shown and kept again by `keep`, naming each. Nothing else moves the branch off commits the
@@ -229,7 +239,7 @@ own; one written by a later version is refused, and never written over. Version 
 from the commit its own was made on (decided on git-data-store#10, answer 2). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
-until its push is taken; for `replay`, it is to be planned again). `in_question` and
+until its push is taken). `in_question` and
 `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
 are not there. The saves are in the order they are replayed: the order they were first saved,
 but that one kept in place of a save in question, or one in question that fits once another is
@@ -246,12 +256,8 @@ between. A `read_at` newer than what the person saw would make a change from els
 seen, the silent overwrite the design exists to stop. With none, it is the commit the branch is at when the save is kept. A save planned
 again keeps the one it was first kept with, and `start_again`, a refresh and a `replace` keep
 it too; it is never worked out again. `files_at` reads the files at a commit, and answers none
-where that commit is not here. Nothing is removed from the copy's storage (`start_again` moves
-refs, and packing keeps every loose object, reachable or not), so a commit once here is still
-read after the branch moved off it, and after packing
-(`the_files_at_a_commit_are_read_after_the_branch_moved_off_it`). A copy fetched again
-(`replace`) holds only what the server sent, so a commit made here, or one the server has since
-dropped, is then none. No file, as with a
+where that commit is not here: as nothing is removed from the copy's storage ("What holds",
+above), that is only after a `replace`, or for a commit never here. No file, as with a
 copy made before saves were kept here, is none waiting. A copy with no
 `refs/remotes/origin/<branch>` is taken to be the server's only if it was made before saves
 were kept here: no save waits, there is no file, and the copy has no `keeps-saves` in it, which
@@ -279,42 +285,13 @@ the person names that repository again. The refusal points to naming it again, n
 out, which an application should let the person do only once they confirm the saves will be
 lost (pilot-logbook#425).
 
-### Replaying them (`replay.rs`, git-data-store#6)
-
-`GitStore::replay` is the loop for an application whose rules run beside the store, as settled
-on pilot-logbook#440 ("The replay loop for several writers"). It refreshes, starts again, has
-the application (`Replay`) run each save's use case again over the files as they then are, in
-order, keeps what each answers, and sends them all in one push. It goes round again only on
-`MovedOn`, up to the number of rounds it is given. **It writes nothing itself**: each step is
-one of the calls above, with its own journal, so stopped anywhere it leaves what they leave,
-and the next replay goes on from it.
-
-- **The first save that no longer fits is held, and every save after it**, which the
-  application is not asked about: each was made over files that had it. Those before it are sent.
-  A save whose changeset the store refuses is held too. The store answers that as it answers
-  a full disk (`Error::Other`), so a save the disk failed is held as well: it still waits, and
-  the next replay asks about it again.
-- **A save with nothing to do is dropped only once the push is taken.** It may have nothing to
-  do because of a save kept before it, which is here alone until then and may be held in the
-  next round.
-- **A push in doubt stops it**, as `start_again` is refused. That is the ordinary case of a
-  save kept with a token while the server could not be reached. `send` settles it, by sending
-  again, so the application sends first; if that succeeds or is `MovedOn`, it replays what
-  still waits, as `send` sends only the saves that are commits here.
-- **A disagreement stops it** before `start_again`, which would drop commits that no save names:
-  that is the person's to decide. Once they have, the application calls `start_again` itself,
-  then `replay`.
-- The copy is held while the application answers for a save, as while `refresh_if` asks, but
-  not between the steps: that one client uses a copy at a time is relied on here too.
-
 ### Replaying them apart (`driver.rs`, git-data-store#12)
 
 `GitStore::replay_apart` is the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md),
 section 3, with its own `driver::Replay`: the application is given a save's intent, the files at
 its `read_at` (none where that commit is not here) and the files at the tip being built, and
-answers `Keep`, `Nothing` or `Ask(Question)`. It stands beside `GitStore::replay`, `start_again`
-and `sent_already`, which stay as they are until git-data-store#15; its names are in the
-`driver` module until then, as the old `Replay` has the crate's.
+answers `Keep`, `Nothing` or `Ask(Question)`. It took the place of 0.3.0's `GitStore::replay`,
+its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are the crate's.
 
 - **A push in doubt is settled first**, by `send`: taken or `MovedOn`, the replay goes on. One
   still in doubt after the refresh (the server's branch is back where the push would move it
@@ -360,6 +337,12 @@ and `sent_already`, which stay as they are until git-data-store#15; its names ar
   field is `field` (its keys from the record down, `[]` for the whole), `was`, `yours` and
   `now`, each left out where there is no such field or record, and `"was_unknown": true` in
   place of `was` where its base can't be read.
+- **What a host passes on is spelled one way** (ADR 0001, section 5): a `Question` and an
+  `InQuestion` (`save` and `question`), what became of a save put on the tip (`Saved`:
+  `{"kept": {"save", "commit"}}`, `"nothing"` or `{"asked": <question>}`), and the saves
+  waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
+  none), through serde (`a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host`).
+  `Put` and `ReplayedApart` are not: their `not_sent` is an `Error`, which a host words.
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
   replay, and a later one asks the application again.
 - Stopped before its write, what is shown is what was before it; after, the next use finishes

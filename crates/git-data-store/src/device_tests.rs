@@ -10,9 +10,7 @@ use std::path::Path;
 use tempfile::tempdir;
 
 use crate::testing::{digits, fetched, git, refresh, stopped_at, store, writes, Server, MAY_WRITE};
-use crate::{
-    forget_copy, Error, Files, GitStore, Replay, Replayed, Settings, Waiting, WaitingSave,
-};
+use crate::{forget_copy, Error, Files, GitStore, Replay, Replayed, Settings, Waiting};
 
 const ALL: &str = "**";
 
@@ -100,7 +98,6 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
     // Nothing waits, and nothing is kept beside it.
     assert_eq!(store.waiting().unwrap(), Waiting::default());
     assert!(store.start_again().unwrap().is_empty());
-    assert!(store.sent_already(&first.save).is_err());
     let again = store.keep(
         None,
         &writes(&[("c.json", "")]),
@@ -140,8 +137,8 @@ fn what_a_copy_started_here_saves_is_packed_now_and_then() {
 struct NeverAsked;
 
 impl Replay for NeverAsked {
-    fn replay(&mut self, _: &Files, save: &WaitingSave) -> Replayed {
-        panic!("asked to replay {save:?}")
+    fn replay(&self, intent: &str, _: Option<&Files>, _: &Files) -> Replayed {
+        panic!("asked to replay {intent:?}")
     }
 }
 
@@ -152,7 +149,7 @@ fn a_store_with_no_repository_asks_no_server() {
     let root = tempdir().unwrap();
     let store = on_device(root.path());
     is_no_repository(store.refresh(MAY_WRITE, &mut |_| {}));
-    is_no_repository(store.replay(MAY_WRITE, 1, &mut NeverAsked));
+    is_no_repository(store.replay_apart(MAY_WRITE, 1, &NeverAsked));
     assert!(beside(root.path()).is_empty());
 
     store.start().unwrap();

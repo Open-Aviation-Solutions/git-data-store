@@ -111,8 +111,7 @@ pub(crate) struct Entry {
     pub id: String,
     /// When it was first saved, as the commit's author date.
     pub saved: Saved,
-    /// Its commit here, or none while it is in question or to be tried (to be
-    /// planned again, for `GitStore::replay`).
+    /// Its commit here, or none while it is in question or to be tried.
     pub commit: Option<String>,
     /// The commit it was read at: the one the person was shown when they made
     /// it. None for a save kept by version 1, which did not note it: its base

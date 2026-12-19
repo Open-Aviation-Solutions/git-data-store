@@ -58,7 +58,7 @@ pub enum Compared {
 /// That a save's use case compared what it changes three ways: given only by
 /// [`three_way`], beside what it answers, so that a use case written without
 /// the comparison can't say it was made. A use case hands it back with what
-/// it keeps (`driver::Replayed::Keep`'s `compared`), so that the driver does
+/// it keeps (`Replayed::Keep`'s `compared`), so that the driver does
 /// not put the save in question for a file changed since it was read (ADR
 /// 0001, section 2, "The safety net").
 ///

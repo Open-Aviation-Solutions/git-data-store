@@ -15,14 +15,13 @@
 
 mod changeset;
 mod copies;
-pub mod driver;
+mod driver;
 mod error;
 mod files;
 mod pack;
 mod packing;
 mod pattern;
 mod protocol;
-mod replay;
 mod repository;
 mod save;
 mod three_way;
@@ -33,8 +32,6 @@ mod waiting;
 mod device_tests;
 #[cfg(test)]
 mod driver_tests;
-#[cfg(test)]
-mod replay_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
@@ -49,10 +46,12 @@ use std::path::Path;
 use gix_hash::ObjectId;
 
 pub use changeset::{Changeset, StoredFile};
+pub use driver::{
+    InQuestion, Put, Question, QuestionKind, Replay, Replayed, ReplayedApart, Saved, REPLAY_ROUNDS,
+};
 pub use error::Error;
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
-pub use replay::{Held, Replay, Replayed, Replays, REPLAY_ROUNDS};
 pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
@@ -92,8 +91,9 @@ pub struct Kept {
     pub not_sent: Option<Error>,
 }
 
-/// What is kept here and not yet on the server.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What is kept here and not yet on the server. Spelled so for a host as
+/// it is here, each field by its name, and null where there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Waiting {
     /// In the order they are replayed: the order they were first saved, but
     /// that a save kept in place of one in question, or one in question that
@@ -117,8 +117,9 @@ pub struct Waiting {
     pub in_doubt: bool,
 }
 
-/// A save kept here and not yet on the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A save kept here and not yet on the server, spelled for a host as
+/// `Waiting` is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitingSave {
     /// The store's name for it, the same as `Kept::save`.
     pub id: String,
@@ -131,8 +132,8 @@ pub struct WaitingSave {
     /// When it was first saved, in seconds since 1970.
     pub saved: i64,
     /// Whether it is a commit here, to be sent. If not, it is in question, or
-    /// to be tried: replayed by `replay_apart`, or for `replay`, planned again
-    /// from the records and kept again by `keep`, naming it.
+    /// to be tried: tried at the next replay (`replay_apart`) or answer, or
+    /// planned again and kept again by `keep`, naming it.
     pub committed: bool,
     /// Whether it is in question: `replay_apart` found that it no longer fits,
     /// and the person is to be asked. It is not shown among the records.
@@ -988,37 +989,6 @@ impl GitStore {
             }
         }
         Ok(record.saves.iter().map(waiting_save).collect())
-    }
-
-    /// A save waiting to be planned again whose records the application found
-    /// on the server already, by the ids it made once (pilot-logbook#413): it
-    /// is dropped, as sent. The store can't tell that by commits where the
-    /// server has the save by another (`replace`, after a push in doubt). One
-    /// that is a commit here is refused: it is sent, or handed back, by its
-    /// commit. With none left waiting, the server held them all when it was
-    /// last fetched.
-    pub fn sent_already(&self, id: &str) -> Result<()> {
-        let _held = self.place.enter();
-        self.is_ours()?;
-        if self.settings.repo_url.is_none() {
-            return Err(Error::Other(format!(
-                "no save {id} is waiting to be planned again"
-            )));
-        }
-        let repo = Repository::open(&self.place.copy)?;
-        let mut saves = self.saves(&repo)?;
-        saves.settled()?;
-        let record = &mut saves.record;
-        let at = record
-            .saves
-            .iter()
-            .position(|save| save.id == id && save.commit.is_none())
-            .ok_or_else(|| Error::Other(format!("no save {id} is waiting to be planned again")))?;
-        record.saves.remove(at);
-        if record.saves.is_empty() {
-            record.backed_up = record.backed_up.max(record.fetched);
-        }
-        record.write(&self.place.waiting)
     }
 
     /// The saves kept here, held together with the copy. A write its journal
