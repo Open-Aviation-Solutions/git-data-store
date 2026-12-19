@@ -361,13 +361,21 @@ pub(crate) enum Answer {
     Taken,
     /// Its branch is not where the save was made, so nothing was sent.
     MovedOn,
-    /// It did not move its branch, or did not say that it did: why, in its
-    /// words. A branch that moved while the push was under way is one reason.
+    /// It did not move its branch: why, in its words. A branch that moved
+    /// while the push was under way is one reason.
     Refused(String),
+    /// It answered, and did not say whether it moved its branch.
+    Unsaid(String),
+    /// The pack's request was begun, and no answer of the server's own came:
+    /// it may have taken the push, or may yet (git-data-store#31).
+    InDoubt(Error),
 }
 
 /// Push a commit as the branch, if the server's is still at `base`: the server
-/// is told where it must be, and moves it from there alone.
+/// is told where it must be, and moves it from there alone. An error is a push
+/// known not to have been taken: one that failed before the pack's request
+/// was begun, or that the server refused (git's `ERR`, or 401 or 403 to the
+/// request). What failed after that is `InDoubt`.
 pub(crate) fn push(
     connection: &mut Connection,
     branch: &str,
@@ -382,6 +390,22 @@ pub(crate) fn push(
     if !refs.can("report-status") {
         return Err(not_gits("it would not say whether it took the save"));
     }
+    match post(connection, &refs, branch, base, commit, objects) {
+        Ok(answer) => Ok(answer),
+        Err(error @ (Error::NotTaken(_) | Error::TokenRefused(_))) => Err(error),
+        Err(error) => Ok(Answer::InDoubt(error)),
+    }
+}
+
+/// The pack's request, and the server's report of it.
+fn post(
+    connection: &Connection,
+    refs: &Refs,
+    branch: &str,
+    base: ObjectId,
+    commit: ObjectId,
+    objects: &[Made],
+) -> Result<Answer> {
     let name = head(branch);
     let banded = refs.can("side-band-64k");
     let bands = if banded { " side-band-64k" } else { "" };
@@ -405,14 +429,20 @@ pub(crate) fn push(
     } else {
         answer.read_to_end(&mut report)?;
     }
+    let words = String::from_utf8_lossy(&words);
     Ok(match status(&report, &name)? {
-        Ok(()) => Answer::Taken,
-        Err(status) => Answer::Refused(with_words(status, &String::from_utf8_lossy(&words))),
+        Some(Ok(())) => Answer::Taken,
+        Some(Err(status)) => Answer::Refused(with_words(status, &words)),
+        None => Answer::Unsaid(with_words(
+            "the server did not say whether it took the save".to_string(),
+            &words,
+        )),
     })
 }
 
-/// What the server's report says of the branch: that it was moved, or why not.
-fn status(mut report: &[u8], name: &str) -> Result<std::result::Result<(), String>> {
+/// What the server's report says of the branch: that it was moved, or why not,
+/// or nothing.
+fn status(mut report: &[u8], name: &str) -> Result<Option<std::result::Result<(), String>>> {
     let mut unpacked = String::new();
     while !report.is_empty() {
         let Some(line) = read_line(&mut report)? else {
@@ -422,20 +452,18 @@ fn status(mut report: &[u8], name: &str) -> Result<std::result::Result<(), Strin
         if let Some(how) = line.strip_prefix("unpack ") {
             unpacked = how.to_string();
         } else if line.strip_prefix("ok ") == Some(name) {
-            return Ok(Ok(()));
+            return Ok(Some(Ok(())));
         } else if let Some(why) = line
             .strip_prefix("ng ")
             .and_then(|rest| rest.strip_prefix(name))
         {
-            return Ok(Err(match unpacked.as_str() {
+            return Ok(Some(Err(match unpacked.as_str() {
                 "ok" => why.trim().to_string(),
                 unpacked => format!("{}; {unpacked}", why.trim()),
-            }));
+            })));
         }
     }
-    Ok(Err(
-        "the server did not say whether it took the save".to_string()
-    ))
+    Ok(None)
 }
 
 /// A refusal with what the server said besides (a hook's reasons), but not how

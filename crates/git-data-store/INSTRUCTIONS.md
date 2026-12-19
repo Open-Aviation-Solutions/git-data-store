@@ -273,7 +273,14 @@ is none, `undo` for any but `keep` (a save put, or an answer) and `replace`, and
 over an unfinished journal. `unconfirmed` is left out when there is none: it is the push a send makes, from
 the server's `base` to its `tip`, written just before it, and `start_again` is refused while it
 is there (pilot-logbook#412); `waiting` says so (`in_doubt`), for the application to tell the
-person (pilot-logbook#426). A push that git's wait gave up on may still land, but only while the server's
+person (pilot-logbook#426). **Which failures leave a doubt** goes by how far the push got
+(git-data-store#31, ADR 0001 section 3): `protocol::push` answers an error only for a push
+known not to have been taken, one that failed before the pack's request was begun (the
+connection, the certificate, the token, or any status to the request for the refs, a 5xx
+too), or that the server refused (`ng` in its report, git's `ERR` or band 3, or 401 or 403 to
+the pack); anything that failed after the request was begun is `Answer::InDoubt`, and a report
+that does not name the branch is `Unsaid`, in doubt too. A push known not taken puts back the
+`unconfirmed` that was there before it, so a doubt an earlier push left stands. A push that git's wait gave up on may still land, but only while the server's
 branch is at `base`: the push names it as where the branch must be, and is never forced, so
 git refuses it once the branch is anywhere else. So it is cleared by that send's own journal,
 by a later send that is taken, and by a refresh, or a fresh copy, that finds the server's

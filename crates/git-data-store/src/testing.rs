@@ -43,6 +43,8 @@ struct Shared {
     root: TempDir,
     accept: Accept,
     before_push: Mutex<Option<Once>>,
+    /// What the next push's pack is answered with, in place of git's answer.
+    push_status: Mutex<Option<&'static str>>,
     redirect: Mutex<Option<(String, When)>>,
     /// How many bytes the last push was.
     pushed: AtomicUsize,
@@ -87,6 +89,7 @@ impl Server {
                 root,
                 accept,
                 before_push: Mutex::new(None),
+                push_status: Mutex::new(None),
                 redirect: Mutex::new(None),
                 pushed: AtomicUsize::new(0),
             }),
@@ -147,6 +150,11 @@ impl Server {
     /// client was told where the branch is, and before git looks at it again.
     pub fn before_next_push(&self, run: impl FnOnce() -> bool + Send + 'static) {
         *self.shared.before_push.lock().unwrap() = Some(Box::new(run));
+    }
+
+    /// Answer the next push's pack with an HTTP status, and not take it.
+    pub fn answer_next_push(&self, status: &'static str) {
+        *self.shared.push_status.lock().unwrap() = Some(status);
     }
 
     /// How many bytes the last push was.
@@ -288,6 +296,9 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
         let run = shared.before_push.lock().unwrap().take();
         if run.is_some_and(|run| !run()) {
             return Ok(());
+        }
+        if let Some(status) = shared.push_status.lock().unwrap().take() {
+            return refuse(out, status, "Made up.");
         }
     }
 
