@@ -84,9 +84,9 @@ pub struct Settings {
 /// it is here, each field by its name, and null where there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Waiting {
-    /// In the order they are replayed: the order they were first saved, but
-    /// that a save kept in place of one in question, or one in question that
-    /// fits once another is answered, goes after those on the branch.
+    /// In the order they are replayed, the order they were tried: the order
+    /// they were first saved, but after an answer in another's place, those
+    /// on the branch, then the answer, then each save tried again after it.
     pub saves: Vec<WaitingSave>,
     /// When the server's branch was last fetched, in seconds since 1970.
     pub fetched: Option<i64>,
@@ -809,6 +809,9 @@ impl GitStore {
             if here(save).is_some() {
                 save.commit = None;
             }
+            // Each is tried again from the server's commit: none has been
+            // tried over it yet (git-data-store#29).
+            save.came_to_nothing = false;
         }
         // The saves first, with the journal, then the branch: a kill between
         // leaves it to the next use, which moves it before anything is read.
@@ -1031,7 +1034,9 @@ impl GitStore {
                 .saves
                 .retain(|save| !save.commit.as_deref().is_some_and(has));
             for save in &mut record.saves {
-                save.commit = None;
+                // None has been tried over the copy fetched again
+                // (git-data-store#29).
+                (save.commit, save.came_to_nothing) = (None, false);
             }
             record.fetched = Some(waiting::now());
             if record.saves.is_empty() {

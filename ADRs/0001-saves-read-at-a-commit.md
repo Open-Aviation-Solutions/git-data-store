@@ -340,8 +340,9 @@ What follows:
   review's answers). **A drop removes what nothing holds any more** (#29, from #26's third
   review): `waiting.json` notes which saves to be tried came to nothing when last tried
   (`came_to_nothing`), as against never tried (after a `start_again` or a `replace`), and a
-  drop removes those with no save in question they were read over and no save still to be
-  sent before them, as the push would have, with nothing tried. Left untried, such a save
+  drop removes those with no save in question they were read over, while no save is still to
+  be sent (one on the branch, or one never tried, the one dropped among them, wherever it is
+  in the list), as the push would have, with nothing tried. Left untried, such a save
   would be tried by a later replay over whatever is there then, and could undo what the
   person saved meanwhile at the same path. A save never tried stays, as removing it would lose
   a real save. (Until #29 the drop removed none of them, and answered them among those still
@@ -391,8 +392,15 @@ What follows:
   is committed again, and after a `replace`. A save about another record, made while that one
   was in question, is dropped as before #27. **Where it can't be told, it is held**, as losing a
   save is worse than trying it late: the save has no `read_at`, or that commit is not in the
-  copy (after a `replace`), or the save in question was kept before 0.6.0, whose commits were
-  not all noted. **What holding costs**: a save held is
+  copy (after a `replace`), or the commits that carried the save in question were not all
+  noted, as it, or a save it answered, was kept before 0.6.0 (`not_all_noted`). **The saves
+  are kept in the order they were tried**, the tip's: after an answer in another's place,
+  those on the branch, then the answer, then each save tried after it, whatever it came to.
+  So the next replay tries each over what it was tried over before, and a save in question is
+  always before a save it holds, as a save is read over only saves already on the tip. (Until
+  #29 a save that fitted after an answer went after every save left in question or
+  to be tried, so a save asked about over it was tried before it at the next replay.) **What
+  holding costs**: a save held is
   tried later, over whatever is there then. One whose record was since changed is asked about.
   One whose record was deleted elsewhere and made again with the same content at the same path
   is carried out with no one asked, as comparing by content gives wherever the two changes

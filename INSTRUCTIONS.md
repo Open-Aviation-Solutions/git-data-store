@@ -146,12 +146,15 @@ page's release was tested with, so that cargo has one choice for each crate
   changed. **Then the rest of git-data-store#29** (amending ADR 0001): a save that came to
   nothing is held only while a save in question **it was read over** waits (its `read_at` has
   a commit that carried that save, its own or the one it answered, at or behind it), and where
-  that can't be told (no `read_at`, its commit not here, or a save in question kept before
-  0.6.0) it is held; one that comes to nothing **as it arrives**, read over a save in
+  that can't be told (no `read_at`, its commit not here, or a save in question whose commits
+  were not all noted, as it, or a save it answered, was kept before 0.6.0: the new
+  `not_all_noted` in `waiting.json`) it is held; one that comes to nothing **as it arrives**, read over a save in
   question, is kept to be tried and answered **`Saved::Held { save }`** (`{"held": {"save"}}`);
   and **a drop removes the saves that came to nothing and that nothing holds any more**, told
-  by each save's new `came_to_nothing` in `waiting.json`, and leaves a save never tried, so
-  `Dropped` no longer answers them among those to be tried. Breaking: a new answer of `Saved`,
+  by each save's new `came_to_nothing` in `waiting.json` (cleared by `start_again` and a
+  `replace`), while no save is still to be sent, and leaves a save never tried, so `Dropped` no
+  longer answers them among those to be tried. After an answer in another's place the saves
+  stay in the order they were tried (the tip's), not with those that fitted after the rest. Breaking: a new answer of `Saved`,
   for an application that matches every answer. Known no more: the arrival case listed in
   0.5.1, and the cost of holding a save about another record behind any save in question.
 

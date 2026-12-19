@@ -228,7 +228,7 @@ file, not the application's records:
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>",
-      "came_to_nothing": false }
+      "came_to_nothing": false, "not_all_noted": false }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -246,7 +246,7 @@ from the commit its own was made on (decided on git-data-store#10, answer 2). Ve
 (git-data-store#29): each save keeps its id, which was its first commit's, and the commits that
 have carried it are that one and the one it has now, where it has another, and it has no
 `answered`; those a replay made between the two, and those of a save it was kept in place of,
-were not noted, and are not worked out. **A save's id is the store's own from version 3** (`waiting::new_id`), made when it
+were not noted, and are not worked out, so each is marked `not_all_noted`. **A save's id is the store's own from version 3** (`waiting::new_id`), made when it
 is first kept and tied to no commit, so it stays the same when a replay commits the save again
 or puts it in question, and after a `replace`; one made by 0.6.0 is 32 hexadecimal digits, so
 not taken for a commit's id. Before, it was its first commit's, which a replay, an answer and
@@ -258,23 +258,32 @@ with a new id carrying on the one it answers; it is kept apart so that the first
 is still the save's own. Both stay noted where the commit is no longer on the branch, or no
 longer here (after a `replace`). `depends_on` (below) takes the first of `commits`, the save's
 own first commit as in 0.5; the hold (below) takes them all, with `answered`, to tell which save
-another was read over (git-data-store#29). A save is a
+another was read over (git-data-store#29). **`not_all_noted`** says that they may not be all:
+the save, or a save it was kept in place of, was kept by version 2. An answer takes it from the
+save it answers, so a save in question that carries on one kept before 0.6.0 holds as that one
+did. It is false where it is not there. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
 **`came_to_nothing`** (git-data-store#29) says that a save to be tried is so because it came to
 nothing when last tried, as against never tried since a `start_again` or a `replace`: a drop
 removes the first once nothing holds it, and leaves the second. It is false for any other, and
-where it is not there (version 2). **A save to be tried is tried at the next answer or replay**, not
+where it is not there (version 2). `start_again` and a `replace` clear it on every save, as none
+has been tried over what they leave. **A save to be tried is tried at the next answer or replay**, not
 at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
 `start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
 the saves still to be tried and shows them again (git-data-store#15). Until then they are not
 shown, and a `put` made meanwhile is sent ahead of them: a known case, decided on
 git-data-store#15 (answer (a)). `in_question` and `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
-are not there. The saves are in the order they are replayed: the order they were first saved,
-but that one kept in place of a save in question, or one in question that fits once another is
-answered, goes after those on the branch, so that those with commits are in their commits'
-order.
+are not there. **The saves are in the order they are replayed, which is the order they were
+tried**, the tip's: the order they were first saved, but after an answer in another's place,
+those on the branch come first, then the answer, then each save tried again after it, in the
+order it was tried, whatever it came to (git-data-store#29). So those with commits are in their
+commits' order, the next replay tries each save over what it was tried over before, and a save
+in question is always before a save it holds, as a save is read over only saves already on the
+tip. (Until then a save that fitted after an answer went after every save left in question or
+to be tried, so one asked about, or that came to nothing, over it was tried before it at the
+next replay, and could be dropped.) A save that arrives held goes last.
 
 **A save is read at a commit** ([ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md)):
 `read_at` is the full id of the commit the person was shown when they made it, which an
@@ -354,8 +363,9 @@ are the crate's.
   (`a_save_that_came_to_nothing_not_read_over_the_save_in_question_is_dropped`). **Where it
   can't be told, it is held**, as losing a save is worse than trying it late: the save has no
   `read_at` (version 1), or that commit is not here (after a `replace`), or the save in
-  question was kept before 0.6.0 (its id a commit's, from `from_version_2`), whose commits
-  were not all noted (`a_save_that_came_to_nothing_behind_one_kept_before_0_6_0_is_held`).
+  question's commits were not all noted (`not_all_noted`: it, or a save it answered, was kept
+  before 0.6.0) (`a_save_that_came_to_nothing_behind_one_kept_before_0_6_0_is_held`,
+  `a_save_that_came_to_nothing_behind_an_answer_to_one_kept_before_0_6_0_is_held`).
   **The cost, known**: a held save is
   tried later over whatever is there then. A record changed meanwhile is asked about, but one
   deleted and made again (here or elsewhere) with the same content at the same path is deleted again
@@ -471,12 +481,16 @@ and `not_sent` says why).
   still to be tried, which the application replays as soon as it can**, as after a
   `start_again` (git-data-store#26, its third review's answers). **What nothing holds any
   more goes with it** (git-data-store#29): a save that came to nothing when last tried
-  (`came_to_nothing`), with no save in question it was read over and no save still to be sent
-  (on the branch, or never tried) before it, is removed too, as the push would have dropped
+  (`came_to_nothing`), with no save in question it was read over, while no save is still to be
+  sent (on the branch, or never tried, the one dropped among them, wherever it is in the list),
+  is removed too, as the push would have dropped
   it, with nothing tried: left untried, it would be tried by a later replay over whatever is
   there then, and could undo what the person saved meanwhile at the same path. A save never
   tried (after a `start_again` or a `replace`) stays, and is answered among those to be tried
   (`a_drop_removes_a_save_that_came_to_nothing_and_leaves_one_never_tried`,
+  `a_drop_leaves_a_save_not_tried_since_the_copy_was_replaced`,
+  `dropping_a_save_never_tried_leaves_one_that_came_to_nothing_after_it`,
+  `a_drop_leaves_a_save_that_came_to_nothing_over_one_not_yet_sent`,
   `a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped`). The rest are tried at that replay or an answer in another's place: until
   then a save that depended on the one dropped is as it was, its `depends_on` naming a save no
   longer waiting, which an application reads as none
@@ -491,8 +505,11 @@ and `not_sent` says why).
   `an_answer_whose_replay_fails_is_not_made`).
 - **After an answer in another's place, every save in question, or to be tried, is tried
   again**, in order, on
-  the tip: one that fits is kept after those on the branch, and the rest are asked about
-  again (`Put::in_question`). A save on the branch is never rebuilt by an answer. One that
+  the tip: one that fits is kept, and the rest are asked about
+  again (`Put::in_question`). They stay in the order they were tried, after those on the
+  branch and the answer, whatever each came to, so that the next replay tries each over what
+  it was tried over here
+  (`a_save_asked_about_after_an_answer_is_tried_after_what_the_answer_kept`). A save on the branch is never rebuilt by an answer. One that
   now changes nothing is dropped once nothing waits to be sent ahead of it (the push taken,
   or none needed), and no save in question it was read over waits, as a replay apart drops one (`drop_nothing`; a failure to drop it is
   logged, the answer still made, and the next replay sent drops it).
