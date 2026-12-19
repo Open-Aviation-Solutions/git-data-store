@@ -71,7 +71,9 @@ pub enum Replayed {
     },
     /// What it asked is there already, or it changes nothing. It is dropped
     /// once the push is taken, as that may be so only because of saves before
-    /// it not yet sent; until then it is to be tried.
+    /// it not yet sent, and only while no save before it is in question, as
+    /// that one, kept, may put there what it would change (a deletion of the
+    /// record it makes): until then it is to be tried.
     Nothing,
     /// The person is to be asked: the save is in question.
     Ask(Question),
@@ -302,7 +304,8 @@ impl GitStore {
     /// with what it says; then, for an answer, try every save in question or
     /// to be tried again; then, with any kept, send. Those tried again that
     /// changed nothing are dropped once nothing waits to be sent: not before,
-    /// as they may be there only because of saves ahead of them not yet sent.
+    /// as they may be there only because of saves ahead of them not yet sent;
+    /// nor while a save before them is in question (`drop_nothing`).
     fn answering(
         &self,
         token: Option<&str>,
@@ -607,6 +610,7 @@ impl GitStore {
         };
         let not_sent = self.send(token).err();
         // Not before: they may be there only because of saves sent with it.
+        // Nor those with a save in question before them (`drop_nothing`).
         // The push was taken: a failure here is logged, not answered, so that
         // the questions of the round are still shown. The saves that changed
         // nothing wait, to be tried, and are dropped by the next replay sent.
@@ -628,15 +632,24 @@ impl GitStore {
 
     /// Drop the saves named in `nothing` that are still to be tried (no
     /// commit, and not in question), once nothing waits to be sent ahead of
-    /// them, with the copy held. With none left waiting, the server held
-    /// everything at `held_at`, or else when it was last fetched.
+    /// them, with the copy held: but not one with a save in question before
+    /// it, which may yet put there what it would change (git-data-store#27).
+    /// That one stays to be tried, and is tried again at the next answer or
+    /// replay. With none left waiting, the server held everything at
+    /// `held_at`, or else when it was last fetched.
     fn drop_nothing(&self, nothing: &[String], held_at: Option<i64>) -> Result<()> {
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
         saves.settled()?;
         let record = &mut saves.record;
+        let mut behind_a_question = false;
         record.saves.retain(|save| {
-            save.commit.is_some() || save.in_question || !nothing.contains(&save.id)
+            let stays = save.commit.is_some()
+                || save.in_question
+                || behind_a_question
+                || !nothing.contains(&save.id);
+            behind_a_question |= save.in_question;
+            stays
         });
         if record.saves.is_empty() {
             record.backed_up = record.backed_up.max(held_at.or(record.fetched));

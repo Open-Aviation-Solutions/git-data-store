@@ -7,7 +7,10 @@ there, whose design this records. The points marked "decided by the owner on #10
 owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/10#issuecomment-7852567038)
 on #10, to the questions its review raised. Those marked "decided by the owner on #12" or
 "on #13" are the owner's answers of 18 December 2026 on those issues, and the changes from
-them, and from #21, were made as it was accepted (#15).
+them, and from #21, were made as it was accepted (#15). Amended on 19 December 2026 by #27
+(released as 0.5.1), from its answers of that day: a save that comes to nothing is not dropped
+while any save before it is in question, as a deletion of a record a save in question makes
+was lost so. The paragraphs it changed say what they said before.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -177,7 +180,9 @@ pub enum Replayed {
     /// It fits: what to write, the commit's message, and whether the use case
     /// compared what it writes (the safety net, below).
     Keep { changeset: Changeset, message: String, compared: Option<Comparison> },
-    /// What it asked is there already, or changes nothing. Dropped once sent.
+    /// What it asked is there already, or changes nothing. Dropped once sent,
+    /// while no save before it is in question (#27; before it, "Dropped once
+    /// sent." alone).
     Nothing,
     /// The person is asked: fields that clash, cautions to confirm, or a refusal
     /// of the rules, in the application's terms.
@@ -266,7 +271,8 @@ The store's principle that one step shows a change holds for the replay as a who
    server has is sent. For the rest, call `Replay::replay` with the files at its `read_at`
    and the files at the tip being built. `Keep` makes a commit on that tip, on no ref.
    `Nothing` is noted, to be dropped once the push is taken (as in 0.3.0, and for the same
-   reason). `Ask` puts the save in question, and **the next save is still tried**.
+   reason), but not while any save before it is in question (#27, below; before it, the
+   sentence ended at "for the same reason"). `Ask` puts the save in question, and **the next save is still tried**.
 3. In two journaled writes (decided by the owner on #12): first the refresh's own, which
    moves the server's ref and leaves what is shown alone, as an ordinary refresh does while
    saves wait; then the replay's, which writes the saves as they now stand and the server's
@@ -299,6 +305,19 @@ What follows:
   4). A later save about another record fits and is sent. One that corrects a record the save
   in question would have made finds nothing there and is asked about, marked as depending on
   the earlier one (`depends_on`). After any answer, every save in question is tried again.
+  **A save that comes to nothing is not dropped while any save before it is in question**
+  (#27, its answers of 19 December 2026; added then, and before it such a save was dropped
+  once the push was taken, whatever was in question). A deletion of a record that a save in
+  question makes finds nothing there, so it is `Nothing`; dropped, the record would be back
+  once the person kept the save that made it, and nothing would say so. It stays to be tried,
+  the state that exists (no commit, not in question, so nobody is asked about it, and
+  `waiting` lists it as any save to be tried), and is tried again at the next replay and
+  after every answer: with the save before it kept it deletes the record, and with that one
+  dropped it comes to nothing again, and goes. It holds for any save that comes to nothing,
+  behind any save in question, whichever record either is about: the store can't tell a
+  deletion from another save, and holding the others loses nothing. Nothing changes in what
+  `Replay` answers (no path on `Nothing`, no `Comparison`), and `waiting.json` gains no state
+  and no version.
   Dependence is found by the comparison, not assumed from the order, and is marked by the
   path its question names (decided by the owner on #12): a save put in question depends on
   the nearest earlier save in question whose first commit wrote or deleted the file at that

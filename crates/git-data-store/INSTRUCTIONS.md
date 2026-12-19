@@ -241,7 +241,7 @@ own; one written by a later version is refused, and never written over. Version 
 from the commit its own was made on (decided on git-data-store#10, answer 2). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
-until its push is taken). **A save to be tried is tried at the next answer or replay**, not
+until its push is taken, or while a save before it is in question). **A save to be tried is tried at the next answer or replay**, not
 at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
 `start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
 the saves still to be tried and shows them again (git-data-store#15). Until then they are not
@@ -313,7 +313,14 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
   question or to be tried, a round is a push. `Keep` is a commit on the tip, on no ref,
   authored when the save was first saved. `Nothing` is to be tried, and dropped once the push
   is taken (a failure to drop them is logged, the round's questions still answered, and the
-  next replay sent drops them). `Ask`, a changeset the store refuses (`Refused`), or the
+  next replay sent drops them): **but not while any save before it is in question**
+  (git-data-store#27), whichever record either is about. Kept, the save in question may put
+  there what it would change: a deletion of a record that a save in question makes finds
+  nothing there, and, dropped, the record would be back once the person kept that save. So it
+  stays to be tried (no commit, not in question, nobody asked), and is tried again at the
+  next replay and after every answer: with the save before it kept it deletes the record, and
+  with that one dropped it comes to nothing again, and goes. Nothing in what `Replay`
+  answers, or in `waiting.json`, changed for it. `Ask`, a changeset the store refuses (`Refused`), or the
   safety net (below), puts the save in question, and **the next is still tried**. A failure
   of the disk or the copy while a commit is made is not a refusal: it stops the replay, and
   what is shown stays as it was. Then **the replay's journaled write**, the only one that
@@ -382,7 +389,7 @@ and `not_sent` says why).
   the tip: one that fits is kept after those on the branch, and the rest are asked about
   again (`Put::in_question`). A save on the branch is never rebuilt by an answer. One that
   now changes nothing is dropped once nothing waits to be sent ahead of it (the push taken,
-  or none needed), as a replay apart drops one (`drop_nothing`; a failure to drop it is
+  or none needed), and no save before it is still in question, as a replay apart drops one (`drop_nothing`; a failure to drop it is
   logged, the answer still made, and the next replay sent drops it).
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
