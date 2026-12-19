@@ -1,6 +1,6 @@
 # 0001: A save is read at a commit, and replayed as a three-way comparison
 
-**Status:** Accepted on 18 December 2026, built in #11 to #15 and released as 0.5.0. The direction and each point marked "decided by the owner" are the
+**Status:** Accepted on 19 December 2026, built in #11 to #15 and released as 0.5.0. The direction and each point marked "decided by the owner" are the
 owner's [answers of 18 December 2026](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7850434525)
 on pilot-training#29, to [the proposal](https://github.com/Open-Aviation-Solutions/pilot-training/issues/29#issuecomment-7838755444)
 there, whose design this records. The points marked "decided by the owner on #10" are the
@@ -289,7 +289,8 @@ What follows:
   than the copy) waits for the next refresh, as now; if the server lacks it, it is then to be
   tried. A save to be tried is not shown among the records. It is tried at the next answer
   or replay, not at the store's next operation of any kind: arriving (`put`) tries no other
-  save (decided by the owner on #13). So after a replace, an application replays at once.
+  save (decided by the owner on #13). So after a replace or a `start_again`, an application
+  replays at once (`replay_apart`).
 - **A save's intent and `read_at` never change.** A replay is a pure function of them and of
   what is there, so any round can be run again, and nothing records which round's answer
   stands. An application migrates an intent on every read and never writes it back (decided
@@ -298,7 +299,10 @@ What follows:
   4). A later save about another record fits and is sent. One that corrects a record the save
   in question would have made finds nothing there and is asked about, marked as depending on
   the earlier one (`depends_on`). After any answer, every save in question is tried again.
-  Dependence is found by the comparison, not assumed from the order. This replaces "hold
+  Dependence is found by the comparison, not assumed from the order, and is marked by the
+  path its question names (decided by the owner on #12): a save put in question depends on
+  the nearest earlier save in question whose first commit wrote or deleted the file at that
+  path, and on none where that commit is not in the copy, or the question names no path. This replaces "hold
   everything after the first", answered "yes, for now" on pilot-logbook#440.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
@@ -398,6 +402,10 @@ For the applications:
 - **Nothing on the server checks the rules.** Anyone who can push can store what the rules
   would refuse. That matters once a school's repository has several writers; a check run by
   the repository's host on each push is the usual answer, and a later issue.
+- **Saves to be tried after a `start_again` with no server.** Until the next replay or
+  answer they are not shown, and a `put` made meanwhile is sent ahead of them (decided by the
+  owner on #15, answer (a)). Nothing is written over silently: they are compared when they
+  are next replayed, and `waiting` still lists them.
 - **Contention.** A replay that keeps meeting `MovedOn` still stops at its limit and waits.
 - **Who made a save.** A commit's author is what the device says it is. Worth its own look
   before training records carry weight.

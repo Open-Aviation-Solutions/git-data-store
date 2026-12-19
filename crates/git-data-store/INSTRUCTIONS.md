@@ -242,9 +242,11 @@ from the commit its own was made on (decided on git-data-store#10, answer 2). A 
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken). **A save to be tried is tried at the next answer or replay**, not
-at the store's next call of any kind: `put` tries no other save. So after a `replace`, an
-application replays at once (`replay_apart`), which tries the saves still to be tried and
-shows them again (git-data-store#15). `in_question` and `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
+at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
+`start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
+the saves still to be tried and shows them again (git-data-store#15). Until then they are not
+shown, and a `put` made meanwhile is sent ahead of them: a known case, decided on
+git-data-store#15 (answer (a)). `in_question` and `depends_on` came in version 2 (git-data-store#12), and are read as false and null where they
 are not there. The saves are in the order they are replayed: the order they were first saved,
 but that one kept in place of a save in question, or one in question that fits once another is
 answered, goes after those on the branch, so that those with commits are in their commits'
