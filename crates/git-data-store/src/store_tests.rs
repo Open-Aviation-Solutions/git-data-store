@@ -1906,7 +1906,7 @@ fn saves_kept_by_a_later_version_are_refused_and_left() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let file = root.path().join("waiting.json");
-    let later = "{\"version\": 3, \"what\": \"is not known\"}";
+    let later = "{\"version\": 4, \"what\": \"is not known\"}";
     fs::write(&file, later).unwrap();
     let error = store.waiting().unwrap_err();
     assert!(error.why().contains("later version"), "{error}");
@@ -2908,10 +2908,10 @@ fn a_commit_off_every_ref_is_still_read_after_packing() {
     }
 }
 
-/// A file of version 1, with a save waiting and one a journal would put
-/// back, is read with no commit read at, and written as version 2.
+/// A file of version 1, with a save waiting, is read with no commit read at,
+/// and written as version 3, the save keeping its id, its first commit's.
 #[test]
-fn a_file_of_version_1_is_read_and_written_as_version_2() {
+fn a_file_of_version_1_is_read_and_written_as_version_3() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let kept = kept_and_known_unsent(&store, &server, "kept.json", "kept");
@@ -2921,6 +2921,8 @@ fn a_file_of_version_1_is_read_and_written_as_version_2() {
     assert!(save.remove("read_at").is_some(), "{save:?}");
     let intent = save.remove("intent").unwrap();
     save.insert("act".into(), intent);
+    assert!(save.remove("commits").is_some(), "{save:?}");
+    save.insert("id".into(), kept.commit.clone().into());
     record["version"] = 1.into();
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
 
@@ -2930,7 +2932,7 @@ fn a_file_of_version_1_is_read_and_written_as_version_2() {
         .map(|s| (&*s.intent, s.read_at.clone()))
         .collect();
     assert_eq!(found, [("kept", None)]);
-    assert_eq!(saves[0].id, kept.save);
+    assert_eq!(saves[0].id, kept.commit);
     keep(
         &store,
         None,
@@ -2941,8 +2943,10 @@ fn a_file_of_version_1_is_read_and_written_as_version_2() {
     )
     .unwrap();
     let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(written["version"], 2);
+    assert_eq!(written["version"], 3);
     let saves = written["saves"].as_array().unwrap();
+    assert_eq!(saves[0]["id"], kept.commit.as_str());
+    assert_eq!(saves[0]["commits"], serde_json::json!([kept.commit]));
     assert_eq!(saves[0]["intent"], "kept");
     assert_eq!(saves[0]["read_at"], serde_json::Value::Null);
     assert!(saves[0].get("act").is_none(), "{written}");

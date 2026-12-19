@@ -754,15 +754,15 @@ fn a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host() {
 }
 
 /// What a save put on the tip came to, for a test that expects it kept: its
-/// name.
+/// commit. Its name is its own, not the commit's.
 fn kept_on_tip(put: crate::Result<Put>) -> String {
     match put.unwrap() {
         Put {
             saved: Saved::Kept { save, commit },
             ..
         } => {
-            assert_eq!(save, commit);
-            save
+            assert_ne!(save, commit);
+            commit
         }
         put => panic!("not kept: {put:?}"),
     }
@@ -811,11 +811,11 @@ fn a_save_read_before_a_change_is_asked_about_on_arrival_with_nothing_kept() {
     assert_eq!(waiting(&store), before);
     assert_eq!(server.head(), first, "nothing was sent");
 
-    let save = kept_on_tip(store.put(Some(MAY_WRITE), &intent, Some(&shown), &app));
+    let commit = kept_on_tip(store.put(Some(MAY_WRITE), &intent, Some(&shown), &app));
     assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
     assert_eq!(subjects(&server, &first), "f1\nf1\nCorrect f1");
     assert!(waiting(&store).is_empty());
-    assert_eq!(store.commit().unwrap(), save);
+    assert_eq!(store.commit().unwrap(), commit);
 }
 
 /// Two logs put in question and a correction of the first: the correction
@@ -1171,6 +1171,123 @@ fn a_deletion_read_over_a_save_committed_again_by_a_replay_is_held() {
     assert_eq!(subjects(&server, &elsewhere), "Log f1\nDelete f1");
     assert_eq!(landings(&store, "f1"), None);
     assert!(waiting(&store).is_empty());
+}
+
+/// Each save's id, the commits that have carried it, and those that carried
+/// the save it answered, as `waiting.json` notes them.
+fn carried(root: &std::path::Path) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let file = std::fs::read(root.join("waiting.json")).unwrap();
+    let record: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(record["version"], 3);
+    let saves = record["saves"].as_array().unwrap().iter();
+    let strings = |value: &Value| {
+        let values = value.as_array().unwrap().iter();
+        values.map(|v| v.as_str().unwrap().to_string()).collect()
+    };
+    saves
+        .map(|save| {
+            (
+                save["id"].as_str().unwrap().to_string(),
+                strings(&save["commits"]),
+                strings(&save["answered"]),
+            )
+        })
+        .collect()
+}
+
+/// A save's id is its own, tied to no commit (git-data-store#29): it stays
+/// the same when a replay commits the save again, and when it is put in
+/// question, and `waiting.json` notes each commit that has carried it. An
+/// answer in its place is a save with a new id, which notes those commits
+/// apart from its own.
+#[test]
+fn a_save_keeps_its_id_and_notes_each_commit_that_carried_it() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let first = store.commit().unwrap();
+    assert_ne!(logged, first, "an id of its own");
+    assert_eq!(
+        carried(root.path()),
+        [(logged.clone(), vec![first.clone()], vec![])]
+    );
+
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        contended: Some(&server),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, 1, &app).unwrap();
+    assert!(matches!(replayed.not_sent, Some(Error::MovedOn(_))));
+    let again = store.commit().unwrap();
+    assert_ne!(again, first, "its commit made again");
+    let both = vec![first.clone(), again.clone()];
+    let as_now = [(logged.clone(), both.clone(), vec![])];
+    assert_eq!(carried(root.path()), as_now);
+
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 1, "{replayed:?}");
+    assert_eq!(waiting(&store), [(logged.clone(), false, true, None)]);
+    assert_eq!(carried(root.path()), as_now);
+
+    let shown = store.commit().unwrap();
+    let put = store.in_place_of(None, &logged, Some(&shown), confirming, &app);
+    let Saved::Kept {
+        save: answer,
+        commit,
+    } = put.unwrap().saved
+    else {
+        panic!("not kept");
+    };
+    assert_ne!(answer, logged, "a new id");
+    assert_ne!(answer, commit, "an id of its own");
+    assert_eq!(carried(root.path()), [(answer, vec![commit], both)]);
+}
+
+/// A save answered in its place by one that writes another record: a save
+/// put in question after it, about that record, depends on the answer, by
+/// the answer's own commit, not the commit of the save it answered, as in
+/// 0.5.
+#[test]
+fn a_save_asked_about_what_an_answer_wrote_depends_on_the_answer() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 1, "{replayed:?}");
+
+    let shown = store.commit().unwrap();
+    let elsewhere = |_: &str| log("f2", 2).to_string();
+    let put = store.in_place_of(None, &logged, Some(&shown), elsewhere, &app);
+    let Saved::Kept { save: answer, .. } = put.unwrap().saved else {
+        panic!("not kept");
+    };
+    let corrected = kept(&store, correct("f2", 3));
+
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    let asked: Vec<_> = replayed
+        .in_question
+        .iter()
+        .map(|q| (&q.save, &q.question.depends_on))
+        .collect();
+    assert_eq!(
+        asked,
+        [(&answer, &None), (&corrected, &Some(answer.clone()))]
+    );
 }
 
 /// A log in question answered in its place, as it was, with no server: a

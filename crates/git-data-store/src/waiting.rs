@@ -11,7 +11,9 @@
 //! copy's refs is first written here as a journal entry, which
 //! `GitStore::saves` finishes or undoes at the next use.
 
+use std::collections::hash_map::RandomState;
 use std::fs::{self, File};
+use std::hash::BuildHasher;
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,8 +25,9 @@ use crate::{Error, Result};
 
 /// The version of the file this writes. One with a later version, written by a
 /// later store, is refused and never written over; an earlier one is read
-/// through its migration here (`from_version_1`), and written as this.
-const VERSION: u32 = 2;
+/// through its migrations here (`from_version_1`, `from_version_2`), and
+/// written as this.
+const VERSION: u32 = 3;
 
 /// The file, as it is kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,12 +111,27 @@ pub(crate) enum Writer {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Entry {
-    /// The store's for it, kept when it is replayed: its first commit's.
+    /// The store's for it, made when it is first kept (`new_id`) and tied to
+    /// no commit, so that it stays the same however often the save is
+    /// committed again. A save kept by version 2 keeps the id it had there,
+    /// its first commit's (`from_version_2`).
     pub id: String,
     /// When it was first saved, as the commit's author date.
     pub saved: Saved,
     /// Its commit here, or none while it is in question or to be tried.
     pub commit: Option<String>,
+    /// Every commit that has carried it, oldest first: its first, then each a
+    /// replay or an answer in another's place made of it again. Kept where the
+    /// commit is no longer on the branch, or not here at all (after a
+    /// `replace`). A save kept by version 2 has its first commit and the one
+    /// it has now (`from_version_2`). Came in version 3.
+    pub commits: Vec<String>,
+    /// For a save kept in place of one in question (an answer), the commits
+    /// that carried that one, oldest first: its own `answered`, then its
+    /// `commits`. Apart from `commits`, so that the first of those is still
+    /// the save's own. None for any other, and for a save kept by version 2,
+    /// which did not note them. Came in version 3.
+    pub answered: Vec<String>,
     /// The commit it was read at: the one the person was shown when they made
     /// it. None for a save kept by version 1, which did not note it: its base
     /// is unknown, and none is worked out for it (decided on git-data-store#10).
@@ -194,6 +212,9 @@ impl Record {
         if version < 2 {
             from_version_1(&mut record);
         }
+        if version < 3 {
+            from_version_2(&mut record);
+        }
         let record: Record = serde_json::from_value(record).map_err(unread)?;
         if same_repository(&record.repository, repository) {
             return Ok(Record {
@@ -256,27 +277,77 @@ impl Record {
 }
 
 /// Version 1's file as version 2: each save's `act` is its `intent`, and it
-/// has no `read_at`. Each save is migrated, those a journal would put back
-/// (`undo`) too, and those of the journal it `carried`.
+/// has no `read_at`.
 fn from_version_1(record: &mut serde_json::Value) {
-    fn saves(saves: Option<&mut serde_json::Value>) {
+    each_save(record, &mut |save| {
+        if let Some(act) = save.remove("act") {
+            save.insert("intent".to_string(), act);
+        }
+    });
+}
+
+/// Version 2's file as version 3: each save keeps its id, which was its
+/// first commit's, and the commits that have carried it are that one and the
+/// one it has now, if it has another. Those a replay made between the two,
+/// and those of a save it was kept in place of (`answered`), were not noted.
+fn from_version_2(record: &mut serde_json::Value) {
+    each_save(record, &mut |save| {
+        let mut commits: Vec<serde_json::Value> = Vec::new();
+        for field in ["id", "commit"] {
+            match save.get(field) {
+                Some(commit) if commit.is_string() && !commits.contains(commit) => {
+                    commits.push(commit.clone())
+                }
+                _ => {}
+            }
+        }
+        save.insert("commits".to_string(), commits.into());
+        save.insert(
+            "answered".to_string(),
+            Vec::<serde_json::Value>::new().into(),
+        );
+    });
+}
+
+/// Do `migrate` to each save of the file: those waiting, those a journal
+/// would put back (`undo`), and those of the journal it `carried`.
+fn each_save(
+    record: &mut serde_json::Value,
+    migrate: &mut impl FnMut(&mut serde_json::Map<String, serde_json::Value>),
+) {
+    fn saves(
+        saves: Option<&mut serde_json::Value>,
+        migrate: &mut impl FnMut(&mut serde_json::Map<String, serde_json::Value>),
+    ) {
         let saves = saves.and_then(serde_json::Value::as_array_mut);
         for save in saves.into_iter().flatten() {
             if let Some(save) = save.as_object_mut() {
-                if let Some(act) = save.remove("act") {
-                    save.insert("intent".to_string(), act);
-                }
+                migrate(save);
             }
         }
     }
-    fn journal(entry: Option<&mut serde_json::Value>) {
-        if let Some(entry) = entry {
-            saves(entry.get_mut("undo"));
-            journal(entry.get_mut("carried"));
+    saves(record.get_mut("saves"), migrate);
+    let mut journal = record.get_mut("journal");
+    while let Some(entry) = journal {
+        saves(entry.get_mut("undo"), migrate);
+        journal = entry.get_mut("carried");
+    }
+}
+
+/// An id for a new save, none of `saves` has: tied to no commit, and in a
+/// shape no commit's id has (32 hexadecimal digits, where a commit's has 40),
+/// so that it is not taken for one. The time it is made, then digits that
+/// differ from one call to the next.
+pub(crate) fn new_id(saves: &[Entry]) -> String {
+    loop {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let nanos = since.map_or(0, |since| since.as_nanos() as u64);
+        let other = RandomState::new().hash_one(nanos);
+        let id = format!("{nanos:016x}{other:016x}");
+        if !saves.iter().any(|save| save.id == id) {
+            return id;
         }
     }
-    saves(record.get_mut("saves"));
-    journal(record.get_mut("journal"));
 }
 
 /// Whether two addresses are of one repository: the same but for the case of
@@ -334,7 +405,7 @@ mod tests {
         let path = root.path().join("waiting.json");
         std::fs::write(&path, file.to_string()).unwrap();
         let record = Record::read(&path, "https://example.com/data").unwrap();
-        assert_eq!(record.version, 2);
+        assert_eq!(record.version, 3);
         let journal = record.journal.unwrap();
         let carried = journal.carried.unwrap();
         let saves = [record.saves, journal.undo.unwrap(), carried.undo.unwrap()].concat();
@@ -343,6 +414,63 @@ mod tests {
             found,
             [("waiting", &None), ("undone", &None), ("carried", &None)]
         );
+    }
+
+    /// Every save of version 2 keeps its id, and has its first commit (the
+    /// id) and the one it has now as the commits that carried it: those
+    /// waiting, and those a journal, or the journal it carried, would put
+    /// back.
+    #[test]
+    fn each_save_of_version_2_keeps_its_id_and_its_commits() {
+        let save = |id: &str, commit: Option<&str>| {
+            serde_json::json!({
+                "id": id, "saved": { "seconds": 1, "offset": 0 }, "commit": commit,
+                "read_at": null, "intent": id, "in_question": commit.is_none(),
+                "depends_on": null
+            })
+        };
+        let file = serde_json::json!({
+            "version": 2, "repository": "https://example.com/data",
+            "fetched": null, "backed_up": null,
+            "saves": [save("on", Some("on")), save("replayed", Some("again"))],
+            "journal": {
+                "write": "replace", "branch": "b", "origin": "o",
+                "undo": [save("in_question", None)],
+                "carried": { "write": "keep", "branch": "b", "origin": "o",
+                             "undo": [save("carried", Some("carried"))] }
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("waiting.json");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let record = Record::read(&path, "https://example.com/data").unwrap();
+        assert_eq!(record.version, 3);
+        let journal = record.journal.unwrap();
+        let carried = journal.carried.unwrap();
+        let saves = [record.saves, journal.undo.unwrap(), carried.undo.unwrap()].concat();
+        assert!(saves.iter().all(|s| s.answered.is_empty()));
+        let found: Vec<_> = saves.iter().map(|s| (&*s.id, s.commits.clone())).collect();
+        let commits = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [
+                ("on", commits(&["on"])),
+                ("replayed", commits(&["replayed", "again"])),
+                ("in_question", commits(&["in_question"])),
+                ("carried", commits(&["carried"])),
+            ]
+        );
+    }
+
+    /// A new save's id is none another has, and is not shaped as a commit's.
+    #[test]
+    fn a_new_id_is_its_own() {
+        let ids: Vec<_> = (0..100).map(|_| super::new_id(&[])).collect();
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+        assert!(ids
+            .iter()
+            .all(|id| id.len() == 32 && crate::commit_id(id).is_none()));
     }
 
     #[test]

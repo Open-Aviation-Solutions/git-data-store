@@ -112,7 +112,9 @@ pub struct Waiting {
 /// `Waiting` is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitingSave {
-    /// The store's name for it, the same as `Saved::Kept`'s `save`.
+    /// The store's name for it, the same as `Saved::Kept`'s `save`: its own,
+    /// tied to no commit, and the same however often it is committed again.
+    /// A save kept before 0.6.0 keeps the name it had, its first commit's.
     pub id: String,
     /// What it asked, as the application gave it to `put`: opaque to the store.
     pub intent: String,

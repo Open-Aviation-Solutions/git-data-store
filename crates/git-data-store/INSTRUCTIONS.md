@@ -216,13 +216,15 @@ file, not the application's records:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "repository": "<the settings' address>",
   "fetched": 1765800000,
   "backed_up": 1765800000,
   "saves": [
-    { "id": "<its first commit's id>", "saved": { "seconds": 1765800000, "offset": 36000 },
+    { "id": "<the store's own for it, tied to no commit>", "saved": { "seconds": 1765800000, "offset": 36000 },
       "commit": "<its commit here, or null while it is in question or to be tried>",
+      "commits": ["<each commit that has carried it, oldest first>"],
+      "answered": ["<for an answer, each commit that carried the save it answered>"],
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>" }
@@ -236,9 +238,26 @@ file, not the application's records:
 Times are in seconds since 1970; `offset` is from UTC, as git keeps it. **A later version reads
 an older one by its `version`**, through a migration it adds to `waiting.rs`, and writes its
 own; one written by a later version is refused, and never written over. Version 1 (0.1.0 to
-0.4.0) is read as version 2 (from 0.5.0) by `from_version_1`: each save's `act` is its
+0.4.0) is read as version 2 (0.5.0 and 0.5.1) by `from_version_1`, and version 2 as version 3
+(from 0.6.0) by `from_version_2`. Version 1 to 2: each save's `act` is its
 `intent`, and it has no `read_at`, so what it was read at is not known. None is worked out
-from the commit its own was made on (decided on git-data-store#10, answer 2). A save is a
+from the commit its own was made on (decided on git-data-store#10, answer 2). Version 2 to 3
+(git-data-store#29): each save keeps its id, which was its first commit's, and the commits that
+have carried it are that one and the one it has now, where it has another, and it has no
+`answered`; those a replay made between the two, and those of a save it was kept in place of,
+were not noted, and are not worked out. **A save's id is the store's own from version 3** (`waiting::new_id`), made when it
+is first kept and tied to no commit, so it stays the same when a replay commits the save again
+or puts it in question, and after a `replace`; one made by 0.6.0 is 32 hexadecimal digits, so
+not taken for a commit's id. Before, it was its first commit's, which a replay, an answer and
+a `replace` left behind (git-data-store#27). **`commits` notes every commit that has carried
+the save**, oldest first: its first, then each a replay or an answer in another's place made of
+it again. **`answered`**, for a save kept in place of one in question (`in_place_of`), notes
+the commits that carried that one (its `answered`, then its `commits`), as the answer is a save
+with a new id carrying on the one it answers; it is kept apart so that the first of `commits`
+is still the save's own. Both stay noted where the commit is no longer on the branch, or no
+longer here (after a `replace`). Nothing reads them yet but `depends_on` (below), which takes
+the first of `commits`, the save's own first commit as in 0.5: they are there for telling which
+save another was read over, the rest of git-data-store#29. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save before it is in question). **A save to be tried is tried at the next answer or replay**, not
@@ -332,9 +351,10 @@ are the crate's.
   next replay and after every answer in another's place: with the save before it kept it
   deletes the record, and with that one dropped it comes to nothing again at the next replay,
   and goes. Holding only a save read over
-  the one in question can't be told reliably while a save's id is its first commit (a replay
-  commits it again, an answer in its place gives it a new id, a `replace` loses the commit),
-  so the precise rule waits for git-data-store#29 (0.6.0). **The cost, known**: a held save is
+  the one in question could not be told while a save's id was its first commit (a replay
+  commits it again, an answer in its place gives it a new id, a `replace` loses the commit);
+  the commits each save notes from `waiting.json` version 3 are what it will be told by, and
+  the precise rule is the rest of git-data-store#29 (0.6.0). **The cost, known**: a held save is
   tried later over whatever is there then. A record changed meanwhile is asked about, but one
   deleted and made again (here or elsewhere) with the same content at the same path is deleted again
   with no one asked
@@ -355,7 +375,8 @@ are the crate's.
   `read_at` are never written.
 - **`depends_on`, by path** (git-data-store#12's answers): the application's `Question`
   names the path of the record it is about (`path`), and a save put in question names the
-  nearest save in question before it whose first commit (its id) wrote or deleted the file at
+  nearest save in question before it whose first commit (the first of its `commits`: for an
+  answer, its own, not the answered save's) wrote or deleted the file at
   that path. Where that commit is not here (after a `replace`), or the question names no
   path, it names none. It is worked out again each time.
 - **The safety net** (ADR 0001, section 2; pilot-training#29, answer 8): a `Keep` without
