@@ -137,7 +137,13 @@ page's release was tested with, so that cargo has one choice for each crate
   application that matches every kind; a new answer of `Replayed`, for one that matches every
   answer; and `drop_in_question(token, save, app)` becomes `drop_save(save)`, takes no token or
   `Replay`, and answers `Dropped`, not `Put`. Known: while a replay fails, why the other saves are in question is not answered.
-  Nothing in `waiting.json` changed.
+  **`waiting.json` is version 3** (git-data-store#29, the first part): each save has an id of
+  the store's own, tied to no commit, `commits`, every commit that has carried it (its first,
+  then each a replay or an answer made of it again), and `answered`, those of the save it was
+  kept in place of. Version 2 is read through `from_version_2`, each save keeping its id, its first
+  commit's; a file of version 3 is refused by 0.5. Breaking: the file, and the id `Saved::Kept`
+  and `WaitingSave` answer for a new save, which is no longer its commit's. Nothing it does
+  changed.
 
 ## Releasing
 

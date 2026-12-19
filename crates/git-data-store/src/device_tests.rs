@@ -66,7 +66,8 @@ fn a_copy_started_here_takes_saves_and_reads_them_back() {
         None,
     )
     .unwrap();
-    assert_eq!((first.not_sent, &first.save), (None, &first.commit));
+    assert!(first.not_sent.is_none());
+    assert_ne!(first.save, first.commit, "an id of its own");
     // A token is not used: there is nowhere to send it.
     let second = keep(
         &store,
