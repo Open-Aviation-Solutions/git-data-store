@@ -296,8 +296,9 @@ lost (pilot-logbook#425).
 `GitStore::replay_apart` is the driver of [ADR 0001](../../ADRs/0001-saves-read-at-a-commit.md),
 section 3, with its own `driver::Replay`: the application is given a save's intent, the files at
 its `read_at` (none where that commit is not here) and the files at the tip being built, and
-answers `Keep`, `Nothing` or `Ask(Question)`. It took the place of 0.3.0's `GitStore::replay`,
-its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are the crate's.
+answers `Keep`, `Nothing`, `Ask(Question)` or `Failed(why)`. It took the place of 0.3.0's
+`GitStore::replay`, its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names
+are the crate's.
 
 - **A push in doubt is settled first**, by `send`: taken or `MovedOn`, the replay goes on. One
   still in doubt after the refresh (the server's branch is back where the push would move it
@@ -358,6 +359,16 @@ its `Replay` and `sent_already` in 0.5.0 (git-data-store#15), and its names are 
 - **A refusal and a failure are told apart** (`save::commit_or_refused`): a changeset, a
   message or an author the store refuses is a `Refused` question; the disk or the copy failing
   is an error, which stops the replay, and nobody is asked.
+- **A replay the application could not make stops the whole call** (git-data-store#26):
+  `Replayed::Failed`, with why (the records as they are could not be read, or the intent is
+  of a version the application does not read), is no question, as no answer of the person's
+  changes it. `try_on` answers it as `Error::ReplayFailed`, before anything is written, as a
+  failure of the disk is: no save is kept, dropped, put in question or sent, those tried
+  before it included, the branch does not move, and the next replay tries them all again.
+  `ReplayedApart` does not carry it: the call answers the error. The round's refresh, before
+  it, is a write of its own, as above: what it fetched stays noted (when, the server's ref,
+  the saves it found sent), and the saves waiting are as they were
+  (`a_replay_that_fails_apart_after_saves_that_fit_changes_nothing`).
 - **A `Question` is spelled one way for a host** (ADR 0001, sections 4 and 5): `kind` in lower
   case, `why`, `path`, `fields`, `read_at` and `depends_on`, null where there are none. Each
   field is `field` (its keys from the record down, `[]` for the whole), `was`, `yours` and
@@ -396,6 +407,11 @@ and `not_sent` says why).
   the ids that one made, and answers the new one's; the new save carries the commit the panel
   was showing. Asked about, nothing is written, and the save in question stays as it was.
 - **`drop_in_question`**: an answer that drops it.
+- **A replay that fails** (`Replayed::Failed`), of a save arriving, of an answer's new save,
+  or of any save tried again after an answer, is the call's error (`Error::ReplayFailed`),
+  and nothing is written or sent: nothing is kept, and an answer is not made, its save in
+  question as it was (`a_replay_that_fails_on_arrival_keeps_nothing_and_answers_the_error`,
+  `an_answer_whose_replay_fails_is_not_made`).
 - **After any answer, every save in question, or to be tried, is tried again**, in order, on
   the tip: one that fits is kept after those on the branch, and the rest are asked about
   again (`Put::in_question`). A save on the branch is never rebuilt by an answer. One that

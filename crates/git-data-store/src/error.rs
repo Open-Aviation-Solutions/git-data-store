@@ -27,6 +27,12 @@ pub enum Error {
     /// The settings name no repository, as for a copy started on the device
     /// (`GitStore::start`): there is no server to ask, and nothing was sent.
     NoRepository(String),
+    /// The application could not replay a save (`Replayed::Failed`), with its
+    /// why: the records as they are could not be read, say, or the save's
+    /// intent is of a version it does not read. The whole call stopped, and
+    /// nothing changed: no save was kept, dropped, put in question or sent,
+    /// and the next replay tries them all again (git-data-store#26).
+    ReplayFailed(String),
     Other(String),
 }
 
@@ -41,6 +47,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
+            | Error::ReplayFailed(why)
             | Error::Other(why) => why,
         }
     }
@@ -63,6 +70,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
+            | Error::ReplayFailed(why)
             | Error::Other(why) => *why = without_token(why, token),
         }
         self

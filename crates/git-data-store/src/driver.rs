@@ -77,6 +77,16 @@ pub enum Replayed {
     Nothing,
     /// The person is to be asked: the save is in question.
     Ask(Question),
+    /// It could not be told, with why, in the application's words: the
+    /// records as they are now could not be read, or the intent is of a
+    /// version this application does not read. Not a question, as no answer
+    /// of the person's changes it, nor a sign that the save is wrong. The
+    /// whole call stops with `Error::ReplayFailed`, and nothing changes: the
+    /// branch and the saves waiting are as they were, no save is kept,
+    /// dropped, put in question or sent, those tried before it included, and
+    /// an answer is not made. The next replay tries them all again
+    /// (git-data-store#26).
+    Failed(String),
 }
 
 /// What the person is asked about a save, in one outline wherever it is
@@ -192,7 +202,8 @@ impl GitStore {
     /// for the person then and there. No other save is tried.
     ///
     /// An error is a save not made, and leaves the copy as it was: a failure
-    /// of the disk or the copy is one, and not a question. Refused while the
+    /// of the disk or the copy is one, and not a question, and so is a replay
+    /// that failed (`Error::ReplayFailed`). Refused while the
     /// saves and the copy disagree. Where the settings name no repository, a
     /// save that fits is a commit and no more: nothing is kept beside it.
     pub fn put(
@@ -221,6 +232,10 @@ impl GitStore {
     /// tip, in order: those that fit are kept after it. If it is asked about,
     /// nothing is kept or tried, and the save in question stays as it was.
     /// Nothing is fetched: the saves kept are sent as far as they can be.
+    ///
+    /// Where the replay of the new save, or of any save tried again after it,
+    /// fails (`Error::ReplayFailed`), the answer is not made: nothing is
+    /// written or sent, and the save in question stays as it was.
     pub fn in_place_of(
         &self,
         token: Option<&str>,
@@ -239,7 +254,8 @@ impl GitStore {
 
     /// Answer a save in question by dropping it; then every save in question,
     /// or to be tried, is tried again, as `in_place_of` does. Nothing is
-    /// fetched.
+    /// fetched. Where the replay of any of them fails (`Error::ReplayFailed`),
+    /// it is not dropped, and nothing is written or sent.
     pub fn drop_in_question(
         &self,
         token: Option<&str>,
@@ -471,7 +487,9 @@ impl GitStore {
     /// Have `app` replay a save on `tip`, built on the server's commit
     /// `there`, given what it was read at, and make its commit there, on no
     /// ref, if it fits; authored `authored`. A failure of the disk or the
-    /// copy is an error, and not a question.
+    /// copy is an error, and not a question; so is a replay the application
+    /// could not make (`Error::ReplayFailed`). Either is met before anything
+    /// is written, so the call it stops leaves everything as it was.
     #[allow(clippy::too_many_arguments)]
     fn try_on(
         &self,
@@ -498,6 +516,7 @@ impl GitStore {
             } if !changeset.is_empty() => (changeset, message, compared),
             Replayed::Keep { .. } | Replayed::Nothing => return Ok(Tried::Nothing),
             Replayed::Ask(question) => return Ok(Tried::Asked(question)),
+            Replayed::Failed(why) => return Err(Error::ReplayFailed(why)),
         };
         if compared.is_none() {
             if let Some(path) = changed_since(repo, &changeset, read_at, there, tip)? {
@@ -547,8 +566,12 @@ impl GitStore {
     /// again: if that is `MovedOn`, the replay goes on. An error is a replay
     /// that stopped: the server could not be asked, the disk failed, or the
     /// saves and the copy disagree (`Waiting::disagreement`), which is the
-    /// person's to decide. What is shown is then what was shown before it, or
-    /// what it built, whole: the next replay goes on from either.
+    /// person's to decide, or the application could not replay a save
+    /// (`Error::ReplayFailed`). What is shown is then what was shown before
+    /// it, or what it built, whole: the next replay goes on from either. A
+    /// replay that failed builds nothing: what the round's refresh fetched is
+    /// noted, as any refresh notes it, and no save is kept, dropped, put in
+    /// question or sent, those before it included.
     pub fn replay_apart(
         &self,
         token: &str,

@@ -120,6 +120,15 @@ page's release was tested with, so that cargo has one choice for each crate
   one asked (the cost of holding every such save); and such a save as it arrives is still
   lost. That, and holding only a save read over the one in question, are git-data-store#29
   (0.6.0).
+- **0.6.0** (unreleased: the workspace's version is raised, and so released, once
+  git-data-store#29 is in too): a replay the application could not make stops the whole
+  call, and nothing changes (git-data-store#26, amending ADR 0001). `Replayed::Failed`, with
+  why, a fourth answer of `Replay::replay`, whose signature is unchanged; the call answers
+  `Error::ReplayFailed`, with why, and writes nothing, wherever a save is tried (`put`,
+  `in_place_of`, `drop_in_question` and the saves tried again after an answer,
+  `replay_apart`). Breaking: a new kind of `Error`, for an application that matches every
+  kind, and a new answer of `Replayed`, for one that matches every answer. Nothing in
+  `waiting.json` changed.
 
 ## Releasing
 

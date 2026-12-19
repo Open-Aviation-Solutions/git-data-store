@@ -35,6 +35,9 @@ struct Logbook<'a> {
     unchecked: bool,
     /// Where another writer pushes first, each time a save is replayed.
     contended: Option<&'a Server>,
+    /// A log whose saves it can't replay, as an app older than them, or one
+    /// that can't read the records as they are, could not.
+    failing: Option<&'a str>,
     /// The intents it was asked about, in order.
     asked: RefCell<Vec<String>>,
 }
@@ -57,6 +60,12 @@ impl Replay for Logbook<'_> {
             moves_on_before_the_next_push(server);
         }
         let intent: Value = serde_json::from_str(intent).unwrap();
+        let about = [&intent["log"], &intent["correct"], &intent["delete"]];
+        if let Some(id) = self.failing {
+            if about.iter().any(|about| about.as_str() == Some(id)) {
+                return Replayed::Failed(format!("{id} can't be read"));
+            }
+        }
         if let Value::String(id) = &intent["delete"] {
             return deletion(id, was, now);
         }
@@ -1338,4 +1347,138 @@ fn an_answer_stopped_at_each_step_leaves_it_whole() {
         let last = waiting(&store).pop().unwrap();
         assert_eq!(last, (corrected, true, false, None), "{point}");
     }
+}
+
+/// The file of saves waiting, as it is on the disk.
+fn waiting_file(root: &tempfile::TempDir) -> Vec<u8> {
+    std::fs::read(root.path().join("waiting.json")).unwrap()
+}
+
+/// A replay that fails as the save arrives keeps nothing, and the call
+/// answers the application's error, not a question; the save waiting before
+/// it is not sent (git-data-store#26).
+#[test]
+fn a_replay_that_fails_on_arrival_keeps_nothing_and_answers_the_error() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    kept(&store, log("f1", 1));
+    let shown = store.commit().unwrap();
+    let file = waiting_file(&root);
+
+    let app = Logbook {
+        failing: Some("f2"),
+        ..Default::default()
+    };
+    let intent = log("f2", 2).to_string();
+    let failed = store.put(Some(MAY_WRITE), &intent, None, &app);
+    let why = "f2 can't be read".to_string();
+    assert_eq!(failed.unwrap_err(), Error::ReplayFailed(why));
+    assert_eq!(store.commit().unwrap(), shown);
+    assert_eq!(waiting_file(&root), file);
+    assert_eq!(server.head(), first, "nothing was sent");
+}
+
+/// A replay apart that fails after saves that fit, and one asked about,
+/// leaves the branch, the saves waiting and the server as they were, and
+/// answers the error: none is kept, dropped, put in question or sent. The
+/// next, with the failure gone, replays them all and sends them
+/// (git-data-store#26).
+#[test]
+fn a_replay_that_fails_apart_after_saves_that_fit_changes_nothing() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    kept(&store, log("f1", 1));
+    kept(&store, log("f2", 2));
+    kept(&store, log("f3", 3));
+    Server::move_on(&server.repo());
+    // Fetched already, so that the round's own refresh, a write of its own
+    // before the replay, notes no more than when it fetched.
+    refresh(&store).unwrap();
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    let before = store.waiting().unwrap();
+
+    let app = Logbook {
+        cautions: BTreeSet::from(["f2"]),
+        failing: Some("f3"),
+        ..Default::default()
+    };
+    let failed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+    let why = "f3 can't be read".to_string();
+    assert_eq!(failed.unwrap_err(), Error::ReplayFailed(why));
+    assert_eq!(
+        app.asked.borrow().len(),
+        3,
+        "the saves before it were tried"
+    );
+    assert_eq!(store.commit().unwrap(), shown);
+    let after = store.waiting().unwrap();
+    assert_eq!(after.saves, before.saves);
+    assert_eq!(after.backed_up, before.backed_up);
+    assert!(after.disagreement.is_none() && !after.in_doubt, "{after:?}");
+    assert_eq!(server.head(), elsewhere, "nothing was sent");
+
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Logbook::default());
+    let replayed = replayed.unwrap();
+    assert!(replayed.not_sent.is_none(), "{replayed:?}");
+    assert!(replayed.in_question.is_empty(), "{replayed:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nLog f2\nLog f3");
+    assert!(waiting(&store).is_empty());
+    assert_eq!(store.commit().unwrap(), server.head());
+}
+
+/// An answer whose replay fails is not made: of the new save, or of a save
+/// tried again after it, in its place or dropping it. The save in question
+/// stays as it was, and nothing is written or sent. With the failure gone,
+/// the answer is made, and every save sent (git-data-store#26).
+#[test]
+fn an_answer_whose_replay_fails_is_not_made() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    kept(&store, log("f2", 2));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1", "f2"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 2);
+    let elsewhere = server.head();
+    let shown = store.commit().unwrap();
+    let file = waiting_file(&root);
+    let as_it_was = |what: &str| {
+        assert_eq!(store.commit().unwrap(), shown, "{what}");
+        assert_eq!(waiting_file(&root), file, "{what}");
+        assert_eq!(server.head(), elsewhere, "{what}: nothing was sent");
+    };
+
+    for failing in ["f1", "f2"] {
+        let app = Logbook {
+            failing: Some(failing),
+            ..Default::default()
+        };
+        let why = Error::ReplayFailed(format!("{failing} can't be read"));
+        let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
+        assert_eq!(put.unwrap_err(), why, "in place of, {failing} failing");
+        as_it_was(&format!("in place of, {failing} failing"));
+    }
+    let app = Logbook {
+        failing: Some("f2"),
+        ..Default::default()
+    };
+    let dropped = store.drop_in_question(Some(MAY_WRITE), &logged, &app);
+    let why = Error::ReplayFailed("f2 can't be read".to_string());
+    assert_eq!(dropped.unwrap_err(), why);
+    as_it_was("dropped");
+
+    let app = Logbook::default();
+    let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert!(put.in_question.is_empty(), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nLog f2");
+    assert!(waiting(&store).is_empty());
 }
