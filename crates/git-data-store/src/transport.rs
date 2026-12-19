@@ -9,7 +9,8 @@ use std::error::Error as _;
 use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
@@ -162,6 +163,7 @@ impl Connection {
                 body,
                 answer: Task(NETWORK.spawn(request.send())),
                 result,
+                never_connected: Arc::default(),
             }),
             answer: None,
             held: Bytes::new(),
@@ -282,9 +284,18 @@ fn wait_up_to<T: Send + 'static>(
 fn client(https: bool) -> reqwest::Result<Client> {
     // git follows the first request's redirect, to anywhere. Here it must be
     // to the same scheme, host and port, whatever the request: the token goes
-    // with it.
+    // with it. A request to a service itself (its POST) is not followed, as
+    // git's is not: it may have been sent whole, and a request after it that
+    // could not connect would not say so (git-data-store#31). Its redirect is
+    // then an answer that is not git's, which leaves a push in doubt.
     let same_server = Policy::custom(|attempt| {
-        if attempt.url().origin() != attempt.previous()[0].origin() || has_user(attempt.url()) {
+        let first = &attempt.previous()[0];
+        if [Service::Fetch, Service::Push]
+            .iter()
+            .any(|service| first.path().ends_with(&format!("/{}", service.name())))
+        {
+            attempt.stop()
+        } else if attempt.url().origin() != first.origin() || has_user(attempt.url()) {
             attempt.error("the server redirects to another one")
         } else if attempt.previous().len() > 5 {
             attempt.error("too many redirects")
@@ -362,6 +373,9 @@ struct Sending {
     body: mpsc::Sender<Option<Bytes>>,
     answer: Task,
     result: String,
+    /// Set if the request failed before it had a connection to the server
+    /// (git-data-store#31).
+    never_connected: Arc<AtomicBool>,
 }
 
 /// The request, which is given up when this is dropped, as it is when a wait
@@ -399,8 +413,26 @@ impl Sending {
         let mut task = self.answer;
         let answer = wait_up_to(wait, async move { (&mut task.0).await.ok() })?
             .ok_or_else(|| other("the request panicked"))?
-            .map_err(raise_from)?;
+            .map_err(|error| {
+                let connect = error.is_connect();
+                let error = raise_from(error);
+                if connect || matches!(error, Error::Certificate(_)) {
+                    self.never_connected.store(true, Ordering::Relaxed);
+                }
+                error
+            })?;
         accepted(answer, &self.result)
+    }
+}
+
+impl Exchange {
+    /// Whether the request, once it has failed, never had a connection to the
+    /// server, so that nothing of it was sent: no connection could be made
+    /// (the name not found, the connection refused), or the server's
+    /// certificate did not hold. Asked of the request before it is read.
+    pub fn never_connected(&self) -> Arc<AtomicBool> {
+        let sending = self.sending.as_ref();
+        sending.map_or_else(Arc::default, |sending| sending.never_connected.clone())
     }
 }
 

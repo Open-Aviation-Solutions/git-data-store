@@ -67,7 +67,9 @@ others are journaled ("A write stopped part-way", below).
 - **The settings' address is the only one git goes to.** The machine's and the user's git
   configuration is not read, the copy's own says only whose copy it is (a save over one that
   would have git push elsewhere is refused), and a redirect must keep the scheme, host and
-  port. An address with a user name or a password in it is refused, as git would write it to
+  port. A service's own request (the POST) follows no redirect, as git's does not: the push
+  may have been sent whole, and a request after it that could not connect would clear its
+  doubt (git-data-store#31). An address with a user name or a password in it is refused, as git would write it to
   the disk. So is one with `http://`, but to this machine itself (a local server, as the
   tests'): the token would go in clear.
 - **The token is an argument** of each call that needs it: never kept, written, logged or in
@@ -311,7 +313,19 @@ is none, `undo` for any but `keep` (a save put, or an answer) and `replace`, and
 over an unfinished journal. `unconfirmed` is left out when there is none: it is the push a send makes, from
 the server's `base` to its `tip`, written just before it, and `start_again` is refused while it
 is there (pilot-logbook#412); `waiting` says so (`in_doubt`), for the application to tell the
-person (pilot-logbook#426). A push that git's wait gave up on may still land, but only while the server's
+person (pilot-logbook#426). **Which failures leave a doubt** goes by how far the push got
+(git-data-store#31, ADR 0001 section 3): `protocol::push` answers an error only for a push
+known not to have been taken, one that failed before the pack's request was begun (the
+connection, the certificate, the token, or any status to the request for the refs, a 5xx
+too), or before that request had a connection of its own (`Exchange::never_connected`: a
+connection not made, or a certificate that does not hold), or that the server answered with
+401 or 403. A report is read as far as it came, however it ended: `ok` for the branch is
+`Taken`, and `ng` is `Refused`. Where it had said neither, a report the server gave up on
+part-way (git's `ERR`, or band 3) is `Refused` too, and both are checked against where the
+server's branch is; anything else that failed after the request was begun (a redirect among
+them) is `Answer::InDoubt`, and a whole report that does not name the branch is `Unsaid`, in
+doubt too. A push known not taken puts back the
+`unconfirmed` that was there before it, so a doubt an earlier push left stands. A push that git's wait gave up on may still land, but only while the server's
 branch is at `base`: the push names it as where the branch must be, and is never forced, so
 git refuses it once the branch is anywhere else. So it is cleared by that send's own journal,
 by a later send that is taken, and by a refresh, or a fresh copy, that finds the server's

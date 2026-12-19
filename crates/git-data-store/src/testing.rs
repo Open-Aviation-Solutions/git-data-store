@@ -12,7 +12,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
@@ -43,9 +43,24 @@ struct Shared {
     root: TempDir,
     accept: Accept,
     before_push: Mutex<Option<Once>>,
+    /// What the next push's pack is answered with, in place of git's answer.
+    push_status: Mutex<Option<&'static str>>,
+    /// How the next push's report ends, other than whole.
+    ending: Mutex<Option<Ending>>,
+    /// Whether the next push's pack is answered with a redirect to itself.
+    redirect_push: AtomicBool,
     redirect: Mutex<Option<(String, When)>>,
     /// How many bytes the last push was.
     pushed: AtomicUsize,
+}
+
+/// How a push's report ends, other than whole: given up on at its end, as
+/// band 3, with why; or cut off there, the connection closed short of the
+/// length the answer said it would be.
+#[derive(Clone, Copy)]
+enum Ending {
+    GiveUp(&'static str),
+    Cut,
 }
 
 /// When a server set to redirect does so: for any request, or only for one
@@ -87,6 +102,9 @@ impl Server {
                 root,
                 accept,
                 before_push: Mutex::new(None),
+                push_status: Mutex::new(None),
+                ending: Mutex::new(None),
+                redirect_push: AtomicBool::new(false),
                 redirect: Mutex::new(None),
                 pushed: AtomicUsize::new(0),
             }),
@@ -147,6 +165,29 @@ impl Server {
     /// client was told where the branch is, and before git looks at it again.
     pub fn before_next_push(&self, run: impl FnOnce() -> bool + Send + 'static) {
         *self.shared.before_push.lock().unwrap() = Some(Box::new(run));
+    }
+
+    /// Answer the next push's pack with an HTTP status, and not take it.
+    pub fn answer_next_push(&self, status: &'static str) {
+        *self.shared.push_status.lock().unwrap() = Some(status);
+    }
+
+    /// Take the next push, and end its report with git's fatal error (band
+    /// 3), after it has said so.
+    pub fn give_up_after_next_report(&self, why: &'static str) {
+        *self.shared.ending.lock().unwrap() = Some(Ending::GiveUp(why));
+    }
+
+    /// Do what git does with the next push, and cut the connection before
+    /// its report's end, after git has said whether it took it.
+    pub fn cut_next_report(&self) {
+        *self.shared.ending.lock().unwrap() = Some(Ending::Cut);
+    }
+
+    /// Answer the next push's pack, all of which has arrived, with a redirect
+    /// to the same address, and not take it.
+    pub fn redirect_next_push(&self) {
+        self.shared.redirect_push.store(true, Ordering::Relaxed);
     }
 
     /// How many bytes the last push was.
@@ -289,7 +330,22 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
         if run.is_some_and(|run| !run()) {
             return Ok(());
         }
+        if shared.redirect_push.swap(false, Ordering::Relaxed) {
+            write!(
+                out,
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            return out.flush();
+        }
+        if let Some(status) = shared.push_status.lock().unwrap().take() {
+            return refuse(out, status, "Made up.");
+        }
     }
+
+    let ending = match method == "POST" && pushes {
+        true => shared.ending.lock().unwrap().take(),
+        false => None,
+    };
 
     let mut git = Command::new("git")
         .arg("http-backend")
@@ -319,13 +375,23 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
         .lines()
         .find_map(|l| l.strip_prefix("Status: "))
         .unwrap_or("200 OK");
-    let answer = output.get(end + 4..).unwrap_or_default();
+    let mut answer = output.get(end + 4..).unwrap_or_default().to_vec();
+    // Before the flush that ends it.
+    let at = answer.len().saturating_sub(4);
+    if let Some(Ending::GiveUp(why)) = ending {
+        let line = format!("{:04x}\x03{why}", why.len() + 5);
+        answer.splice(at..at, line.into_bytes());
+    }
+    // The length of the whole answer, of which a cut one is short.
     let length = answer.len();
+    if let Some(Ending::Cut) = ending {
+        answer.truncate(at);
+    }
     write!(
         out,
         "HTTP/1.1 {status}\r\n{head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
     )?;
-    out.write_all(answer)?;
+    out.write_all(&answer)?;
     out.flush()
 }
 

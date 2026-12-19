@@ -2235,6 +2235,198 @@ fn a_push_in_doubt_keeps_start_again_waiting_until_the_server_says() {
     }
 }
 
+/// A push known not to have been taken leaves nothing in doubt
+/// (git-data-store#31): one refused before its pack was sent (a token the
+/// server does not know, or one that may only read, when its refs are asked
+/// for), and one the server refused (a hook), after which a replay starts
+/// with the server's branch where it was (#8). One the server hung up on once
+/// its pack was there stays in doubt, and a push that then fails before it is
+/// sent leaves that doubt as it was, until a send is taken.
+#[test]
+fn a_push_known_not_taken_leaves_no_doubt() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    let kept = keep(
+        &store,
+        Some("unknown"),
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(kept.not_sent, Some(Error::NotTaken(_))),
+        "{kept:?}"
+    );
+    assert!(!store.waiting().unwrap().in_doubt);
+    let hook = server.repo().join("hooks/pre-receive");
+    server.refuse_pushes("changes go through a pull request");
+    for token in [MAY_READ, MAY_WRITE] {
+        let error = store.send(token).unwrap_err();
+        assert!(matches!(error, Error::NotTaken(_)), "{token}: {error:?}");
+        assert!(!store.waiting().unwrap().in_doubt, "{token}");
+    }
+    let replayed = store.replay_apart(MAY_WRITE, 1, &Again(None)).unwrap();
+    let not_sent = replayed.not_sent;
+    assert!(matches!(not_sent, Some(Error::NotTaken(_))), "{not_sent:?}");
+    assert!(!store.waiting().unwrap().in_doubt);
+    fs::remove_file(hook).unwrap();
+    assert_eq!(sent_since(&server, &first), "0");
+
+    server.before_next_push(|| false);
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(matches!(error, Error::Unreachable(_)), "{error:?}");
+    assert!(store.waiting().unwrap().in_doubt);
+    let error = store.send("unknown").unwrap_err();
+    assert!(matches!(error, Error::NotTaken(_)), "{error:?}");
+    assert!(store.waiting().unwrap().in_doubt);
+    assert!(store.start_again().is_err());
+
+    store.send(MAY_WRITE).unwrap();
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
+/// An error status to the pack's request: 401 or 403 is the server's refusal,
+/// and leaves no doubt; a 5xx may be a proxy's while the server took the push,
+/// and leaves it in doubt (git-data-store#31).
+#[test]
+fn an_error_status_to_the_pack_is_in_doubt_unless_it_refuses_the_token() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    for (status, in_doubt) in [
+        ("401 Unauthorized", false),
+        ("403 Forbidden", false),
+        ("502 Bad Gateway", true),
+    ] {
+        server.answer_next_push(status);
+        let error = store.send(MAY_WRITE).unwrap_err();
+        let refused = matches!(error, Error::NotTaken(_));
+        assert_eq!(refused, !in_doubt, "{status}: {error:?}");
+        assert_eq!(store.waiting().unwrap().in_doubt, in_doubt, "{status}");
+    }
+    store.send(MAY_WRITE).unwrap();
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
+/// A push the server took, and whose report it then gave up on (band 3), is
+/// taken: what it said first is not thrown away (git-data-store#31).
+#[test]
+fn a_report_given_up_on_after_it_said_taken_is_taken() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    server.give_up_after_next_report("made up: gave up");
+    store.send(MAY_WRITE).unwrap();
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
+/// A report cut off part-way stands where it had said whether the server took
+/// the push (git-data-store#31). Cut after a hook's `ng`, the push is refused,
+/// and leaves no doubt; cut after `ok`, it is taken.
+#[test]
+fn a_report_cut_off_stands_where_it_had_said() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    let hook = server.repo().join("hooks/pre-receive");
+    server.refuse_pushes("changes go through a pull request");
+    server.cut_next_report();
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(matches!(error, Error::NotTaken(_)), "{error:?}");
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(server.head(), first);
+
+    fs::remove_file(hook).unwrap();
+    server.cut_next_report();
+    store.send(MAY_WRITE).unwrap();
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
+/// A device offline when it last sent (the connection refused), whose saves
+/// and copy then come to disagree, starts again (git-data-store#31): the push
+/// is known not to have reached the server, so nothing is in doubt, and the
+/// disagreement alone refuses a send.
+#[test]
+fn a_push_not_reached_leaves_start_again_free_under_a_disagreement() {
+    let server = Server::start();
+    let (_, root) = fetched(&server.url());
+    // Port 1 has nothing listening.
+    let offline = "http://127.0.0.1:1/data.git";
+    git(
+        &root.path().join("copy"),
+        &["config", "remote.origin.url", offline],
+    );
+    let store = self::store(root.path(), offline);
+    let file = root.path().join("waiting.json");
+    let kept = |path: &str| {
+        let kept = keep(
+            &store,
+            Some(MAY_WRITE),
+            &writes(&[(path, "{}")]),
+            path,
+            path,
+            None,
+        );
+        let not_sent = kept.unwrap().not_sent;
+        assert!(
+            matches!(not_sent, Some(Error::Unreachable(_))),
+            "{not_sent:?}"
+        );
+    };
+    kept("one.json");
+    let before = fs::read(&file).unwrap();
+    kept("two.json");
+    assert!(!store.waiting().unwrap().in_doubt);
+    fs::write(&file, before).unwrap();
+
+    let waiting = store.waiting().unwrap();
+    assert!(waiting.disagreement.is_some(), "{waiting:?}");
+    assert!(!waiting.in_doubt);
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(error.why().contains("start again"), "{error}");
+    let again = store.start_again().unwrap();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].intent, "one.json");
+    assert_eq!(store.waiting().unwrap().disagreement, None);
+}
+
 /// With a push in doubt `start_again` is refused before its own steps
 /// ("start again: journal written", "origin moved", "start again: branch
 /// moved") and none of them is reached: the record and the copy are not
