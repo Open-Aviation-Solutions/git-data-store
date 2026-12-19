@@ -18,7 +18,9 @@ application could not make (`Replayed::Failed`) stops the call, and nothing more
 drop tries no save, and answers the saves still to be tried; and `drop_in_question` is
 renamed `drop_save`. The
 paragraphs it added say so, and the one it changed ("A save in question keeps back only what
-depends on it") says what it said before.
+depends on it") says what it said before. Amended on 19 December 2026 by #31 (for 0.6.0), from
+its "Answers (2026-12-19)": a push known not to have been taken leaves no doubt, judged by how
+far it got. The paragraph it added, under step 4 of section 3, says so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -293,6 +295,23 @@ The store's principle that one step shows a change holds for the replay as a who
    ref, then moves the branch to the new tip. Only the second moves the branch.
 4. Push, naming where the server's branch must still be. On `MovedOn`, go round again, up to
    the limit.
+
+A push is noted as in doubt before it is made, and a replay settles a push in doubt before it
+builds, as saves built again could be sent twice. A push that failed is in doubt only where
+the server may have taken it, which is judged by how far it got, not by a list of errors
+(added by #31). **No doubt** where it failed before the pack's request was begun (the name not
+found, the connection refused, the certificate not checked, the token refused, or any error
+status, a 5xx among them, when the server's refs were asked for), or before that request had a
+connection (one not made, or a certificate that does not hold), or where the server refused
+it: it reported that it did not take the ref, or answered the pack with 401 or 403. **In
+doubt** where the pack's request was begun and no answer of the server's own came: a timeout, a
+connection cut, a 5xx (which may be a proxy's while the server took the push), a redirect (the
+pack's request follows none, as git's does not, so no request after it can be taken for it), or
+an answer that does not say. A report cut off part-way stands where it had said `ok` or `ng`
+for the branch. A push known not to have been taken leaves the note as it was before it.
+Known, and left: a push cut off part-way, on a device whose saves and copy then come to
+disagree, has no way out until the server's branch moves, as `send` is refused under a
+disagreement and `start_again` while a push is in doubt.
 
 What follows:
 

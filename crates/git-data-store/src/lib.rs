@@ -102,7 +102,9 @@ pub struct Waiting {
     /// Whether a send may have reached the server, or may still, and nothing
     /// has said yet whether it did (`unconfirmed` in the file): `start_again`
     /// is refused until a refresh finds the server's branch moved from where
-    /// the push would move it from, or a send is taken.
+    /// the push would move it from, or a send is taken. A push known not to
+    /// have been taken (it failed before its pack was sent, or the server
+    /// refused it) leaves none (git-data-store#31).
     pub in_doubt: bool,
 }
 
@@ -561,7 +563,7 @@ impl GitStore {
             &self.settings,
             (now, now),
         )?;
-        push(url, token, branch, base, commit, &made)?;
+        push(url, token, branch, base, commit, &made).map_err(Failed::error)?;
         step("apply: pushed");
         // The save is kept, whatever becomes of this: the copy reads as before
         // it until the next refresh. Where the server's branch is first, then
@@ -671,12 +673,27 @@ impl GitStore {
             base: origin.to_string(),
             tip: tip.to_string(),
         });
-        if saves.record.unconfirmed != pushing {
+        let before = saves.record.unconfirmed.clone();
+        if before != pushing {
             saves.record.unconfirmed = pushing;
             saves.record.write(&self.place.waiting)?;
             step("send: unconfirmed noted");
         }
-        push(self.url()?, token, branch, origin, tip, &made)?;
+        match push(self.url()?, token, branch, origin, tip, &made) {
+            Ok(()) => {}
+            Err(Failed::InDoubt(error)) => return Err(error),
+            // Known not to have been taken, this push leaves no doubt: what
+            // was noted before it stands (git-data-store#31).
+            Err(Failed::NotTaken(error)) => {
+                if saves.record.unconfirmed != before {
+                    saves.record.unconfirmed = before;
+                    if let Err(error) = saves.record.write(&self.place.waiting) {
+                        log::warn!("could not note that a push was not taken: {error}");
+                    }
+                }
+                return Err(error);
+            }
+        }
         step("send: pushed");
         // They are sent, whatever becomes of this. Until the journal is
         // written they wait, the next send is `MovedOn`, and the next refresh
@@ -1504,6 +1521,23 @@ fn behind(repo: &Repository, commit: ObjectId) -> Result<Vec<ObjectId>> {
     Ok(found)
 }
 
+/// A push that failed, and whether the server may have taken it all the same.
+enum Failed {
+    /// It is known not to have been: it failed before the pack's request was
+    /// begun, or the server refused it (git-data-store#31).
+    NotTaken(Error),
+    /// The pack's request was begun, and the server did not say what became of it.
+    InDoubt(Error),
+}
+
+impl Failed {
+    fn error(self) -> Error {
+        match self {
+            Failed::NotTaken(error) | Failed::InDoubt(error) => error,
+        }
+    }
+}
+
 /// Push a commit as the branch, if the server's is still at `base`.
 fn push(
     url: &str,
@@ -1512,25 +1546,27 @@ fn push(
     base: ObjectId,
     commit: ObjectId,
     made: &[pack::Made],
-) -> Result<()> {
+) -> std::result::Result<(), Failed> {
     let answer = reach(url, token, |connection| {
         protocol::push(connection, branch, base, commit, made)
     });
-    let refused = match answer {
+    let (refused, failed): (_, fn(Error) -> Failed) = match answer {
         Ok(Answer::Taken) => return Ok(()),
-        Ok(Answer::MovedOn) => return Err(moved_on()),
-        Ok(Answer::Refused(why)) => Error::NotTaken(why).without(token),
+        Ok(Answer::MovedOn) => return Err(Failed::NotTaken(moved_on())),
+        Ok(Answer::Refused(why)) => (Error::NotTaken(why).without(token), Failed::NotTaken),
+        Ok(Answer::Unsaid(why)) => (Error::NotTaken(why).without(token), Failed::InDoubt),
+        Ok(Answer::InDoubt(error)) => return Err(Failed::InDoubt(error.without(token))),
         // A token that may not write, or no longer may.
-        Err(Error::TokenRefused(why)) => return Err(Error::NotTaken(why)),
-        Err(error) => return Err(error),
+        Err(Error::TokenRefused(why)) => return Err(Failed::NotTaken(Error::NotTaken(why))),
+        Err(error) => return Err(Failed::NotTaken(error)),
     };
     // The server refuses an update for many reasons, one of them that the branch
     // moved while the push was under way. Not known to have moved (it could not
     // be asked), it is taken as refused.
     match remote_branch(url, token, branch) {
         Ok(now) if now == Some(commit) => Ok(()),
-        Ok(now) if now != Some(base) => Err(moved_on()),
-        _ => Err(refused),
+        Ok(now) if now != Some(base) => Err(failed(moved_on())),
+        _ => Err(failed(refused)),
     }
 }
 

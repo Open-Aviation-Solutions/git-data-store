@@ -22,7 +22,7 @@ use gix_utils::progress::{Count, Id, NestedProgress, Progress as Told, Step, Ste
 
 use crate::pack::{self, Made};
 use crate::repository::{Repository, SHA1};
-use crate::transport::{Connection, Service};
+use crate::transport::{Connection, Exchange, Service};
 use crate::{head, Error, Progress, Result};
 
 /// As much as a line of git's can hold, after its length.
@@ -361,13 +361,25 @@ pub(crate) enum Answer {
     Taken,
     /// Its branch is not where the save was made, so nothing was sent.
     MovedOn,
-    /// It did not move its branch, or did not say that it did: why, in its
-    /// words. A branch that moved while the push was under way is one reason.
+    /// It did not move its branch: why, in its words. A branch that moved
+    /// while the push was under way is one reason.
     Refused(String),
+    /// It answered, and did not say whether it moved its branch.
+    Unsaid(String),
+    /// The pack's request was begun, and no answer of the server's own came:
+    /// it may have taken the push, or may yet (git-data-store#31).
+    InDoubt(Error),
 }
 
 /// Push a commit as the branch, if the server's is still at `base`: the server
-/// is told where it must be, and moves it from there alone.
+/// is told where it must be, and moves it from there alone. An error is a push
+/// known not to have been taken: one that failed before the pack's request
+/// was begun, or before it had a connection, or that the server answered with
+/// 401 or 403. A report that failed part-way is read as far as it came: it
+/// stands where it had said `ok` or `ng` for the branch. Where it had not, a
+/// report the server gave up on (git's `ERR`, or band 3) is `Refused`, and
+/// anything else that failed after the pack's request was begun is `InDoubt`
+/// (git-data-store#31).
 pub(crate) fn push(
     connection: &mut Connection,
     branch: &str,
@@ -382,10 +394,28 @@ pub(crate) fn push(
     if !refs.can("report-status") {
         return Err(not_gits("it would not say whether it took the save"));
     }
+    let request = connection.send(Service::Push);
+    let never_connected = request.never_connected();
+    match post(request, &refs, branch, base, commit, objects) {
+        Ok(answer) => Ok(answer),
+        Err(error) if never_connected.load(Ordering::Relaxed) => Err(error),
+        Err(error @ Error::TokenRefused(_)) => Err(error),
+        Err(error) => Ok(Answer::InDoubt(error)),
+    }
+}
+
+/// The pack's request, and the server's report of it.
+fn post(
+    mut request: Exchange,
+    refs: &Refs,
+    branch: &str,
+    base: ObjectId,
+    commit: ObjectId,
+    objects: &[Made],
+) -> Result<Answer> {
     let name = head(branch);
     let banded = refs.can("side-band-64k");
     let bands = if banded { " side-band-64k" } else { "" };
-    let mut request = connection.send(Service::Push);
     write_line(
         &mut request,
         &format!("{base} {commit} {name}\0report-status{bands}"),
@@ -398,21 +428,39 @@ pub(crate) fn push(
     let mut report = Vec::new();
     let mut words = Vec::new();
     let mut answer = BufReader::new(request);
-    if banded {
+    let read = if banded {
         let mut bands = Bands::new(answer);
-        bands.read_to_end(&mut report)?;
+        let read = bands.read_to_end(&mut report);
         words = bands.words;
+        read
     } else {
-        answer.read_to_end(&mut report)?;
-    }
-    Ok(match status(&report, &name)? {
-        Ok(()) => Answer::Taken,
-        Err(status) => Answer::Refused(with_words(status, &String::from_utf8_lossy(&words))),
+        answer.read_to_end(&mut report)
+    };
+    let words = String::from_utf8_lossy(&words);
+    // However the reading ended, what the report had said of the branch by
+    // then stands: a cut connection, a timeout or a fatal error after `ok` or
+    // `ng` changes nothing of it (git-data-store#31).
+    let said = status(&report, &name);
+    Ok(match (read, said) {
+        (_, Ok(Some(Ok(())))) => Answer::Taken,
+        (_, Ok(Some(Err(status)))) => Answer::Refused(with_words(status, &words)),
+        (Ok(_), Ok(None)) => Answer::Unsaid(with_words(
+            "the server did not say whether it took the save".to_string(),
+            &words,
+        )),
+        (Ok(_), Err(error)) => return Err(error),
+        // It gave up before it said (git's `ERR`, or band 3): where its branch
+        // is then says (`Refused`).
+        (Err(error), _) => match Error::from(error) {
+            Error::NotTaken(why) => Answer::Refused(with_words(why, &words)),
+            error => return Err(error),
+        },
     })
 }
 
-/// What the server's report says of the branch: that it was moved, or why not.
-fn status(mut report: &[u8], name: &str) -> Result<std::result::Result<(), String>> {
+/// What the server's report says of the branch: that it was moved, or why not,
+/// or nothing.
+fn status(mut report: &[u8], name: &str) -> Result<Option<std::result::Result<(), String>>> {
     let mut unpacked = String::new();
     while !report.is_empty() {
         let Some(line) = read_line(&mut report)? else {
@@ -422,20 +470,18 @@ fn status(mut report: &[u8], name: &str) -> Result<std::result::Result<(), Strin
         if let Some(how) = line.strip_prefix("unpack ") {
             unpacked = how.to_string();
         } else if line.strip_prefix("ok ") == Some(name) {
-            return Ok(Ok(()));
+            return Ok(Some(Ok(())));
         } else if let Some(why) = line
             .strip_prefix("ng ")
             .and_then(|rest| rest.strip_prefix(name))
         {
-            return Ok(Err(match unpacked.as_str() {
+            return Ok(Some(Err(match unpacked.as_str() {
                 "ok" => why.trim().to_string(),
                 unpacked => format!("{}; {unpacked}", why.trim()),
-            }));
+            })));
         }
     }
-    Ok(Err(
-        "the server did not say whether it took the save".to_string()
-    ))
+    Ok(None)
 }
 
 /// A refusal with what the server said besides (a hook's reasons), but not how
