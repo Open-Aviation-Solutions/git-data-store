@@ -266,8 +266,8 @@ fn a_correction_behind_a_log_changed_in_question_is_asked_about() {
 }
 
 /// A save about another record is sent past one in question. One whose
-/// record is there already is not dropped while a save before it is in
-/// question (git-data-store#27): it waits, to be tried.
+/// record is there already is not dropped while a save in question it was
+/// read over waits (git-data-store#27, #29): it waits, to be tried.
 #[test]
 fn a_save_about_another_record_is_sent_past_one_in_question() {
     let server = Server::start();
@@ -703,6 +703,10 @@ fn a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host() {
         json!({ "kept": { "save": "abc", "commit": "def" } })
     );
     assert_eq!(spelled(&Saved::Nothing), json!("nothing"));
+    let held = Saved::Held {
+        save: "abc".to_string(),
+    };
+    assert_eq!(spelled(&held), json!({ "held": { "save": "abc" } }));
     let question = Question {
         kind: QuestionKind::Gone,
         why: "Deleted elsewhere".to_string(),
@@ -1067,34 +1071,166 @@ fn a_deletion_behind_a_save_in_question_kept_deletes_its_record() {
     assert!(waiting(&store).is_empty());
 }
 
-/// The log in question dropped: the deletion behind it is left to be tried,
-/// and the drop answers it among the saves still to be tried, for the
-/// application to replay at once (git-data-store#26). That replay finds it
-/// comes to nothing with no save in question before it, and drops it, so
-/// the log made again afterwards is not deleted by it.
+/// The log in question dropped: the deletion held behind it came to nothing
+/// and nothing holds it any more, so it goes with it (git-data-store#29),
+/// and the log made again afterwards is not deleted by it. A save never
+/// tried since, left by `start_again`, stays, and is answered among those
+/// still to be tried.
 #[test]
-fn a_deletion_behind_a_save_in_question_dropped_is_answered_to_be_tried_and_goes_at_the_next_replay(
-) {
-    let (server, store, _root, elsewhere, logged, deletion) = a_deletion_behind_a_log_in_question();
+fn a_drop_removes_a_save_that_came_to_nothing_and_leaves_one_never_tried() {
+    let (server, store, _root, elsewhere, logged, _) = a_deletion_behind_a_log_in_question();
+    let other = kept(&store, log("f2", 2));
+    store.start_again().unwrap();
     let dropped = store.drop_save(&logged).unwrap();
     assert!(dropped.in_question.is_empty(), "{dropped:?}");
-    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&deletion));
-    assert_eq!(waiting(&store), [(deletion, false, false, None)]);
+    assert_eq!(dropped.to_be_tried, std::slice::from_ref(&other));
+    assert_eq!(waiting(&store), [(other, false, false, None)]);
 
+    kept(&store, log("f1", 1));
     let app = Logbook::default();
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
     assert!(replayed.not_sent.is_none(), "{replayed:?}");
     assert!(replayed.in_question.is_empty(), "{replayed:?}");
-    assert_eq!(app.asked.borrow().len(), 1);
+    assert_eq!(subjects(&server, &elsewhere), "Log f2\nLog f1");
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
     assert!(waiting(&store).is_empty());
-    assert_eq!(server.head(), elsewhere, "nothing was sent");
-    assert_eq!(landings(&store, "f1"), None);
+}
 
+/// A log made offline, put in question by a replay while the page still
+/// shows its commit; then its deletion arrives, read there
+/// (git-data-store#29). Answers the store, the server's commit before the
+/// log, the server's now, the log's name, and what the deletion came to.
+fn a_deletion_arriving_over_a_log_in_question(
+    read_before: bool,
+) -> (Server, GitStore, tempfile::TempDir, String, String, Put) {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    let logged = kept(&store, log("f1", 1));
+    let shown = store.commit().unwrap();
+    let elsewhere = Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 1, "{replayed:?}");
+    let read_at = if read_before { first } else { shown };
+    let intent = json!({ "delete": "f1" }).to_string();
+    let put = store.put(Some(MAY_WRITE), &intent, Some(&read_at), &app);
+    (server, store, root, elsewhere, logged, put.unwrap())
+}
+
+/// A deletion arriving over the log in question it was read over finds
+/// nothing there, and is kept to be tried, answered as held, with an id of
+/// its own; nothing is sent.
+#[test]
+fn a_deletion_arriving_over_a_save_in_question_it_was_read_over_is_held() {
+    let (server, store, _root, elsewhere, logged, put) =
+        a_deletion_arriving_over_a_log_in_question(false);
+    assert!(put.not_sent.is_none(), "{put:?}");
+    let Saved::Held { save: deletion } = put.saved else {
+        panic!("{put:?}");
+    };
+    assert_eq!(
+        waiting(&store),
+        [(logged, false, true, None), (deletion, false, false, None)]
+    );
+    assert_eq!(server.head(), elsewhere, "nothing was sent");
+    assert_eq!(store.commit().unwrap(), elsewhere);
+}
+
+/// The log kept, answered in its place: the deletion held as it arrived,
+/// tried again after it, deletes it, and both are sent.
+#[test]
+fn a_deletion_held_as_it_arrived_deletes_the_record_once_its_save_is_kept() {
+    let (server, store, _root, elsewhere, logged, _) =
+        a_deletion_arriving_over_a_log_in_question(false);
+    let shown = store.commit().unwrap();
+    let app = Logbook::default();
+    let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
+    let put = put.unwrap();
+    assert!(put.not_sent.is_none(), "{put:?}");
+    assert_eq!(subjects(&server, &elsewhere), "Log f1\nDelete f1");
+    assert_eq!(landings(&store, "f1"), None);
+    assert!(waiting(&store).is_empty());
+}
+
+/// The log dropped: the deletion held as it arrived goes with it.
+#[test]
+fn a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped() {
+    let (server, store, _root, elsewhere, logged, _) =
+        a_deletion_arriving_over_a_log_in_question(false);
+    let dropped = store.drop_save(&logged).unwrap();
+    assert!(dropped.in_question.is_empty(), "{dropped:?}");
+    assert!(dropped.to_be_tried.is_empty(), "{dropped:?}");
+    assert!(waiting(&store).is_empty());
+    assert_eq!(server.head(), elsewhere);
+}
+
+/// A deletion arriving read before the log in question was made is not read
+/// over it: it comes to nothing, as before git-data-store#29.
+#[test]
+fn a_deletion_arriving_read_before_the_save_in_question_is_nothing() {
+    let (_server, store, _root, _, logged, put) = a_deletion_arriving_over_a_log_in_question(true);
+    assert_eq!(put.saved, Saved::Nothing);
+    assert_eq!(waiting(&store), [(logged, false, true, None)]);
+}
+
+/// A log put in question by a replay; then another log is deleted, read
+/// where the log in question is not, and another device deletes that log
+/// too. Replayed, the deletion comes to nothing. Answers the saves waiting
+/// after it, with the log's id made a commit's first where `migrated`, as a
+/// save kept before 0.6.0 has.
+fn a_deletion_not_read_over_a_save_in_question(
+    migrated: bool,
+) -> Vec<(String, bool, bool, Option<String>)> {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    Server::change(&server.repo(), &[(&path("f2"), r#"{"landings":2}"#)]);
+    refresh(&store).unwrap();
     kept(&store, log("f1", 1));
+    Server::move_on(&server.repo());
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert_eq!(replayed.in_question.len(), 1, "{replayed:?}");
+    deleted(&store, "f2");
+    delete_elsewhere(&server.repo(), &path("f2"));
+    if migrated {
+        let file = root.path().join("waiting.json");
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        record["saves"][0]["id"] = json!(first);
+        std::fs::write(&file, record.to_string()).unwrap();
+    }
+
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
     assert!(replayed.not_sent.is_none(), "{replayed:?}");
-    assert_eq!(subjects(&server, &elsewhere), "f1");
-    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
+    assert_eq!(replayed.in_question.len(), 1, "{replayed:?}");
+    assert_eq!(app.asked.borrow().len(), 3);
+    waiting(&store)
+}
+
+/// A save that came to nothing, replayed behind a save in question it was
+/// not read over, is dropped once the push is taken, as before
+/// git-data-store#27: it does not depend on that one.
+#[test]
+fn a_save_that_came_to_nothing_not_read_over_the_save_in_question_is_dropped() {
+    let left = a_deletion_not_read_over_a_save_in_question(false);
+    assert!(matches!(&left[..], [(_, false, true, None)]), "{left:?}");
+}
+
+/// Behind a save in question kept before 0.6.0 (its id a commit's), whose
+/// commits were not all noted, which save was read over it can't be told:
+/// the save that came to nothing is held.
+#[test]
+fn a_save_that_came_to_nothing_behind_one_kept_before_0_6_0_is_held() {
+    let left = a_deletion_not_read_over_a_save_in_question(true);
+    let held = matches!(&left[..], [(_, false, true, None), (_, false, false, None)]);
+    assert!(held, "{left:?}");
 }
 
 /// A save that comes to nothing with no save in question before it is
@@ -1338,7 +1474,7 @@ fn a_deletion_behind_a_save_answered_in_its_place_is_held() {
 }
 
 /// The cost of holding, as it is known (git-data-store#27): a deletion of
-/// another record, held behind a save in question as another device deleted
+/// another record, read over a save in question and held behind it as another device deleted
 /// that record too, is tried again once the save is kept. Meanwhile that
 /// device made the record again with the same content: the deletion, compared
 /// by content, finds it as it read it, and deletes it, with no one asked.

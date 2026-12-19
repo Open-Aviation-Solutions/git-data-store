@@ -143,7 +143,17 @@ page's release was tested with, so that cargo has one choice for each crate
   kept in place of. Version 2 is read through `from_version_2`, each save keeping its id, its first
   commit's; a file of version 3 is refused by 0.5. Breaking: the file, and the id `Saved::Kept`
   and `WaitingSave` answer for a new save, which is no longer its commit's. Nothing it does
-  changed.
+  changed. **Then the rest of git-data-store#29** (amending ADR 0001): a save that came to
+  nothing is held only while a save in question **it was read over** waits (its `read_at` has
+  a commit that carried that save, its own or the one it answered, at or behind it), and where
+  that can't be told (no `read_at`, its commit not here, or a save in question kept before
+  0.6.0) it is held; one that comes to nothing **as it arrives**, read over a save in
+  question, is kept to be tried and answered **`Saved::Held { save }`** (`{"held": {"save"}}`);
+  and **a drop removes the saves that came to nothing and that nothing holds any more**, told
+  by each save's new `came_to_nothing` in `waiting.json`, and leaves a save never tried, so
+  `Dropped` no longer answers them among those to be tried. Breaking: a new answer of `Saved`,
+  for an application that matches every answer. Known no more: the arrival case listed in
+  0.5.1, and the cost of holding a save about another record behind any save in question.
 
 ## Releasing
 

@@ -147,6 +147,13 @@ pub(crate) struct Entry {
     /// commit wrote the record it is asked about, by its id, if there is one.
     #[serde(default)]
     pub depends_on: Option<String>,
+    /// Whether it came to nothing when it was last tried, and so is to be
+    /// tried (no commit, and not in question) for that reason, as against
+    /// never tried since `start_again` or a `replace` left it so: a drop
+    /// removes it once nothing holds it (git-data-store#29). False for any
+    /// other, and where it is not there (a save kept by version 2).
+    #[serde(default)]
+    pub came_to_nothing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

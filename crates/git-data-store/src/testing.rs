@@ -480,7 +480,7 @@ pub fn keep(
             commit,
             not_sent: put.not_sent,
         }),
-        Saved::Nothing => Err(Error::Other("it changes nothing".to_string())),
+        Saved::Nothing | Saved::Held { .. } => Err(Error::Other("it changes nothing".to_string())),
         Saved::Asked(question) => Err(Error::Other(question.why)),
     }
 }
