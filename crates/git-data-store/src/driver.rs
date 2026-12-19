@@ -162,7 +162,7 @@ pub struct InQuestion {
 #[serde(rename_all = "lowercase")]
 pub enum Saved {
     /// A commit here, shown, and waiting to be sent: the store's name for the
-    /// save (`WaitingSave::id`), and its commit.
+    /// save (`WaitingSave::id`), its own and not its commit's, and its commit.
     Kept { save: String, commit: String },
     /// What it asked is there already, or it changes nothing: nothing is
     /// kept.
@@ -371,10 +371,9 @@ impl GitStore {
         let saved = match tried? {
             Tried::Kept(commit) => {
                 show_here(&repo, &branch, commit)?;
-                let commit = commit.to_string();
                 Saved::Kept {
-                    save: commit.clone(),
-                    commit,
+                    save: waiting::new_id(&[]),
+                    commit: commit.to_string(),
                 }
             }
             Tried::Nothing => Saved::Nothing,
@@ -459,14 +458,23 @@ impl GitStore {
         match self.try_on(repo, None, &intent, Some(read_at), origin, tip, now, app)? {
             Tried::Kept(commit) => {
                 tip = commit;
+                let id = waiting::new_id(&before);
                 saved = Saved::Kept {
-                    save: commit.to_string(),
+                    save: id.clone(),
                     commit: commit.to_string(),
                 };
+                // Kept in place of a save in question, it carries on that one's
+                // commits.
+                let answered = before
+                    .iter()
+                    .find(|save| Some(save.id.as_str()) == answering);
+                let mut commits = answered.map_or_else(Vec::new, |save| save.commits.clone());
+                commits.push(commit.to_string());
                 kept.push(Entry {
-                    id: commit.to_string(),
+                    id,
                     saved: now.into(),
                     commit: Some(commit.to_string()),
+                    commits,
                     read_at: Some(read_at.to_string()),
                     intent,
                     in_question: false,
@@ -478,7 +486,7 @@ impl GitStore {
                 // Asked on arrival, it comes after every save in question.
                 let earlier = before.iter().filter(|save| save.in_question);
                 let earlier = earlier.filter(|save| Some(save.id.as_str()) != answering);
-                let earlier: Vec<_> = earlier.map(|save| save.id.clone()).collect();
+                let earlier: Vec<_> = earlier.map(Earlier::of).collect();
                 let question = asked(repo, question, tip, &earlier)?;
                 let put = Put {
                     saved: Saved::Asked(question),
@@ -511,6 +519,7 @@ impl GitStore {
                     Tried::Kept(commit) => {
                         tip = commit;
                         save.commit = Some(commit.to_string());
+                        save.commits.push(commit.to_string());
                         (save.in_question, save.depends_on) = (false, None);
                         kept.push(save);
                     }
@@ -523,7 +532,7 @@ impl GitStore {
                         let question = asked(repo, question, tip, &earlier)?;
                         save.in_question = true;
                         save.depends_on = question.depends_on.clone();
-                        earlier.push(save.id.clone());
+                        earlier.push(Earlier::of(&save));
                         in_question.push(InQuestion {
                             save: save.id.clone(),
                             question,
@@ -744,11 +753,10 @@ impl GitStore {
     /// it, which may yet put there what it would change (git-data-store#27).
     /// That one stays to be tried, and is tried again at the next answer or
     /// replay. Any save in question before it holds it, whichever record
-    /// either is about: holding only one read over the save in question can't
-    /// be told while a save's id is its first commit, and waits for
-    /// git-data-store#29. The cost, known: tried later, a held deletion
-    /// deletes a record deleted and made again with the same content
-    /// meanwhile, with no one asked. With none left waiting, the server held everything at
+    /// either is about: holding only one read over the save in question, told
+    /// by the commits each save notes, is the rest of git-data-store#29. The
+    /// cost, known: tried later, a held deletion deletes a record deleted and
+    /// made again with the same content meanwhile, with no one asked. With none left waiting, the server held everything at
     /// `held_at`, or else when it was last fetched.
     fn drop_nothing(&self, nothing: &[String], held_at: Option<i64>) -> Result<()> {
         let repo = Repository::open(&self.place.copy)?;
@@ -803,6 +811,7 @@ impl GitStore {
                 Tried::Kept(id) => {
                     tip = id;
                     save.commit = Some(id.to_string());
+                    save.commits.push(id.to_string());
                     (save.in_question, save.depends_on) = (false, None);
                 }
                 Tried::Nothing => {
@@ -815,7 +824,7 @@ impl GitStore {
                     save.commit = None;
                     save.in_question = true;
                     save.depends_on = question.depends_on.clone();
-                    earlier.push(save.id.clone());
+                    earlier.push(Earlier::of(save));
                     in_question.push(InQuestion {
                         save: save.id.clone(),
                         question,
@@ -847,6 +856,22 @@ impl GitStore {
     }
 }
 
+/// A save in question before the one being asked about: its id, and the
+/// first of the commits that have carried it.
+struct Earlier {
+    id: String,
+    first: Option<String>,
+}
+
+impl Earlier {
+    fn of(save: &Entry) -> Earlier {
+        Earlier {
+            id: save.id.clone(),
+            first: save.commits.first().cloned(),
+        }
+    }
+}
+
 /// A question as the store gives it: worked out at `tip`, and depending on
 /// the nearest of the saves in question before it (`earlier`, in order) whose
 /// first commit wrote the record it is about.
@@ -854,25 +879,27 @@ fn asked(
     repo: &Repository,
     mut question: Question,
     tip: ObjectId,
-    earlier: &[String],
+    earlier: &[Earlier],
 ) -> Result<Question> {
     question.read_at = Some(tip.to_string());
     question.depends_on = None;
     if let Some(path) = question.path.as_deref() {
-        for id in earlier.iter().rev() {
-            if wrote(repo, id, path)? {
-                question.depends_on = Some(id.clone());
-                break;
+        for save in earlier.iter().rev() {
+            if let Some(first) = save.first.as_deref() {
+                if wrote(repo, first, path)? {
+                    question.depends_on = Some(save.id.clone());
+                    break;
+                }
             }
         }
     }
     Ok(question)
 }
 
-/// Whether a save's first commit (its id) wrote or deleted the file at
-/// `path`: false where that commit is not here, as after a `replace`.
-fn wrote(repo: &Repository, save: &str, path: &str) -> Result<bool> {
-    let Some(id) = commit_id(save).filter(|id| repo.has(*id)) else {
+/// Whether a save's first commit wrote or deleted the file at `path`: false
+/// where that commit is not here, as after a `replace`.
+fn wrote(repo: &Repository, first: &str, path: &str) -> Result<bool> {
+    let Some(id) = commit_id(first).filter(|id| repo.has(*id)) else {
         return Ok(false);
     };
     let (_, parents, _) = repo.commit(id)?;
