@@ -230,7 +230,6 @@ file, not the application's records:
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>",
-      "came_to_nothing_over": "<for a save to be tried that came to nothing, the tip it was tried over, or null>",
       "not_all_noted": false }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
@@ -268,15 +267,7 @@ did. It is false where it is not there. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
-**`came_to_nothing_over`** (git-data-store#29) says that a save to be tried is so because it
-came to nothing when last tried, and names the tip it was tried over then, as against never
-tried since a `start_again` or a `replace`: a drop removes the first once nothing holds it, but
-only while the tip is still the one named, and leaves the second. Once the tip has moved (a
-refresh, or a save kept after it, by a replay, an answer or a plain `put`), the save was never
-tried over what is there now, and counts as never tried. It is null for any other, and where it
-is not there (version 2). `start_again` and a `replace` clear it on every save, as none has been
-tried over what they leave. (It was a flag, `came_to_nothing`, before the second review of
-#29's part 2; that was never released, so nothing migrates it.) **A save to be tried is tried at the next answer or replay**, not
+**A save to be tried is tried at the next answer or replay**, not
 at the store's next call of any kind: `put` tries no other save. So after a `replace` or a
 `start_again`, an application replays at once (`replay_apart`), as soon as it can, which tries
 the saves still to be tried and shows them again (git-data-store#15). Until then they are not
@@ -473,12 +464,13 @@ and `not_sent` says why).
   save in question** (git-data-store#29), as the hold above tells it: it is then kept to be
   tried, with an id of its own and no commit, and answered `Saved::Held` with that id, so that
   it is tried again when that save is answered: kept, it deletes the record that one makes; dropped,
-  the held save goes with it
+  the held save goes at the next replay (`drop_save`, below)
   (`a_deletion_arriving_over_a_save_in_question_it_was_read_over_is_held`). One read before
   that save was made is `Saved::Nothing`, as before
   (`a_deletion_arriving_read_before_the_save_in_question_is_nothing`). The same for
   `in_place_of`'s new intent, the save it answers not counted; it is not dropped by that answer,
-  as a save tried again after it may yet be kept under it, and is tried at the next replay. No other save is tried. With no
+  as a save tried again after it may yet be kept under it, and is tried at the next replay
+  (`an_answer_that_comes_to_nothing_over_saves_in_question_is_held`). No other save is tried. With no
   repository in the settings, a save that fits is a commit and no more: nothing waits, so the
   id `Saved::Kept` answers names no save kept anywhere, and only its commit is there.
 - **`in_place_of`**: an answer that saves again in the place of a save in question; confirming
@@ -498,29 +490,24 @@ and `not_sent` says why).
   dropped (`two_failing_saves_in_question_are_each_dropped`). It answers `Dropped`: the ids of
   the saves still in question, and no question, as none was asked; and **the ids of the saves
   still to be tried, which the application replays as soon as it can**, as after a
-  `start_again` (git-data-store#26, its third review's answers). **What nothing holds any
-  more goes with it** (git-data-store#29): a save that came to nothing when last tried, over
-  the tip as it is now (`came_to_nothing_over`), with no save in question it was read over,
-  while no save is still to be sent (on the branch, or never tried, the one dropped among them,
-  wherever it is in the list), is removed too, as the push would have dropped
-  it, with nothing tried: left untried, it would be tried by a later replay over whatever is
-  there then, and could undo what the person saved meanwhile at the same path. A save never
-  tried over the tip as it is now stays, counts as still to be sent, and is answered among
-  those to be tried: one never tried (after a `start_again` or a `replace`), or one that came
-  to nothing over a tip a refresh, or a save kept after it, has moved since. That errs towards
-  keeping a save: it goes at the next replay
-  (`a_drop_removes_a_save_that_came_to_nothing_and_leaves_one_never_tried`,
-  `a_drop_leaves_a_save_not_tried_since_the_copy_was_replaced`,
-  `a_drop_leaves_a_save_that_came_to_nothing_before_a_refresh_moved_the_branch`,
-  `a_drop_leaves_an_answer_held_before_a_save_kept_after_it`,
-  `a_drop_leaves_a_deletion_held_as_it_arrived_before_a_save_put_after_it`,
-  `dropping_a_save_never_tried_leaves_one_that_came_to_nothing_after_it`,
-  `a_drop_leaves_a_save_that_came_to_nothing_over_one_not_yet_sent`,
-  `a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped`). The rest are tried at that replay or an answer in another's place: until
+  `start_again` (git-data-store#26, its third review's answers). A save that came to nothing
+  and was held behind the one dropped (git-data-store#27, narrowed by #29), or held as it
+  arrived (`Saved::Held`), is among them: left untried, it is tried by the next replay over
+  whatever is there then, and could undo what the person saved meanwhile at the same path.
+  **The drop does not remove it itself, a known item that stands** (git-data-store#26), as
+  `waiting.json` can't tell a save that came to nothing from one never tried (after a
+  `start_again` or a `replace`), and removing a save never tried loses it. Noting in the file
+  which saves came to nothing, and over which tip, so that the drop could remove them, was
+  tried for git-data-store#29 (in #34), and taken out of 0.6.0 after three reviews each found
+  a place that moves the branch and a save the drop could then lose (#29's answers of 19
+  December 2026, on the second review of part 2). The rest are tried at that replay or an
+  answer in another's place: until
   then a save that depended on the one dropped is as it was, its `depends_on` naming a save no
   longer waiting, which an application reads as none
   (`a_drop_tries_no_save_and_leaves_the_one_that_depended_on_it_as_it_was`,
-  `a_save_to_be_tried_that_fails_is_dropped_by_its_id`).
+  `a_save_to_be_tried_that_fails_is_dropped_by_its_id`,
+  `a_deletion_behind_a_save_in_question_dropped_is_answered_to_be_tried_and_goes_at_the_next_replay`,
+  `a_deletion_held_as_it_arrived_goes_once_its_save_is_dropped`).
   No save is lost by it.
 - **A replay that fails** (`Replayed::Failed`), of a save arriving, of an answer's new save,
   or of any save tried again after an answer in its place, is the call's error (`Error::ReplayFailed`,

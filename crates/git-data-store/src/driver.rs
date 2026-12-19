@@ -176,7 +176,8 @@ pub enum Saved {
     /// not in question, and not shown), by the store's name for it, and tried
     /// again at the next replay or answer in another's place
     /// (git-data-store#29). With that save kept it is made; with it dropped,
-    /// it goes.
+    /// it goes at the next replay, as a drop removes no other save
+    /// (`Dropped`).
     Held { save: String },
     /// What it asked is there already, or it changes nothing, and no save in
     /// question it was read over waits: nothing is kept.
@@ -203,9 +204,15 @@ pub struct Put {
 /// in question, in order, and no question, as a drop asks the application
 /// nothing; and the ids of the saves still to be tried (no commit, and not
 /// in question), in order, which the application replays (`replay_apart`) as
-/// soon as it can, as after a `start_again`. A save that came to nothing over
-/// the tip as it is now, and that nothing holds any more, went with the one
-/// dropped (git-data-store#29), so it is not among them. Spelled so for a host: `{"in_question": [<id>,
+/// soon as it can, as after a `start_again`. Among them may be a save that
+/// came to nothing and was held behind the one dropped, as it was read over
+/// it (git-data-store#27, narrowed by #29), or held as it arrived
+/// (`Saved::Held`): left untried, it is tried by the next replay over
+/// whatever is there then, and could undo what the person saved meanwhile at
+/// the same path (known, git-data-store#26). The drop does not remove it
+/// itself: that was tried for #29 (in #34), and taken out after three reviews
+/// each found a save it could lose (#29's answers of 19 December 2026, the
+/// second review of part 2). Spelled so for a host: `{"in_question": [<id>,
 /// …], "to_be_tried": [<id>, …]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Dropped {
@@ -293,23 +300,16 @@ impl GitStore {
     /// tried by `start_again`, which keeps every save. Nothing is fetched or
     /// sent.
     ///
-    /// The saves that came to nothing when last tried, over the tip as it is
-    /// now, and that nothing holds any more go with it (git-data-store#29):
-    /// those with no save in question they were read over, while no save is
-    /// still to be sent (on the branch, or never tried, the one dropped
-    /// among them), which is what the push would have done, with nothing
-    /// tried. A save never tried over the tip as it is now stays, and counts
-    /// as still to be sent: one never tried (after a `start_again` or a
-    /// `replace`), or one that came to nothing over another tip, before a
-    /// refresh or a save kept after it moved the tip.
-    ///
     /// Answers the ids of the saves still in question, and no question, as
     /// none is asked, and the ids of the saves still to be tried, which the
     /// application replays (`replay_apart`) as soon as it can, as after a
-    /// `start_again`. They are tried at that replay or an answer in
-    /// another's place: until then a save that depended on the one dropped
-    /// is as it was, its `depends_on` naming a save no longer waiting (read
-    /// as none).
+    /// `start_again`: a save held to be tried behind the one dropped
+    /// (git-data-store#27, #29) is among them, and left untried it could undo
+    /// what the person saves meanwhile at the same path (see `Dropped`: known,
+    /// git-data-store#26, as removing it was tried for #29 and taken out). The
+    /// rest are tried at the next replay or answer in another's place: until
+    /// then a save that depended on the one dropped is as it was, its
+    /// `depends_on` naming a save no longer waiting (read as none).
     pub fn drop_save(&self, save: &str) -> Result<Dropped> {
         let _held = self.place.enter();
         self.is_ours()?;
@@ -364,38 +364,7 @@ impl GitStore {
         if !record.saves.iter().any(dropped) {
             return Err(none());
         }
-        // Tried, and come to nothing, over the tip as it is now. One that
-        // came to nothing over another tip was never tried over this one:
-        // a refresh, or a save kept after it, has moved it since.
-        let tip = saves.tip.to_string();
-        let tried = |entry: &Entry| {
-            !entry.in_question && entry.came_to_nothing_over.as_deref() == Some(tip.as_str())
-        };
-        // Whether any save is still to be sent, wherever it is in the list:
-        // one on the branch, or one never tried, the one dropped among them,
-        // as a save that came to nothing may have done so only because of it.
-        let ahead = record
-            .saves
-            .iter()
-            .any(|entry| entry.commit.is_some() || !(entry.in_question || tried(entry)));
         record.saves.retain(|entry| !dropped(entry));
-        // What nothing holds any more goes with it: what the push would have
-        // done, with nothing tried.
-        if !ahead {
-            let questions: Vec<_> = record
-                .saves
-                .iter()
-                .filter(|s| s.in_question)
-                .cloned()
-                .collect();
-            let mut stay = Vec::new();
-            for entry in std::mem::take(&mut record.saves) {
-                if !(tried(&entry) && !held(&repo, &entry, &questions)?) {
-                    stay.push(entry);
-                }
-            }
-            record.saves = stay;
-        }
         if record.saves.is_empty() {
             record.backed_up = record.backed_up.max(record.fetched);
         }
@@ -530,7 +499,6 @@ impl GitStore {
             intent,
             in_question: false,
             depends_on: None,
-            came_to_nothing_over: None,
             not_all_noted,
         };
         match self.try_on(
@@ -567,7 +535,6 @@ impl GitStore {
                     saved = Saved::Held {
                         save: entry.id.clone(),
                     };
-                    entry.came_to_nothing_over = Some(tip.to_string());
                     arrived = Some(entry);
                 }
             }
@@ -613,19 +580,17 @@ impl GitStore {
                         save.commit = Some(commit.to_string());
                         save.commits.push(commit.to_string());
                         (save.in_question, save.depends_on) = (false, None);
-                        save.came_to_nothing_over = None;
                         made.push(commit);
                         tried.push(save);
                     }
                     Tried::Nothing => {
                         (save.in_question, save.depends_on) = (false, None);
-                        save.came_to_nothing_over = Some(tip.to_string());
                         nothing.push(save.id.clone());
                         tried.push(save);
                     }
                     Tried::Asked(question) => {
                         let question = asked(repo, question, tip, &earlier)?;
-                        (save.in_question, save.came_to_nothing_over) = (true, None);
+                        save.in_question = true;
                         save.depends_on = question.depends_on.clone();
                         earlier.push(Earlier::of(&save));
                         in_question.push(InQuestion {
@@ -910,18 +875,16 @@ impl GitStore {
                     save.commit = Some(id.to_string());
                     save.commits.push(id.to_string());
                     (save.in_question, save.depends_on) = (false, None);
-                    save.came_to_nothing_over = None;
                 }
                 Tried::Nothing => {
                     save.commit = None;
                     (save.in_question, save.depends_on) = (false, None);
-                    save.came_to_nothing_over = Some(tip.to_string());
                     nothing.push(save.id.clone());
                 }
                 Tried::Asked(question) => {
                     let question = asked(repo, question, tip, &earlier)?;
                     save.commit = None;
-                    (save.in_question, save.came_to_nothing_over) = (true, None);
+                    save.in_question = true;
                     save.depends_on = question.depends_on.clone();
                     earlier.push(Earlier::of(save));
                     in_question.push(InQuestion {

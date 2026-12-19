@@ -147,16 +147,6 @@ pub(crate) struct Entry {
     /// commit wrote the record it is asked about, by its id, if there is one.
     #[serde(default)]
     pub depends_on: Option<String>,
-    /// For a save to be tried (no commit, and not in question) because it
-    /// came to nothing when it was last tried, the tip it was tried over
-    /// then. A drop counts it as tried, and removes it once nothing holds
-    /// it, only while that is still the tip: once anything has moved the
-    /// tip, it is a save never tried over what is there now, and stays
-    /// (git-data-store#29). None for any other: one never tried, or never
-    /// since `start_again` or a `replace` left it so, one kept, one in
-    /// question, and where it is not there (a save kept by version 2).
-    #[serde(default)]
-    pub came_to_nothing_over: Option<String>,
     /// Whether the commits that carried it, or those of a save it answered,
     /// may not all be noted in `commits` and `answered`: it, or a save it was
     /// kept in place of, was kept by version 2 (`from_version_2`), which did

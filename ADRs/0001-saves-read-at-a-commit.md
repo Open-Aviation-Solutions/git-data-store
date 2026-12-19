@@ -22,11 +22,12 @@ depends on it") says what it said before. Amended on 19 December 2026 by #29 (fo
 its "Answers (2026-12-19)" and "Answers (2026-12-19), the second review of part 2 (#34)":
 each save has an id of the store's own, with the commits that have carried it noted; a save
 that came to nothing is held only behind a save in question it was read over; one that comes
-to nothing as it arrives, read over one, is kept to be tried (`Saved::Held`); and a drop
-removes the saves that came to nothing over the tip as it still is and that nothing holds any
-more. The paragraphs it changed say what they said before. Amended on 19 December 2026 by #31
-(for 0.6.0), from its "Answers (2026-12-19)": a push known not to have been taken leaves no
-doubt, judged by how far it got. The paragraph it added, under step 4 of section 3, says so.
+to nothing as it arrives, read over one, is kept to be tried (`Saved::Held`); and the saves
+stay in the order they were tried. The drop's removal of saves that came to nothing was tried
+and taken out, so #26's known item stands. The paragraphs it changed say what they said
+before. Amended on 19 December 2026 by #31 (for 0.6.0), from its "Answers (2026-12-19)": a
+push known not to have been taken leaves no doubt, judged by how far it got. The paragraph it
+added, under step 4 of section 3, says so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -357,24 +358,18 @@ What follows:
   saves that both fail can each be dropped. It answers the ids of the saves still in
   question, and no question, as none is asked; and the ids of the saves still to be tried,
   which the application replays as soon as it can, as after a `start_again` (#26, its third
-  review's answers). **A drop removes what nothing holds any more** (#29, from #26's third
-  review): `waiting.json` notes, for each save to be tried that came to nothing when last
-  tried, the tip it was tried over then (`came_to_nothing_over`), as against never tried
-  (after a `start_again` or a `replace`), and a drop removes those with no save in question
-  they were read over, while no save is still to be sent (one on the branch, or one never
-  tried, the one dropped among them, wherever it is in the list), as the push would have,
-  with nothing tried. **It trusts that note only while the tip is still the one noted**
-  (#29, the second review of its part 2): once a refresh, or a save kept after it, has moved
-  the tip, the save was never tried over what is there now, so it counts as never tried: it
-  stays, and is still to be sent. So no further place that moves the tip needs to clear the
-  note. The cost is known: where the tip has moved, a drop leaves a held save it might have
-  removed, which goes at the application's next replay, as in 0.5.1; it errs towards keeping
-  a save. (Before that review the note was a flag, `came_to_nothing`, trusted whatever had
-  moved the tip since; it was never released.) Left untried, such a save
-  would be tried by a later replay over whatever is there then, and could undo what the
-  person saved meanwhile at the same path. A save never tried stays, as removing it would lose
-  a real save. (Until #29 the drop removed none of them, and answered them among those still
-  to be tried.)
+  review's answers). A save that came to nothing and was held behind the one dropped (#27,
+  narrowed by #29), or held as it arrived (`Saved::Held`, #29), is among them: left untried,
+  it would be tried by a later replay over whatever is there then, and could undo what the
+  person saved meanwhile at the same path. **The drop does not remove it itself, a known item
+  that stands** (#26). `waiting.json` marks a save that came to nothing exactly as it marks
+  one never tried (after a `start_again` or a `replace`: no commit, not in question), and
+  removing those would lose real saves. #29 tried noting in the file which saves to be tried
+  came to nothing, and over which tip, so that a drop could remove those that nothing held
+  any more; three reviews of it (#34) each found a place that moves the branch and a save the
+  drop could then lose, so it was taken out of 0.6.0 (#29, its answers of 19 December 2026 on
+  the second review of part 2: "If this round's review still finds a lost save, take the
+  drop's removal out of 0.6.0 and leave #26's known item standing").
 - **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
   again" goes, and with it the need for an application to plan the waiting saves over the
   files on every read. A read is the branch's commit. A save **to be tried** has no commit
