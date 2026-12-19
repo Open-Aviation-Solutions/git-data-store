@@ -20,9 +20,11 @@ use crate::files::file_at;
 use crate::save;
 use crate::waiting::{self, Entry, Writer};
 use crate::{
-    commit_id, journal, move_refs, show_here, started_at, step, Changeset, Comparison, Error,
-    FieldClash, Files, GitStore, Result, Saves,
+    commit_id, journal, move_refs, reached, show_here, started_at, step, Changeset, Comparison,
+    Error, FieldClash, Files, GitStore, Result, Saves,
 };
+
+use std::collections::BTreeSet;
 
 use gix_hash::ObjectId;
 use serde::Serialize;
@@ -71,9 +73,10 @@ pub enum Replayed {
     },
     /// What it asked is there already, or it changes nothing. It is dropped
     /// once the push is taken, as that may be so only because of saves before
-    /// it not yet sent, and only while no save before it is in question, as
-    /// that one, kept, may put there what it would change (a deletion of the
-    /// record it makes): until then it is to be tried.
+    /// it not yet sent, and only while no save in question that it was read
+    /// over is waiting, as that one, kept, may put there what it would change
+    /// (a deletion of the record it makes): until then it is to be tried.
+    /// Arriving, it is kept to be tried for the same reason (`Saved::Held`).
     Nothing,
     /// The person is to be asked: the save is in question.
     Ask(Question),
@@ -163,9 +166,21 @@ pub struct InQuestion {
 pub enum Saved {
     /// A commit here, shown, and waiting to be sent: the store's name for the
     /// save (`WaitingSave::id`), its own and not its commit's, and its commit.
+    /// With no repository in the settings nothing waits, so the name names
+    /// no save kept anywhere: only the commit is there.
     Kept { save: String, commit: String },
-    /// What it asked is there already, or it changes nothing: nothing is
-    /// kept.
+    /// What it asked is there already, or it changes nothing, but it was read
+    /// over a save in question (through any commit that has carried that
+    /// one), which, kept, may put there what it would change, as a deletion
+    /// of the record that one makes: so it is kept to be tried (no commit,
+    /// not in question, and not shown), by the store's name for it, and tried
+    /// again at the next replay or answer in another's place
+    /// (git-data-store#29). With that save kept it is made; with it dropped,
+    /// it goes at the next replay, as a drop removes no other save
+    /// (`Dropped`).
+    Held { save: String },
+    /// What it asked is there already, or it changes nothing, and no save in
+    /// question it was read over waits: nothing is kept.
     Nothing,
     /// The person is to be asked, then and there: nothing is kept, and a save
     /// it was to take the place of stays in question as it was.
@@ -190,13 +205,15 @@ pub struct Put {
 /// nothing; and the ids of the saves still to be tried (no commit, and not
 /// in question), in order, which the application replays (`replay_apart`) as
 /// soon as it can, as after a `start_again`. Among them may be a save that
-/// came to nothing and was held behind the one dropped (git-data-store#27):
-/// left untried, it is tried by the next replay over whatever is there then,
-/// and could undo what the person saved meanwhile at the same path.
-/// `waiting.json` does not say which saves to be tried came to nothing and
-/// which were never tried (after a `start_again` or a `replace`), so the drop
-/// can't remove them itself (that is git-data-store#29). Spelled so for a
-/// host: `{"in_question": [<id>, …], "to_be_tried": [<id>, …]}`.
+/// came to nothing and was held behind the one dropped, as it was read over
+/// it (git-data-store#27, narrowed by #29), or held as it arrived
+/// (`Saved::Held`): left untried, it is tried by the next replay over
+/// whatever is there then, and could undo what the person saved meanwhile at
+/// the same path (known, git-data-store#26). The drop does not remove it
+/// itself: that was tried for #29 (in #34), and taken out after three reviews
+/// each found a save it could lose (#29's answers of 19 December 2026, the
+/// second review of part 2). Spelled so for a host: `{"in_question": [<id>,
+/// …], "to_be_tried": [<id>, …]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Dropped {
     pub in_question: Vec<String>,
@@ -217,7 +234,9 @@ impl GitStore {
     /// branch is at now. If it fits, it is a commit here, kept with its
     /// intent and `read_at`, sent with every save waiting before it, as far as it can be: nothing is
     /// fetched. If it is asked about, nothing is kept, and the question is
-    /// for the person then and there. No other save is tried.
+    /// for the person then and there. If it comes to nothing, nothing is
+    /// kept, unless it was read over a save in question: it is then kept to
+    /// be tried (`Saved::Held`). No other save is tried.
     ///
     /// An error is a save not made, and leaves the copy as it was: a failure
     /// of the disk or the copy is one, and not a question, and so is a replay
@@ -285,8 +304,9 @@ impl GitStore {
     /// none is asked, and the ids of the saves still to be tried, which the
     /// application replays (`replay_apart`) as soon as it can, as after a
     /// `start_again`: a save held to be tried behind the one dropped
-    /// (git-data-store#27) is among them, and left untried it could undo
-    /// what the person saves meanwhile at the same path (see `Dropped`). The
+    /// (git-data-store#27, #29) is among them, and left untried it could undo
+    /// what the person saves meanwhile at the same path (see `Dropped`: known,
+    /// git-data-store#26, as removing it was tried for #29 and taken out). The
     /// rest are tried at the next replay or answer in another's place: until
     /// then a save that depended on the one dropped is as it was, its
     /// `depends_on` naming a save no longer waiting (read as none).
@@ -396,7 +416,8 @@ impl GitStore {
     /// to be tried again; then, with any kept, send. Those tried again that
     /// changed nothing are dropped once nothing waits to be sent: not before,
     /// as they may be there only because of saves ahead of them not yet sent;
-    /// nor while a save before them is in question (`drop_nothing`).
+    /// nor while a save in question they were read over waits
+    /// (`drop_nothing`). A new save held as it arrived is not among them.
     fn answering(
         &self,
         token: Option<&str>,
@@ -452,38 +473,71 @@ impl GitStore {
         let now = gix_date::Time::now_local_or_utc();
         let mut tip = saves.tip;
         let mut saved = Saved::Nothing;
-        let mut kept = Vec::new();
+        let mut kept = None;
+        let mut tried = Vec::new();
+        let mut made = Vec::new();
+        let mut arrived = None;
         let (intent, read_at) = new;
         let read_at = read_at.unwrap_or(tip);
-        match self.try_on(repo, None, &intent, Some(read_at), origin, tip, now, app)? {
+        // Kept in place of a save in question, it notes the commits that
+        // carried that one apart from its own, and whether they were all
+        // noted.
+        let replaced = before
+            .iter()
+            .find(|save| Some(save.id.as_str()) == answering);
+        let answered = replaced.map_or_else(Vec::new, |save| {
+            [save.answered.as_slice(), &save.commits].concat()
+        });
+        let not_all_noted = replaced.is_some_and(|save| save.not_all_noted);
+        let mut entry = Entry {
+            id: waiting::new_id(&before),
+            saved: now.into(),
+            commit: None,
+            commits: Vec::new(),
+            answered,
+            read_at: Some(read_at.to_string()),
+            intent,
+            in_question: false,
+            depends_on: None,
+            not_all_noted,
+        };
+        match self.try_on(
+            repo,
+            None,
+            &entry.intent,
+            Some(read_at),
+            origin,
+            tip,
+            now,
+            app,
+        )? {
             Tried::Kept(commit) => {
                 tip = commit;
-                let id = waiting::new_id(&before);
                 saved = Saved::Kept {
-                    save: id.clone(),
+                    save: entry.id.clone(),
                     commit: commit.to_string(),
                 };
-                // Kept in place of a save in question, it notes the commits that
-                // carried that one apart from its own.
-                let answered = before
-                    .iter()
-                    .find(|save| Some(save.id.as_str()) == answering)
-                    .map_or_else(Vec::new, |save| {
-                        [save.answered.as_slice(), &save.commits].concat()
-                    });
-                kept.push(Entry {
-                    id,
-                    saved: now.into(),
-                    commit: Some(commit.to_string()),
-                    commits: vec![commit.to_string()],
-                    answered,
-                    read_at: Some(read_at.to_string()),
-                    intent,
-                    in_question: false,
-                    depends_on: None,
-                });
+                entry.commit = Some(commit.to_string());
+                entry.commits.push(commit.to_string());
+                made.push(commit);
+                kept = Some(entry);
             }
-            Tried::Nothing => {}
+            Tried::Nothing => {
+                // Read over a save in question, other than the one it
+                // answers, it is kept to be tried: not among those that
+                // changed nothing, so that this call does not drop it, as a
+                // save tried again after it may yet be kept under it.
+                let others = before
+                    .iter()
+                    .filter(|save| Some(save.id.as_str()) != answering);
+                let questions: Vec<_> = others.filter(|save| save.in_question).cloned().collect();
+                if held(repo, &entry, &questions)? {
+                    saved = Saved::Held {
+                        save: entry.id.clone(),
+                    };
+                    arrived = Some(entry);
+                }
+            }
             Tried::Asked(question) => {
                 // Asked on arrival, it comes after every save in question.
                 let earlier = before.iter().filter(|save| save.in_question);
@@ -504,8 +558,11 @@ impl GitStore {
         if let Some(answered) = answering {
             record.saves.retain(|save| save.id != answered);
             // After an answer in its place, every save in question is tried
-            // again, and those to be tried with them; one that fits goes after
-            // those on the branch. A drop tries none (`drop_save`).
+            // again, and those to be tried with them, on the tip, after
+            // those on the branch and the answer. A drop tries none
+            // (`drop_save`). They stay in the order they were tried, the tip's,
+            // whatever they came to, so that the next replay tries each over
+            // what it was tried over here (git-data-store#29).
             let mut earlier = Vec::new();
             let mut stay = Vec::new();
             for mut save in std::mem::take(&mut record.saves) {
@@ -516,19 +573,20 @@ impl GitStore {
                 let read_at = save.read_at.as_deref().and_then(commit_id);
                 let authored = save.saved.into();
                 let (id, intent) = (Some(save.id.as_str()), save.intent.as_str());
-                let tried = self.try_on(repo, id, intent, read_at, origin, tip, authored, app);
-                match tried? {
+                let came = self.try_on(repo, id, intent, read_at, origin, tip, authored, app);
+                match came? {
                     Tried::Kept(commit) => {
                         tip = commit;
                         save.commit = Some(commit.to_string());
                         save.commits.push(commit.to_string());
                         (save.in_question, save.depends_on) = (false, None);
-                        kept.push(save);
+                        made.push(commit);
+                        tried.push(save);
                     }
                     Tried::Nothing => {
                         (save.in_question, save.depends_on) = (false, None);
                         nothing.push(save.id.clone());
-                        stay.push(save);
+                        tried.push(save);
                     }
                     Tried::Asked(question) => {
                         let question = asked(repo, question, tip, &earlier)?;
@@ -539,18 +597,15 @@ impl GitStore {
                             save: save.id.clone(),
                             question,
                         });
-                        stay.push(save);
+                        tried.push(save);
                     }
                 }
             }
             record.saves = stay;
         }
-        let made: Vec<_> = kept
-            .iter()
-            .filter_map(|save| save.commit.as_deref())
-            .collect();
-        let made: Vec<_> = made.into_iter().filter_map(commit_id).collect();
         record.saves.extend(kept);
+        record.saves.extend(tried);
+        record.saves.extend(arrived);
         let put = Put {
             saved,
             in_question,
@@ -751,29 +806,34 @@ impl GitStore {
 
     /// Drop the saves named in `nothing` that are still to be tried (no
     /// commit, and not in question), once nothing waits to be sent ahead of
-    /// them, with the copy held: but not one with a save in question before
-    /// it, which may yet put there what it would change (git-data-store#27).
-    /// That one stays to be tried, and is tried again at the next answer or
-    /// replay. Any save in question before it holds it, whichever record
-    /// either is about: holding only one read over the save in question, told
-    /// by the commits each save notes, is the rest of git-data-store#29. The
-    /// cost, known: tried later, a held deletion deletes a record deleted and
-    /// made again with the same content meanwhile, with no one asked. With none left waiting, the server held everything at
-    /// `held_at`, or else when it was last fetched.
+    /// them, with the copy held: but not one held by a save in question it
+    /// was read over (`held`), which may yet put there what it would change
+    /// (git-data-store#27, narrowed by #29). That one stays to be tried, and
+    /// is tried again at the next answer or replay. The cost, known: tried
+    /// later, a held deletion deletes a record deleted and made again with
+    /// the same content meanwhile, with no one asked. With none left waiting,
+    /// the server held everything at `held_at`, or else when it was last
+    /// fetched.
     fn drop_nothing(&self, nothing: &[String], held_at: Option<i64>) -> Result<()> {
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
         saves.settled()?;
         let record = &mut saves.record;
-        let mut behind_a_question = false;
-        record.saves.retain(|save| {
-            let stays = save.commit.is_some()
-                || save.in_question
-                || behind_a_question
-                || !nothing.contains(&save.id);
-            behind_a_question |= save.in_question;
-            stays
-        });
+        let questions: Vec<_> = record
+            .saves
+            .iter()
+            .filter(|s| s.in_question)
+            .cloned()
+            .collect();
+        let mut stay = Vec::new();
+        for save in std::mem::take(&mut record.saves) {
+            let tried = save.commit.is_none() && !save.in_question;
+            let goes = tried && nothing.contains(&save.id) && !held(&repo, &save, &questions)?;
+            if !goes {
+                stay.push(save);
+            }
+        }
+        record.saves = stay;
         if record.saves.is_empty() {
             record.backed_up = record.backed_up.max(held_at.or(record.fetched));
         }
@@ -856,6 +916,34 @@ impl GitStore {
         }
         Ok((in_question, nothing))
     }
+}
+
+/// Whether a save that came to nothing is held by any of these saves in
+/// question (git-data-store#29): one it was read over, its `read_at` having
+/// any commit that has carried that save behind it, its own (`commits`) or
+/// those of the save it answered (`answered`). Where that can't be told, it
+/// is held, as losing a save is worse than trying it late: it has no
+/// `read_at` (kept by version 1), or that commit is not here (after a
+/// `replace`), or the commits that carried the save in question were not
+/// all noted (`not_all_noted`), as it, or a save it answered, was kept
+/// before 0.6.0.
+fn held(repo: &Repository, save: &Entry, questions: &[Entry]) -> Result<bool> {
+    let read_at = save.read_at.as_deref().and_then(commit_id);
+    let read_at = match read_at {
+        Some(id) if repo.has_commit(id)? => id,
+        _ => return Ok(!questions.is_empty()),
+    };
+    for question in questions {
+        if question.not_all_noted {
+            return Ok(true);
+        }
+        let carried = question.commits.iter().chain(&question.answered);
+        let carried: BTreeSet<_> = carried.filter_map(|commit| commit_id(commit)).collect();
+        if !reached(repo, read_at, &carried, None)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A save in question before the one being asked about: its id, and its

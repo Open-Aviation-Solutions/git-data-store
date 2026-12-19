@@ -147,6 +147,15 @@ pub(crate) struct Entry {
     /// commit wrote the record it is asked about, by its id, if there is one.
     #[serde(default)]
     pub depends_on: Option<String>,
+    /// Whether the commits that carried it, or those of a save it answered,
+    /// may not all be noted in `commits` and `answered`: it, or a save it was
+    /// kept in place of, was kept by version 2 (`from_version_2`), which did
+    /// not note a replay's commits. Which save was read over it then can't be
+    /// told, so it holds every save that came to nothing while it is in
+    /// question (git-data-store#29). An answer takes it from the save it
+    /// answers. False where it is not there.
+    #[serde(default)]
+    pub not_all_noted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -289,7 +298,8 @@ fn from_version_1(record: &mut serde_json::Value) {
 /// Version 2's file as version 3: each save keeps its id, which was its
 /// first commit's, and the commits that have carried it are that one and the
 /// one it has now, if it has another. Those a replay made between the two,
-/// and those of a save it was kept in place of (`answered`), were not noted.
+/// and those of a save it was kept in place of (`answered`), were not noted,
+/// so it is marked so (`not_all_noted`).
 fn from_version_2(record: &mut serde_json::Value) {
     each_save(record, &mut |save| {
         let mut commits: Vec<serde_json::Value> = Vec::new();
@@ -306,6 +316,7 @@ fn from_version_2(record: &mut serde_json::Value) {
             "answered".to_string(),
             Vec::<serde_json::Value>::new().into(),
         );
+        save.insert("not_all_noted".to_string(), true.into());
     });
 }
 
@@ -448,7 +459,9 @@ mod tests {
         let journal = record.journal.unwrap();
         let carried = journal.carried.unwrap();
         let saves = [record.saves, journal.undo.unwrap(), carried.undo.unwrap()].concat();
-        assert!(saves.iter().all(|s| s.answered.is_empty()));
+        assert!(saves
+            .iter()
+            .all(|s| s.answered.is_empty() && s.not_all_noted));
         let found: Vec<_> = saves.iter().map(|s| (&*s.id, s.commits.clone())).collect();
         let commits = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         assert_eq!(

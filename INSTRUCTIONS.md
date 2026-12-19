@@ -143,7 +143,22 @@ page's release was tested with, so that cargo has one choice for each crate
   kept in place of. Version 2 is read through `from_version_2`, each save keeping its id, its first
   commit's; a file of version 3 is refused by 0.5. Breaking: the file, and the id `Saved::Kept`
   and `WaitingSave` answer for a new save, which is no longer its commit's. Nothing it does
-  changed.
+  changed. **Then the rest of git-data-store#29** (amending ADR 0001): a save that came to
+  nothing is held only while a save in question **it was read over** waits (its `read_at` has
+  a commit that carried that save, its own or the one it answered, at or behind it), and where
+  that can't be told (no `read_at`, its commit not here, or a save in question whose commits
+  were not all noted, as it, or a save it answered, was kept before 0.6.0: the new
+  `not_all_noted` in `waiting.json`) it is held; one that comes to nothing **as it arrives**, read over a save in
+  question, is kept to be tried and answered **`Saved::Held { save }`** (`{"held": {"save"}}`);
+  and after an answer in another's place the saves stay in the order they were tried (the
+  tip's), not with those that fitted after the rest. Breaking: a new answer of `Saved`, for an
+  application that matches every answer. Known no more: the arrival case listed in 0.5.1, and
+  the cost of holding a save about another record behind any save in question. **Known, and
+  standing (git-data-store#26)**: a drop removes no save that came to nothing and was held
+  behind the one dropped, or held as it arrived; `Dropped` answers it among those to be tried,
+  and left untried it could undo what the person saves meanwhile at the same path. Removing it
+  was tried for #29 (in #34) and taken out of 0.6.0 after three reviews each found a save it
+  could lose (#29's answers of 19 December 2026, on the second review of part 2).
   A push known not to have been taken leaves no doubt (git-data-store#31, amending ADR 0001,
   closing #8): one that failed before the pack's request was begun, or that the server
   refused (its report, or 401 or 403 to the pack), so that `start_again` is not refused for it

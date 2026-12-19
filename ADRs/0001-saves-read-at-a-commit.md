@@ -18,9 +18,16 @@ application could not make (`Replayed::Failed`) stops the call, and nothing more
 drop tries no save, and answers the saves still to be tried; and `drop_in_question` is
 renamed `drop_save`. The
 paragraphs it added say so, and the one it changed ("A save in question keeps back only what
-depends on it") says what it said before. Amended on 19 December 2026 by #31 (for 0.6.0), from
-its "Answers (2026-12-19)": a push known not to have been taken leaves no doubt, judged by how
-far it got. The paragraph it added, under step 4 of section 3, says so.
+depends on it") says what it said before. Amended on 19 December 2026 by #29 (for 0.6.0), from
+its "Answers (2026-12-19)" and "Answers (2026-12-19), the second review of part 2 (#34)":
+each save has an id of the store's own, with the commits that have carried it noted; a save
+that came to nothing is held only behind a save in question it was read over; one that comes
+to nothing as it arrives, read over one, is kept to be tried (`Saved::Held`); and the saves
+stay in the order they were tried. The drop's removal of saves that came to nothing was tried
+and taken out, so #26's known item stands. The paragraphs it changed say what they said
+before. Amended on 19 December 2026 by #31 (for 0.6.0), from its "Answers (2026-12-19)": a
+push known not to have been taken leaves no doubt, judged by how far it got. The paragraph it
+added, under step 4 of section 3, says so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -193,8 +200,9 @@ pub enum Replayed {
     /// compared what it writes (the safety net, below).
     Keep { changeset: Changeset, message: String, compared: Option<Comparison> },
     /// What it asked is there already, or changes nothing. Dropped once sent,
-    /// while no save before it is in question (#27; before it, "Dropped once
-    /// sent." alone).
+    /// while no save in question it was read over waits (#29; from #27, "while
+    /// no save before it is in question"; before it, "Dropped once sent."
+    /// alone).
     Nothing,
     /// The person is asked: fields that clash, cautions to confirm, or a refusal
     /// of the rules, in the application's terms.
@@ -287,8 +295,9 @@ The store's principle that one step shows a change holds for the replay as a who
    server has is sent. For the rest, call `Replay::replay` with the files at its `read_at`
    and the files at the tip being built. `Keep` makes a commit on that tip, on no ref.
    `Nothing` is noted, to be dropped once the push is taken (as in 0.3.0, and for the same
-   reason), but not while any save before it is in question (#27, below; before it, the
-   sentence ended at "for the same reason"). `Ask` puts the save in question, and **the next save is still tried**.
+   reason), but not while a save in question it was read over waits (#29, below; from #27,
+   "while any save before it is in question", and before it the sentence ended at "for the
+   same reason"). `Ask` puts the save in question, and **the next save is still tried**.
 3. In two journaled writes (decided by the owner on #12): first the refresh's own, which
    moves the server's ref and leaves what is shown alone, as an ordinary refresh does while
    saves wait; then the replay's, which writes the saves as they now stand and the server's
@@ -349,13 +358,18 @@ What follows:
   saves that both fail can each be dropped. It answers the ids of the saves still in
   question, and no question, as none is asked; and the ids of the saves still to be tried,
   which the application replays as soon as it can, as after a `start_again` (#26, its third
-  review's answers). A save that came to nothing and was held behind the one dropped (#27) is
-  among them: left untried, it would be tried by a later replay over whatever is there then,
-  and could undo what the person saved meanwhile at the same path. The drop does not remove it
-  itself, as `waiting.json` marks a save that came to nothing exactly as it marks one never
-  tried (after a `start_again` or a `replace`: no commit, not in question), and removing those
-  would lose real saves. #29 notes in the file which saves to be tried came to nothing when
-  last tried, and a drop then removes those that nothing holds any more.
+  review's answers). A save that came to nothing and was held behind the one dropped (#27,
+  narrowed by #29), or held as it arrived (`Saved::Held`, #29), is among them: left untried,
+  it would be tried by a later replay over whatever is there then, and could undo what the
+  person saved meanwhile at the same path. **The drop does not remove it itself, a known item
+  that stands** (#26). `waiting.json` marks a save that came to nothing exactly as it marks
+  one never tried (after a `start_again` or a `replace`: no commit, not in question), and
+  removing those would lose real saves. #29 tried noting in the file which saves to be tried
+  came to nothing, and over which tip, so that a drop could remove those that nothing held
+  any more; three reviews of it (#34) each found a place that moves the branch and a save the
+  drop could then lose, so it was taken out of 0.6.0 (#29, its answers of 19 December 2026 on
+  the second review of part 2: "If this round's review still finds a lost save, take the
+  drop's removal out of 0.6.0 and leave #26's known item standing").
 - **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
   again" goes, and with it the need for an application to plan the waiting saves over the
   files on every read. A read is the branch's commit. A save **to be tried** has no commit
@@ -382,29 +396,45 @@ What follows:
   longer waiting, which an application reads as none, and is asked again at the next replay
   or answer in another's place. A save held to be tried behind it (below) is answered among
   those still to be tried, for the application to replay at once. No save is lost by it.
-  **A save that comes to nothing is not dropped while any save before it is in question**
-  (#27, its answers of 19 December 2026; added then, and before it such a save was dropped
-  once the push was taken, whatever was in question). A deletion of a record that a save in
-  question makes finds nothing there, so it is `Nothing`; dropped, the record would be back
-  once the person kept the save that made it, and nothing would say so. It stays to be tried,
-  the state that exists (no commit, not in question, so nobody is asked about it, and
-  `waiting` lists it as any save to be tried), and is tried again at the next replay and
-  after every answer in another's place: with the save before it kept it deletes the record,
-  and with that one dropped it comes to nothing again at the next replay, and goes. It holds for any save that comes to nothing,
-  behind any save in question, whichever record either is about: the store can't tell a
-  deletion from another save. Holding only a save read over the one in question can't be told
-  in 0.5: a save's id is its first commit, a replay that keeps it commits it again and an
-  answer in its place gives it another id, so a deletion read over the later commit would be
-  dropped, and after a `replace` the commit is not here at all. The precise rule waits for
-  saves to have ids of their own (#29, for 0.6.0). **What holding costs**: a save held is
+  **A save that comes to nothing is not dropped while a save in question it was read over
+  waits** (#27, its answers of 19 December 2026, narrowed by #29, its answers of that day;
+  before #27 such a save was dropped once the push was taken, whatever was in question, and
+  from #27 to #29 it was held behind any save in question before it, whichever record either
+  was about, as which save was read over which could not be told while a save's id was its
+  first commit). A deletion of a record that a save in question makes finds nothing there, so
+  it is `Nothing`; dropped, the record would be back once the person kept the save that made
+  it, and nothing would say so. It stays to be tried, the state that exists (no commit, not in
+  question, so nobody is asked about it, and `waiting` lists it as any save to be tried), and
+  is tried again at the next replay and after every answer in another's place: with the save
+  in question kept it deletes the record, and with that one dropped it goes. It holds for any
+  save that comes to nothing: the store can't tell a deletion from another save. **Read over**
+  is that the save's `read_at` has, at or behind it, a commit that has carried the save in
+  question: one of the commits noted with it (its first, and each a replay made of it again)
+  or of the save it answered, if it is an answer in another's place. Each save has an id of
+  the store's own, tied to no commit, so the commits noted with it are kept however often it
+  is committed again, and after a `replace`. A save about another record, made while that one
+  was in question, is dropped as before #27. **Where it can't be told, it is held**, as losing a
+  save is worse than trying it late: the save has no `read_at`, or that commit is not in the
+  copy (after a `replace`), or the commits that carried the save in question were not all
+  noted, as it, or a save it answered, was kept before 0.6.0 (`not_all_noted`). **The saves
+  are kept in the order they were tried**, the tip's: after an answer in another's place,
+  those on the branch, then the answer, then each save tried after it, whatever it came to.
+  So the next replay tries each over what it was tried over before, and a save in question is
+  always before a save it holds, as a save is read over only saves already on the tip. (Until
+  #29 a save that fitted after an answer went after every save left in question or
+  to be tried, so a save asked about over it was tried before it at the next replay.) **What
+  holding costs**: a save held is
   tried later, over whatever is there then. One whose record was since changed is asked about.
   One whose record was deleted elsewhere and made again with the same content at the same path
   is carried out with no one asked, as comparing by content gives wherever the two changes
   arrive together; holding makes the time in which that can happen longer. Records are named
   by ids made once, so it takes a record restored by hand. Nothing changes in what `Replay`
-  answers (no path on `Nothing`, no `Comparison`), and `waiting.json` gains no state and no
-  version. **Known, and left to #29**: a save that comes to nothing as it arrives (`put`, or
-  the new intent of `in_place_of`) is not written at all, so it is still lost.
+  answers (no path on `Nothing`, no `Comparison`). **Arriving, the same** (#29): a save that
+  comes to nothing as it arrives (`put`, or the new intent of `in_place_of`), read over a save
+  in question, is kept to be tried, with an id of its own, and answered `Saved::Held` with it,
+  so that it is tried again when that save is answered (decided on #29: a new answer, as
+  "nothing" for a save still waiting would mislead an application). Read before that save was
+  made, it is `Nothing`, as before. (Until #29 it was not written at all, and so was lost.)
   Dependence is found by the comparison, not assumed from the order, and is marked by the
   path its question names (decided by the owner on #12): a save put in question depends on
   the nearest earlier save in question whose first commit wrote or deleted the file at that

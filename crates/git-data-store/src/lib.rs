@@ -84,9 +84,9 @@ pub struct Settings {
 /// it is here, each field by its name, and null where there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Waiting {
-    /// In the order they are replayed: the order they were first saved, but
-    /// that a save kept in place of one in question, or one in question that
-    /// fits once another is answered, goes after those on the branch.
+    /// In the order they are replayed, the order they were tried: the order
+    /// they were first saved, but after an answer in another's place, those
+    /// on the branch, then the answer, then each save tried again after it.
     pub saves: Vec<WaitingSave>,
     /// When the server's branch was last fetched, in seconds since 1970.
     pub fetched: Option<i64>,
