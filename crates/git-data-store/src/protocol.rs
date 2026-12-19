@@ -375,9 +375,11 @@ pub(crate) enum Answer {
 /// is told where it must be, and moves it from there alone. An error is a push
 /// known not to have been taken: one that failed before the pack's request
 /// was begun, or before it had a connection, or that the server answered with
-/// 401 or 403. What failed after that is `InDoubt`; a report the server gave
-/// up on part-way (git's `ERR`, or band 3) is `Refused`, unless it had said
-/// that it took the push (git-data-store#31).
+/// 401 or 403. A report that failed part-way is read as far as it came: it
+/// stands where it had said `ok` or `ng` for the branch. Where it had not, a
+/// report the server gave up on (git's `ERR`, or band 3) is `Refused`, and
+/// anything else that failed after the pack's request was begun is `InDoubt`
+/// (git-data-store#31).
 pub(crate) fn push(
     connection: &mut Connection,
     branch: &str,
@@ -435,24 +437,24 @@ fn post(
         answer.read_to_end(&mut report)
     };
     let words = String::from_utf8_lossy(&words);
-    let said = read
-        .map_err(Error::from)
-        .and_then(|_| status(&report, &name));
-    Ok(match said {
-        Ok(Some(Ok(()))) => Answer::Taken,
-        Ok(Some(Err(status))) => Answer::Refused(with_words(status, &words)),
-        Ok(None) => Answer::Unsaid(with_words(
+    // However the reading ended, what the report had said of the branch by
+    // then stands: a cut connection, a timeout or a fatal error after `ok` or
+    // `ng` changes nothing of it (git-data-store#31).
+    let said = status(&report, &name);
+    Ok(match (read, said) {
+        (_, Ok(Some(Ok(())))) => Answer::Taken,
+        (_, Ok(Some(Err(status)))) => Answer::Refused(with_words(status, &words)),
+        (Ok(_), Ok(None)) => Answer::Unsaid(with_words(
             "the server did not say whether it took the save".to_string(),
             &words,
         )),
-        // It gave up part-way through its report (git's `ERR`, or band 3),
-        // which may already have said that it took the push: where its branch
+        (Ok(_), Err(error)) => return Err(error),
+        // It gave up before it said (git's `ERR`, or band 3): where its branch
         // is then says (`Refused`).
-        Err(Error::NotTaken(why)) => match status(&report, &name) {
-            Ok(Some(Ok(()))) => Answer::Taken,
-            _ => Answer::Refused(with_words(why, &words)),
+        (Err(error), _) => match Error::from(error) {
+            Error::NotTaken(why) => Answer::Refused(with_words(why, &words)),
+            error => return Err(error),
         },
-        Err(error) => return Err(error),
     })
 }
 

@@ -305,8 +305,10 @@ status, a 5xx among them, when the server's refs were asked for), or before that
 connection (one not made, or a certificate that does not hold), or where the server refused
 it: it reported that it did not take the ref, or answered the pack with 401 or 403. **In
 doubt** where the pack's request was begun and no answer of the server's own came: a timeout, a
-connection cut, a 5xx (which may be a proxy's while the server took the push), or an answer
-that does not say. A push known not to have been taken leaves the note as it was before it.
+connection cut, a 5xx (which may be a proxy's while the server took the push), a redirect (the
+pack's request follows none, as git's does not, so no request after it can be taken for it), or
+an answer that does not say. A report cut off part-way stands where it had said `ok` or `ng`
+for the branch. A push known not to have been taken leaves the note as it was before it.
 Known, and left: a push cut off part-way, on a device whose saves and copy then come to
 disagree, has no way out until the server's branch moves, as `send` is refused under a
 disagreement and `start_again` while a push is in doubt.

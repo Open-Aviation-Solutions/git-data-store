@@ -284,9 +284,18 @@ fn wait_up_to<T: Send + 'static>(
 fn client(https: bool) -> reqwest::Result<Client> {
     // git follows the first request's redirect, to anywhere. Here it must be
     // to the same scheme, host and port, whatever the request: the token goes
-    // with it.
+    // with it. A request to a service itself (its POST) is not followed, as
+    // git's is not: it may have been sent whole, and a request after it that
+    // could not connect would not say so (git-data-store#31). Its redirect is
+    // then an answer that is not git's, which leaves a push in doubt.
     let same_server = Policy::custom(|attempt| {
-        if attempt.url().origin() != attempt.previous()[0].origin() || has_user(attempt.url()) {
+        let first = &attempt.previous()[0];
+        if [Service::Fetch, Service::Push]
+            .iter()
+            .any(|service| first.path().ends_with(&format!("/{}", service.name())))
+        {
+            attempt.stop()
+        } else if attempt.url().origin() != first.origin() || has_user(attempt.url()) {
             attempt.error("the server redirects to another one")
         } else if attempt.previous().len() > 5 {
             attempt.error("too many redirects")

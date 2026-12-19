@@ -2346,6 +2346,39 @@ fn a_report_given_up_on_after_it_said_taken_is_taken() {
     is_the_servers(root.path(), &server);
 }
 
+/// A report cut off part-way stands where it had said whether the server took
+/// the push (git-data-store#31). Cut after a hook's `ng`, the push is refused,
+/// and leaves no doubt; cut after `ok`, it is taken.
+#[test]
+fn a_report_cut_off_stands_where_it_had_said() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let first = server.head();
+    keep(
+        &store,
+        None,
+        &writes(&[("one.json", "1")]),
+        "one.json",
+        "1",
+        None,
+    )
+    .unwrap();
+    let hook = server.repo().join("hooks/pre-receive");
+    server.refuse_pushes("changes go through a pull request");
+    server.cut_next_report();
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(matches!(error, Error::NotTaken(_)), "{error:?}");
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(server.head(), first);
+
+    fs::remove_file(hook).unwrap();
+    server.cut_next_report();
+    store.send(MAY_WRITE).unwrap();
+    assert!(!store.waiting().unwrap().in_doubt);
+    assert_eq!(sent_since(&server, &first), "1");
+    is_the_servers(root.path(), &server);
+}
+
 /// A device offline when it last sent (the connection refused), whose saves
 /// and copy then come to disagree, starts again (git-data-store#31): the push
 /// is known not to have reached the server, so nothing is in doubt, and the

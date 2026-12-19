@@ -147,8 +147,8 @@ page's release was tested with, so that cargo has one choice for each crate
   A push known not to have been taken leaves no doubt (git-data-store#31, amending ADR 0001,
   closing #8): one that failed before the pack's request was begun, or that the server
   refused (its report, or 401 or 403 to the pack), so that `start_again` is not refused for it
-  under a disagreement; one cut off once the pack's request was begun, or answered with a 5xx,
-  stays in doubt. Not breaking.
+  under a disagreement; one cut off once the pack's request was begun, before its report said
+  `ok` or `ng`, or answered with a 5xx or a redirect, stays in doubt. Not breaking.
   It changes nothing in `waiting.json`.
 
 ## Releasing
