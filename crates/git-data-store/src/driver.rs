@@ -184,15 +184,15 @@ impl GitStore {
     /// Put a new save on the tip, as it arrives: `app` replays `intent` over
     /// the files as they are, given the files at `read_at`, the full id of
     /// the commit the person was shown (`commit`); with none, the commit the
-    /// branch is at now. If it fits, it is a commit here, as `keep` makes,
-    /// sent with every save waiting before it, as far as it can be: nothing is
+    /// branch is at now. If it fits, it is a commit here, kept with its
+    /// intent and `read_at`, sent with every save waiting before it, as far as it can be: nothing is
     /// fetched. If it is asked about, nothing is kept, and the question is
     /// for the person then and there. No other save is tried.
     ///
     /// An error is a save not made, and leaves the copy as it was: a failure
     /// of the disk or the copy is one, and not a question. Refused while the
     /// saves and the copy disagree. Where the settings name no repository, a
-    /// save that fits is a commit and no more, as `keep` makes there.
+    /// save that fits is a commit and no more: nothing is kept beside it.
     pub fn put(
         &self,
         token: Option<&str>,

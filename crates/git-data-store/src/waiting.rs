@@ -89,7 +89,8 @@ pub(crate) struct Journal {
     pub carried: Option<Box<Journal>>,
 }
 
-/// Which write a journal entry is of, and so how it is put right: `keep` and
+/// Which write a journal entry is of, and so how it is put right: `keep` (a
+/// save put on the tip, and an answer) and
 /// `replace` are finished if the copy is where they were taking it and undone
 /// if not, and the others are finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +108,7 @@ pub(crate) enum Writer {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Entry {
-    /// The store's for it, kept when it is planned again: its first commit's.
+    /// The store's for it, kept when it is replayed: its first commit's.
     pub id: String,
     /// When it was first saved, as the commit's author date.
     pub saved: Saved,
