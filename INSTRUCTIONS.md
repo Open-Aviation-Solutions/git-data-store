@@ -120,8 +120,14 @@ page's release was tested with, so that cargo has one choice for each crate
   one asked (the cost of holding every such save); and such a save as it arrives is still
   lost. That, and holding only a save read over the one in question, are git-data-store#29
   (0.6.0).
-- **0.6.0** (unreleased: the workspace's version is raised, and so released, once
-  git-data-store#29 is in too): a replay the application could not make stops the whole
+- **0.6.0** (19 December 2026). **Breaking**: `Replayed::Failed` and `Error::ReplayFailed`
+  (#26); `drop_in_question` is `drop_save`, takes no token or `Replay`, and answers
+  `Dropped` (#26); a save's id is no longer a commit's (#29); `waiting.json` is version 3, and
+  a file of version 3 is refused by 0.5 (#29); `Saved::Held` (#29). Nothing else breaks:
+  #31's change to a failed push is not breaking. **Known**: #26's held save after a drop,
+  which a drop does not remove and `Dropped` answers in `to_be_tried`; and #31's push cut off
+  part-way, under a disagreement, which stays in doubt. Each is said where it comes below.
+  In full: a replay the application could not make stops the whole
   call, and nothing more changes (git-data-store#26, amending ADR 0001). `Replayed::Failed`,
   with why, a fourth answer of `Replay::replay`, whose signature is unchanged; the call
   answers `Error::ReplayFailed { save, why }`, naming the save that failed, and the try that
