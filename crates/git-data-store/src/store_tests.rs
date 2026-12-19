@@ -1384,7 +1384,7 @@ fn replayed_and_sent(store: &GitStore, server: &Server, path: &str, since: &str)
 
 /// The file brought back from a backup newer than the copy: a save whose
 /// commit is not here at all waits, committed, until a refresh says whether
-/// the server has it. Here it has not: it is then to be planned again, not
+/// the server has it. Here it has not: it is then to be tried, not
 /// taken never to have been made.
 #[test]
 fn a_save_whose_commit_the_copy_lost_is_planned_again() {
@@ -1566,7 +1566,7 @@ fn a_send_stopped_sends_nothing_twice() {
 }
 
 /// Stopped wherever, it is finished: the dropped records are not read, and
-/// the act is planned again on the server's, and sent once.
+/// the act is tried again on the server's, and sent once.
 #[test]
 fn a_start_again_stopped_is_finished_before_anything_is_read() {
     for point in [
@@ -1670,7 +1670,7 @@ fn a_refresh_after_a_branch_put_back_by_force_is_finished() {
 /// A damaged copy replaced while a save the server lacks waits, stopped
 /// before the copy is put in place, then after: the first is undone, and the
 /// save waits in the old copy for the next refresh; the second is finished,
-/// and the save is to be planned again.
+/// and the save is to be tried.
 #[test]
 fn a_replace_stopped_is_undone_or_finished_by_where_the_copy_is() {
     for (point, replaced) in [
@@ -2004,7 +2004,7 @@ fn saves_the_server_has_are_not_handed_back_by_starting_again() {
 /// finished, and the server's branch was put back by force, so that what
 /// the old journal names is not in the new copy; stopped once the copy is
 /// in place. The old journal is not finished on the new copy: its refs are
-/// the server's, and the save is still to be planned again.
+/// the server's, and the save is still to be tried.
 #[test]
 fn a_replace_stopped_never_finishes_the_old_copys_journal_on_the_new() {
     let server = Server::start();
@@ -2100,7 +2100,7 @@ fn only_a_copy_made_before_saves_were_kept_is_taken_to_be_the_servers() {
 
 /// A copy whose branch can't be read (a broken `HEAD`, or the tip's commit
 /// gone): what waits is still said, with that the copy can't be read, and a
-/// refresh keeps it, to be planned again.
+/// refresh keeps it, to be tried.
 #[test]
 fn saves_waiting_beside_a_copy_that_cant_be_read_are_said() {
     let server = Server::start();
@@ -2280,7 +2280,7 @@ fn a_start_again_is_not_begun_while_a_push_is_in_doubt() {
 }
 
 /// The other order: a `start_again` stopped (nothing is in doubt then), and
-/// the next use finishes it. The save planned again is then sent, and the
+/// the next use finishes it. The save to be tried is then sent, and the
 /// server hangs up: the push is in doubt, and a restart still refuses
 /// `start_again`, loses nothing, and sends the save once.
 #[test]
@@ -2556,7 +2556,7 @@ fn files_of(directory: &Path, within: &Path) -> Vec<PathBuf> {
 /// saves wait, one in a pack of the copy's own and one loose (the two limits
 /// recorded on pilot-logbook#120 on 2026-12-14). Nothing hangs, nothing is
 /// taken for the system's fault, and refreshing mends it: each save is sent,
-/// or planned again and sent, once.
+/// or tried again and sent, once.
 #[test]
 fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
     let server = Server::start();
