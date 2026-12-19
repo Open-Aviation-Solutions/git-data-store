@@ -29,10 +29,17 @@ pub enum Error {
     NoRepository(String),
     /// The application could not replay a save (`Replayed::Failed`), with its
     /// why: the records as they are could not be read, say, or the save's
-    /// intent is of a version it does not read. The whole call stopped, and
-    /// nothing changed: no save was kept, dropped, put in question or sent,
-    /// and the next replay tries them all again (git-data-store#26).
-    ReplayFailed(String),
+    /// intent is of a version it does not read (git-data-store#26). `save` is
+    /// the id of the save waiting that failed (`WaitingSave::id`), which
+    /// `drop_in_question` takes, and none for a save not kept yet: one
+    /// arriving, or an answer's new save. The try that failed wrote nothing:
+    /// no save was kept, dropped, put in question or sent by it, and the next
+    /// replay tries them all again. What an earlier round of `replay_apart`
+    /// wrote stands, and `waiting` says what it was.
+    ReplayFailed {
+        save: Option<String>,
+        why: String,
+    },
     Other(String),
 }
 
@@ -47,7 +54,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
-            | Error::ReplayFailed(why)
+            | Error::ReplayFailed { why, .. }
             | Error::Other(why) => why,
         }
     }
@@ -70,7 +77,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
-            | Error::ReplayFailed(why)
+            | Error::ReplayFailed { why, .. }
             | Error::Other(why) => *why = without_token(why, token),
         }
         self

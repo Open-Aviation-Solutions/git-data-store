@@ -81,10 +81,11 @@ pub enum Replayed {
     /// records as they are now could not be read, or the intent is of a
     /// version this application does not read. Not a question, as no answer
     /// of the person's changes it, nor a sign that the save is wrong. The
-    /// whole call stops with `Error::ReplayFailed`, and nothing changes: the
-    /// branch and the saves waiting are as they were, no save is kept,
-    /// dropped, put in question or sent, those tried before it included, and
-    /// an answer is not made. The next replay tries them all again
+    /// call stops with `Error::ReplayFailed`, naming the save, and nothing
+    /// more changes: the try that failed writes nothing, so no save is kept,
+    /// dropped, put in question or sent by it, those tried before it
+    /// included, and an answer is not made. What an earlier round of
+    /// `replay_apart` wrote stands. The next replay tries them all again
     /// (git-data-store#26).
     Failed(String),
 }
@@ -234,8 +235,9 @@ impl GitStore {
     /// Nothing is fetched: the saves kept are sent as far as they can be.
     ///
     /// Where the replay of the new save, or of any save tried again after it,
-    /// fails (`Error::ReplayFailed`), the answer is not made: nothing is
-    /// written or sent, and the save in question stays as it was.
+    /// fails (`Error::ReplayFailed`, naming that save, or none for the new
+    /// one), the answer is not made: nothing is written or sent, and the save
+    /// in question stays as it was.
     pub fn in_place_of(
         &self,
         token: Option<&str>,
@@ -256,6 +258,15 @@ impl GitStore {
     /// or to be tried, is tried again, as `in_place_of` does. Nothing is
     /// fetched. Where the replay of any of them fails (`Error::ReplayFailed`),
     /// it is not dropped, and nothing is written or sent.
+    ///
+    /// A save to be tried (no commit, and not in question) is dropped too, by
+    /// the id an `Error::ReplayFailed` names, so that one the application
+    /// fails at every time does not hold every send and every answer for good
+    /// (git-data-store#26): the person's choice, offered when a send fails on
+    /// it. That drop tries no save, so it can't fail on the one it drops, nor
+    /// on another that fails too: it writes the file alone, and the next
+    /// replay tries and sends the rest. A save on the branch is made to be
+    /// tried by `start_again`, which keeps every save.
     pub fn drop_in_question(
         &self,
         token: Option<&str>,
@@ -264,16 +275,29 @@ impl GitStore {
     ) -> Result<Put> {
         let _held = self.place.enter();
         self.is_ours()?;
-        self.in_question(save)?;
+        if !self
+            .without_commit(save)?
+            .is_some_and(|entry| entry.in_question)
+        {
+            return self.noting_damage(self.drop_to_be_tried(save));
+        }
         self.answering(token, Some(save), None, app)
     }
 
     /// The intent of a save in question, refused if there is none of that
     /// name.
     fn in_question(&self, save: &str) -> Result<String> {
-        let none = || Error::Other(format!("no save {save} is in question"));
+        match self.without_commit(save)? {
+            Some(entry) if entry.in_question => Ok(entry.intent),
+            _ => Err(Error::Other(format!("no save {save} is in question"))),
+        }
+    }
+
+    /// The save of that name with no commit, in question or to be tried, if
+    /// there is one.
+    fn without_commit(&self, save: &str) -> Result<Option<Entry>> {
         if self.settings.repo_url.is_none() {
-            return Err(none());
+            return Ok(None);
         }
         let repo = Repository::open(&self.place.copy)?;
         let mut found = self
@@ -281,8 +305,35 @@ impl GitStore {
             .record
             .saves
             .into_iter();
-        let found = found.find(|entry| entry.id == save && entry.in_question);
-        Ok(found.ok_or_else(none)?.intent)
+        Ok(found.find(|entry| entry.id == save && entry.commit.is_none()))
+    }
+
+    /// Drop a save to be tried, writing the file alone, and trying no save.
+    /// Refused if there is none of that name.
+    fn drop_to_be_tried(&self, save: &str) -> Result<Put> {
+        let none = || Error::Other(format!("no save {save} is in question or to be tried"));
+        if self.settings.repo_url.is_none() {
+            return Err(none());
+        }
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        saves.settled()?;
+        let record = &mut saves.record;
+        let to_be_tried =
+            |entry: &Entry| entry.id == save && entry.commit.is_none() && !entry.in_question;
+        if !record.saves.iter().any(to_be_tried) {
+            return Err(none());
+        }
+        record.saves.retain(|entry| !to_be_tried(entry));
+        if record.saves.is_empty() {
+            record.backed_up = record.backed_up.max(record.fetched);
+        }
+        record.write(&self.place.waiting)?;
+        Ok(Put {
+            saved: Saved::Nothing,
+            in_question: Vec::new(),
+            not_sent: None,
+        })
     }
 
     /// A save to a copy started on the device: a commit, and the branch moved
@@ -292,7 +343,8 @@ impl GitStore {
         let (branch, tip) = started_at(&repo)?;
         let now = gix_date::Time::now_local_or_utc();
         let read_at = read_at.unwrap_or(tip);
-        let saved = match self.try_on(&repo, intent, Some(read_at), tip, tip, now, app)? {
+        let tried = self.try_on(&repo, None, intent, Some(read_at), tip, tip, now, app);
+        let saved = match tried? {
             Tried::Kept(commit) => {
                 show_here(&repo, &branch, commit)?;
                 let commit = commit.to_string();
@@ -380,7 +432,7 @@ impl GitStore {
         let mut kept = Vec::new();
         if let Some((intent, read_at)) = new {
             let read_at = read_at.unwrap_or(tip);
-            match self.try_on(repo, &intent, Some(read_at), origin, tip, now, app)? {
+            match self.try_on(repo, None, &intent, Some(read_at), origin, tip, now, app)? {
                 Tried::Kept(commit) => {
                     tip = commit;
                     saved = Saved::Kept {
@@ -430,7 +482,9 @@ impl GitStore {
                 }
                 let read_at = save.read_at.as_deref().and_then(commit_id);
                 let authored = save.saved.into();
-                match self.try_on(repo, &save.intent, read_at, origin, tip, authored, app)? {
+                let (id, intent) = (Some(save.id.as_str()), save.intent.as_str());
+                let tried = self.try_on(repo, id, intent, read_at, origin, tip, authored, app);
+                match tried? {
                     Tried::Kept(commit) => {
                         tip = commit;
                         save.commit = Some(commit.to_string());
@@ -488,12 +542,14 @@ impl GitStore {
     /// `there`, given what it was read at, and make its commit there, on no
     /// ref, if it fits; authored `authored`. A failure of the disk or the
     /// copy is an error, and not a question; so is a replay the application
-    /// could not make (`Error::ReplayFailed`). Either is met before anything
-    /// is written, so the call it stops leaves everything as it was.
+    /// could not make (`Error::ReplayFailed`, naming `save`, the save's id if
+    /// it is one waiting). Either is met before the call writes anything, so
+    /// the try it stops writes nothing.
     #[allow(clippy::too_many_arguments)]
     fn try_on(
         &self,
         repo: &Repository,
+        save: Option<&str>,
         intent: &str,
         read_at: Option<ObjectId>,
         there: ObjectId,
@@ -516,7 +572,10 @@ impl GitStore {
             } if !changeset.is_empty() => (changeset, message, compared),
             Replayed::Keep { .. } | Replayed::Nothing => return Ok(Tried::Nothing),
             Replayed::Ask(question) => return Ok(Tried::Asked(question)),
-            Replayed::Failed(why) => return Err(Error::ReplayFailed(why)),
+            Replayed::Failed(why) => {
+                let save = save.map(str::to_string);
+                return Err(Error::ReplayFailed { save, why });
+            }
         };
         if compared.is_none() {
             if let Some(path) = changed_since(repo, &changeset, read_at, there, tip)? {
@@ -567,11 +626,14 @@ impl GitStore {
     /// that stopped: the server could not be asked, the disk failed, or the
     /// saves and the copy disagree (`Waiting::disagreement`), which is the
     /// person's to decide, or the application could not replay a save
-    /// (`Error::ReplayFailed`). What is shown is then what was shown before
-    /// it, or what it built, whole: the next replay goes on from either. A
-    /// replay that failed builds nothing: what the round's refresh fetched is
-    /// noted, as any refresh notes it, and no save is kept, dropped, put in
-    /// question or sent, those before it included.
+    /// (`Error::ReplayFailed`, naming the save). What is shown is then what
+    /// was shown before it, or what it built, whole: the next replay goes on
+    /// from either. A round whose replay failed builds nothing: no save is
+    /// kept, dropped, put in question or sent by it, those before it
+    /// included. What its refresh fetched is noted, as any refresh notes it,
+    /// and what an earlier round of the call wrote stands: the error is
+    /// answered alone, and `waiting` says what those left, each save in
+    /// question among them.
     pub fn replay_apart(
         &self,
         token: &str,
@@ -712,7 +774,9 @@ impl GitStore {
             }
             let read_at = save.read_at.as_deref().and_then(commit_id);
             let authored = save.saved.into();
-            match self.try_on(repo, &save.intent, read_at, there, tip, authored, app)? {
+            let (id, intent) = (Some(save.id.as_str()), save.intent.as_str());
+            let tried = self.try_on(repo, id, intent, read_at, there, tip, authored, app);
+            match tried? {
                 Tried::Kept(id) => {
                     tip = id;
                     save.commit = Some(id.to_string());

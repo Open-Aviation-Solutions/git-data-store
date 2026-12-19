@@ -12,8 +12,9 @@ them, and from #21, were made as it was accepted (#15). Amended on 19 December 2
 deciding which rule): a save that comes to nothing is not dropped while any save before it is
 in question, as a deletion of a record a save in question makes was lost so. The paragraphs it
 changed say what they said before. Amended on 19 December 2026 by #26 (for 0.6.0), from its
-"Answers (2026-12-19)": a replay the application could not make (`Replayed::Failed`) stops the
-whole call, and nothing changes; the paragraphs it added say so.
+"Answers (2026-12-19)" and "Answers (2026-12-19), the review's four points": a replay the
+application could not make (`Replayed::Failed`) stops the call, and nothing more changes; the
+paragraphs it added say so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -291,20 +292,29 @@ What follows:
 
 - **A replay that fails or is killed shows what was shown before it.** There is no state
   between.
-- **A replay the application could not make stops the whole call, and nothing changes**
+- **A replay the application could not make stops the call, and nothing more changes**
   (#26, its answers of 19 December 2026; added then, and before it an application had only
   `Nothing`, which dropped the save, or `Ask`, which put it in question for something the
   person can't answer). `Failed` is not a question: no answer of the person's changes it, and
   the save may be fine; such a failure is nearly always about the device (the records as
   they are can't be read, or the app is older than the save), not one save. The call answers
-  an error of its own kind (`Error::ReplayFailed`), with why, and writes nothing: the branch
-  and the saves waiting are as they were, no save is kept, dropped, put in question or sent,
-  those before it included, and the next replay tries them all again. So a replay never
-  stops part-way. The same wherever a save is tried: arriving, an answer (its new save, and
-  the saves tried again after it), and replayed apart; an answer that fails so is not made.
-  As the replay is built apart and the branch moved once (step 3), a failure met while
-  building leaves everything unwritten, as a failure of the disk already did. The refresh
-  before it is the round's first write, and stands: what it fetched is noted.
+  an error of its own kind (`Error::ReplayFailed`), with why and the id of the save that
+  failed, and the try that failed writes nothing: no save is kept, dropped, put in question
+  or sent by it, those before it included, and the next replay tries them all again. The
+  same wherever a save is tried: arriving, an answer (its new save, and the saves tried again
+  after it), and replayed apart; an answer that fails so is not made. As a round is built
+  apart and the branch moved once (step 3), a failure met while building leaves the round
+  unwritten, as a failure of the disk already did. Two writes stand: **the refresh's own**,
+  the round's first (step 3), so the fetch is noted (when, the server's ref, the saves found
+  there already) while the saves, the branch and the server are as they were; and **what an
+  earlier round of the same call wrote**, on `MovedOn` (step 4): the branch and the saves are
+  as it left them, and the call answers the error alone, with no result beside it. The host
+  reads `waiting` after it, which holds each save in question; the call is not made one write
+  (decided on #26: a failure in a later round needs another device to push records this app
+  can't read between two rounds). **A save that fails every time can be let go**: the person
+  may drop a save to be tried by the id the error names (`drop_in_question`, which tries no
+  save to do so), so that it does not hold every send and answer; a save on the branch is
+  first made to be tried by `start_again`, which keeps every save.
 - **A waiting save is a commit on the branch, in question, or to be tried.** "To be planned
   again" goes, and with it the need for an application to plan the waiting saves over the
   files on every read. A read is the branch's commit. A save **to be tried** has no commit

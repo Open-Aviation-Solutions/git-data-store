@@ -359,16 +359,22 @@ are the crate's.
 - **A refusal and a failure are told apart** (`save::commit_or_refused`): a changeset, a
   message or an author the store refuses is a `Refused` question; the disk or the copy failing
   is an error, which stops the replay, and nobody is asked.
-- **A replay the application could not make stops the whole call** (git-data-store#26):
-  `Replayed::Failed`, with why (the records as they are could not be read, or the intent is
-  of a version the application does not read), is no question, as no answer of the person's
-  changes it. `try_on` answers it as `Error::ReplayFailed`, before anything is written, as a
-  failure of the disk is: no save is kept, dropped, put in question or sent, those tried
-  before it included, the branch does not move, and the next replay tries them all again.
-  `ReplayedApart` does not carry it: the call answers the error. The round's refresh, before
-  it, is a write of its own, as above: what it fetched stays noted (when, the server's ref,
-  the saves it found sent), and the saves waiting are as they were
-  (`a_replay_that_fails_apart_after_saves_that_fit_changes_nothing`).
+- **A replay the application could not make stops the call, and nothing more changes**
+  (git-data-store#26): `Replayed::Failed`, with why (the records as they are could not be
+  read, or the intent is of a version the application does not read), is no question, as no
+  answer of the person's changes it. `try_on` answers it as `Error::ReplayFailed`, with why
+  and the id of the save that failed (`save`), before anything is written, as a failure of
+  the disk is: the round writes nothing, so no save is kept, dropped, put in question or sent
+  by it, those tried before it included, the branch does not move, and the next replay tries
+  them all again (`a_replay_that_fails_apart_after_saves_that_fit_changes_nothing`).
+  `ReplayedApart` does not carry it: the call answers the error alone. **What it leaves
+  written**: the round's refresh, before it, is a write of its own, as above, so what it
+  fetched stays noted (when, the server's ref, the saves it found sent), while the saves,
+  `backed_up`, the branch and the server are as they were; and **what an earlier round of
+  the same call wrote stands** (a round on `MovedOn`): the branch and the saves are as that
+  round left them, and the host reads `waiting` after the error, which holds each save in
+  question (`a_replay_that_fails_in_a_second_round_leaves_what_the_first_wrote`). The call is
+  not made one write.
 - **A `Question` is spelled one way for a host** (ADR 0001, sections 4 and 5): `kind` in lower
   case, `why`, `path`, `fields`, `read_at` and `depends_on`, null where there are none. Each
   field is `field` (its keys from the record down, `[]` for the whole), `was`, `yours` and
@@ -406,10 +412,19 @@ and `not_sent` says why).
   cautions is this too. The application is given the intent it replaces, so that it can keep
   the ids that one made, and answers the new one's; the new save carries the commit the panel
   was showing. Asked about, nothing is written, and the save in question stays as it was.
-- **`drop_in_question`**: an answer that drops it.
+- **`drop_in_question`**: an answer that drops it. It also drops a save that is **to be
+  tried** (no commit, not in question), by the id an `Error::ReplayFailed` names, so that one
+  the application fails at every time does not hold every send and every answer for good
+  (git-data-store#26): the person's choice, offered when a send fails on it. That drop tries
+  no save, so it can't fail on the one it drops, nor on another that fails too: it writes the
+  file alone, and the next replay sends the rest
+  (`a_save_to_be_tried_that_fails_is_dropped_by_its_id`). A save on the branch that fails is
+  first made to be tried by `start_again`, which keeps every save. With git-data-store#29's
+  ids of their own, the call may be renamed, as it no longer drops only a save in question.
 - **A replay that fails** (`Replayed::Failed`), of a save arriving, of an answer's new save,
-  or of any save tried again after an answer, is the call's error (`Error::ReplayFailed`),
-  and nothing is written or sent: nothing is kept, and an answer is not made, its save in
+  or of any save tried again after an answer, is the call's error (`Error::ReplayFailed`,
+  naming the save that failed, or none for a save not kept yet), and nothing is written or
+  sent: nothing is kept, and an answer is not made, its save in
   question as it was (`a_replay_that_fails_on_arrival_keeps_nothing_and_answers_the_error`,
   `an_answer_whose_replay_fails_is_not_made`).
 - **After any answer, every save in question, or to be tried, is tried again**, in order, on

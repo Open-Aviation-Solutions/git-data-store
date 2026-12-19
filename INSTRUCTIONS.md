@@ -122,13 +122,15 @@ page's release was tested with, so that cargo has one choice for each crate
   (0.6.0).
 - **0.6.0** (unreleased: the workspace's version is raised, and so released, once
   git-data-store#29 is in too): a replay the application could not make stops the whole
-  call, and nothing changes (git-data-store#26, amending ADR 0001). `Replayed::Failed`, with
-  why, a fourth answer of `Replay::replay`, whose signature is unchanged; the call answers
-  `Error::ReplayFailed`, with why, and writes nothing, wherever a save is tried (`put`,
-  `in_place_of`, `drop_in_question` and the saves tried again after an answer,
-  `replay_apart`). Breaking: a new kind of `Error`, for an application that matches every
-  kind, and a new answer of `Replayed`, for one that matches every answer. Nothing in
-  `waiting.json` changed.
+  call, and nothing more changes (git-data-store#26, amending ADR 0001). `Replayed::Failed`,
+  with why, a fourth answer of `Replay::replay`, whose signature is unchanged; the call
+  answers `Error::ReplayFailed { save, why }`, naming the save that failed, and the try that
+  failed writes nothing, wherever a save is tried (`put`, `in_place_of`, `drop_in_question`
+  and the saves tried again after an answer, `replay_apart`). What an earlier round of
+  `replay_apart` wrote, and the round's refresh, stand: the host reads `waiting` after the
+  error. `drop_in_question` also drops a save to be tried, by the id the error names.
+  Breaking: a new kind of `Error`, for an application that matches every kind, and a new
+  answer of `Replayed`, for one that matches every answer. Nothing in `waiting.json` changed.
 
 ## Releasing
 

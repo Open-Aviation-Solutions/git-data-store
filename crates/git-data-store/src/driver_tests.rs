@@ -38,6 +38,9 @@ struct Logbook<'a> {
     /// A log whose saves it can't replay, as an app older than them, or one
     /// that can't read the records as they are, could not.
     failing: Option<&'a str>,
+    /// How many replays it makes before it fails, as one that can't read
+    /// records another device pushed meanwhile would.
+    failing_after: usize,
     /// The intents it was asked about, in order.
     asked: RefCell<Vec<String>>,
 }
@@ -61,7 +64,8 @@ impl Replay for Logbook<'_> {
         }
         let intent: Value = serde_json::from_str(intent).unwrap();
         let about = [&intent["log"], &intent["correct"], &intent["delete"]];
-        if let Some(id) = self.failing {
+        let past = self.asked.borrow().len() > self.failing_after;
+        if let Some(id) = self.failing.filter(|_| past) {
             if about.iter().any(|about| about.as_str() == Some(id)) {
                 return Replayed::Failed(format!("{id} can't be read"));
             }
@@ -1349,6 +1353,15 @@ fn an_answer_stopped_at_each_step_leaves_it_whole() {
     }
 }
 
+/// The error of a replay that failed, of the save `save` (none for one not
+/// kept yet), about the log `id`.
+fn failed(save: Option<&str>, id: &str) -> Error {
+    Error::ReplayFailed {
+        save: save.map(str::to_string),
+        why: format!("{id} can't be read"),
+    }
+}
+
 /// The file of saves waiting, as it is on the disk.
 fn waiting_file(root: &tempfile::TempDir) -> Vec<u8> {
     std::fs::read(root.path().join("waiting.json")).unwrap()
@@ -1371,9 +1384,8 @@ fn a_replay_that_fails_on_arrival_keeps_nothing_and_answers_the_error() {
         ..Default::default()
     };
     let intent = log("f2", 2).to_string();
-    let failed = store.put(Some(MAY_WRITE), &intent, None, &app);
-    let why = "f2 can't be read".to_string();
-    assert_eq!(failed.unwrap_err(), Error::ReplayFailed(why));
+    let put = store.put(Some(MAY_WRITE), &intent, None, &app);
+    assert_eq!(put.unwrap_err(), failed(None, "f2"), "naming no save kept");
     assert_eq!(store.commit().unwrap(), shown);
     assert_eq!(waiting_file(&root), file);
     assert_eq!(server.head(), first, "nothing was sent");
@@ -1390,7 +1402,7 @@ fn a_replay_that_fails_apart_after_saves_that_fit_changes_nothing() {
     let (store, _root) = fetched(&server.url());
     kept(&store, log("f1", 1));
     kept(&store, log("f2", 2));
-    kept(&store, log("f3", 3));
+    let third = kept(&store, log("f3", 3));
     Server::move_on(&server.repo());
     // Fetched already, so that the round's own refresh, a write of its own
     // before the replay, notes no more than when it fetched.
@@ -1404,9 +1416,8 @@ fn a_replay_that_fails_apart_after_saves_that_fit_changes_nothing() {
         failing: Some("f3"),
         ..Default::default()
     };
-    let failed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
-    let why = "f3 can't be read".to_string();
-    assert_eq!(failed.unwrap_err(), Error::ReplayFailed(why));
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+    assert_eq!(replayed.unwrap_err(), failed(Some(&third), "f3"));
     assert_eq!(
         app.asked.borrow().len(),
         3,
@@ -1437,7 +1448,7 @@ fn an_answer_whose_replay_fails_is_not_made() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let logged = kept(&store, log("f1", 1));
-    kept(&store, log("f2", 2));
+    let other = kept(&store, log("f2", 2));
     Server::move_on(&server.repo());
     let app = Logbook {
         cautions: BTreeSet::from(["f1", "f2"]),
@@ -1454,12 +1465,12 @@ fn an_answer_whose_replay_fails_is_not_made() {
         assert_eq!(server.head(), elsewhere, "{what}: nothing was sent");
     };
 
-    for failing in ["f1", "f2"] {
+    for (failing, save) in [("f1", None), ("f2", Some(other.as_str()))] {
         let app = Logbook {
             failing: Some(failing),
             ..Default::default()
         };
-        let why = Error::ReplayFailed(format!("{failing} can't be read"));
+        let why = failed(save, failing);
         let put = store.in_place_of(Some(MAY_WRITE), &logged, Some(&shown), confirming, &app);
         assert_eq!(put.unwrap_err(), why, "in place of, {failing} failing");
         as_it_was(&format!("in place of, {failing} failing"));
@@ -1469,8 +1480,7 @@ fn an_answer_whose_replay_fails_is_not_made() {
         ..Default::default()
     };
     let dropped = store.drop_in_question(Some(MAY_WRITE), &logged, &app);
-    let why = Error::ReplayFailed("f2 can't be read".to_string());
-    assert_eq!(dropped.unwrap_err(), why);
+    assert_eq!(dropped.unwrap_err(), failed(Some(&other), "f2"));
     as_it_was("dropped");
 
     let app = Logbook::default();
@@ -1480,5 +1490,100 @@ fn an_answer_whose_replay_fails_is_not_made() {
     assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
     assert!(put.in_question.is_empty(), "{put:?}");
     assert_eq!(subjects(&server, &elsewhere), "Log f1\nLog f2");
+    assert!(waiting(&store).is_empty());
+}
+
+/// A replay apart whose first round is kept and meets a server that moved
+/// on, and whose second fails: what the first round wrote stands (a save put
+/// in question, one kept on the branch), the error is answered alone, and
+/// `waiting` says what it left. The second writes nothing more
+/// (git-data-store#26).
+#[test]
+fn a_replay_that_fails_in_a_second_round_leaves_what_the_first_wrote() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let first = server.head();
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 2));
+    Server::move_on(&server.repo());
+    assert!(waiting(&store).iter().all(|save| save.1 && !save.2));
+
+    // Each round asks about f1 and f2: f2 fails from the third replay on, in
+    // the second round, after another device pushed during the first.
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        contended: Some(&server),
+        failing: Some("f2"),
+        failing_after: 2,
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+    assert_eq!(replayed.unwrap_err(), failed(Some(&other), "f2"));
+    assert_eq!(app.asked.borrow().len(), 4, "two rounds of two");
+    assert_eq!(
+        waiting(&store),
+        [(logged, false, true, None), (other, true, false, None)],
+        "as the first round left them"
+    );
+    assert_eq!(landings(&store, "f2"), Some(json!({ "landings": 2 })));
+    assert!(landings(&store, "f1").is_none());
+    let sent = subjects(&server, &first);
+    assert!(!sent.contains("Log"), "nothing was sent: {sent}");
+}
+
+/// A save to be tried that the application fails at every time (here after
+/// `start_again`, which keeps every save, to be tried) is dropped by the id
+/// the error names, without trying any save, so that another failing too
+/// does not hold it; the next replay then sends the rest (git-data-store#26).
+#[test]
+fn a_save_to_be_tried_that_fails_is_dropped_by_its_id() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    let logged = kept(&store, log("f1", 1));
+    let other = kept(&store, log("f2", 2));
+    Server::move_on(&server.repo());
+    refresh(&store).unwrap();
+    let again = store.start_again().unwrap();
+    let ids: Vec<_> = again
+        .iter()
+        .map(|save| (&save.id, save.committed))
+        .collect();
+    assert_eq!(
+        ids,
+        [(&logged, false), (&other, false)],
+        "kept, to be tried"
+    );
+    let elsewhere = server.head();
+
+    let app = Logbook {
+        failing: Some("f1"),
+        ..Default::default()
+    };
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app);
+    let error = replayed.unwrap_err();
+    assert_eq!(error, failed(Some(&logged), "f1"));
+    let Error::ReplayFailed { save: Some(id), .. } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        waiting(&store),
+        [
+            (logged.clone(), false, false, None),
+            (other.clone(), false, false, None)
+        ]
+    );
+
+    app.asked.borrow_mut().clear();
+    let dropped = store.drop_in_question(Some(MAY_WRITE), &id, &app).unwrap();
+    assert_eq!(dropped.saved, Saved::Nothing);
+    assert!(dropped.in_question.is_empty() && dropped.not_sent.is_none());
+    assert!(app.asked.borrow().is_empty(), "no save was tried");
+    assert_eq!(waiting(&store), [(other, false, false, None)]);
+    assert_eq!(server.head(), elsewhere);
+    store.drop_in_question(None, &id, &app).unwrap_err();
+
+    let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+    assert!(replayed.not_sent.is_none() && replayed.in_question.is_empty());
+    assert_eq!(subjects(&server, &elsewhere), "Log f2");
     assert!(waiting(&store).is_empty());
 }
