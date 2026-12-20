@@ -245,6 +245,25 @@ impl Record {
         }
     }
 
+    /// The repository a `connect` stopped part-way was making the copy's,
+    /// from the file at `path`, read whoever's it is: None where there is no
+    /// such journal, or the file can't be read.
+    pub fn connecting(path: &Path) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Written {
+            repository: String,
+            journal: Option<Journaled>,
+        }
+        #[derive(Deserialize)]
+        struct Journaled {
+            #[serde(rename = "write")]
+            writer: Writer,
+        }
+        let written: Written = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let journal = written.journal?;
+        (journal.writer == Writer::Connect).then_some(written.repository)
+    }
+
     /// Put right, in the saves, a write that its journal names and a kill or
     /// an error stopped, given the commits the copy's branch and the server's
     /// ref are at (None: not known), and take the journal out. `keep` and

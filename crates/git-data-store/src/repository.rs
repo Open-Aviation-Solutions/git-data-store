@@ -105,15 +105,40 @@ impl Repository {
             .is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_err())
     }
 
-    /// Note in the copy's configuration that it is the repository's at this
-    /// address, as a clone would (`GitStore::connect`). The file is replaced
-    /// whole, and synced: written beside as git's lock on it, which a kill
-    /// leaves to be cleared up (`Place::enter`).
-    pub fn set_address(&self, url: &str) -> Result<()> {
+    /// The copy's configuration with this address in it, as `set_address`
+    /// writes it, or why it can't be: a configuration that can't be read, or
+    /// already names an address, or has git take this one for another
+    /// (`insteadOf`, `pushInsteadOf`), with which the copy would not be the
+    /// repository's (`is_of`) or would push elsewhere (`GitStore::connect`).
+    pub fn with_address(&self, url: &str) -> Result<gix_config::File> {
+        let refused = |why: &str| Err(Error::Other(format!("the copy can't be connected: {why}")));
         let mut config = self.config()?;
+        if config.raw_value_by("remote", "origin", "url").is_ok() {
+            return refused("its configuration names an address already");
+        }
+        if rewritten(&config, url, "insteadOf") || rewritten(&config, url, "pushInsteadOf") {
+            return refused("its configuration has git take the settings' address for another");
+        }
         config
             .set_raw_value_by("remote", "origin", "url", url)
             .map_err(|error| Error::Other(error.to_string()))?;
+        // As it will be read again once written.
+        let again = config.to_string().parse::<gix_config::File>();
+        let origin = again
+            .ok()
+            .and_then(|again| again.raw_value_by("remote", "origin", "url").ok());
+        match origin.is_some_and(|origin| origin == url.as_bytes()) {
+            true => Ok(config),
+            false => refused("the settings' address can't be written in its configuration"),
+        }
+    }
+
+    /// Note in the copy's configuration that it is the repository's at this
+    /// address, as a clone would (`GitStore::connect`), where `with_address`
+    /// allows it. The file is replaced whole, and synced: written beside as
+    /// git's lock on it, which a kill leaves to be cleared up (`Place::enter`).
+    pub fn set_address(&self, url: &str) -> Result<()> {
+        let config = self.with_address(url)?;
         let (path, new) = (
             self.directory.join("config"),
             self.directory.join("config.lock"),

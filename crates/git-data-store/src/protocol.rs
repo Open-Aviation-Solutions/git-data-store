@@ -380,8 +380,8 @@ pub(crate) enum Answer {
 
 /// Push a commit as the branch, if the server's is still at `base`: the server
 /// is told where it must be, and moves it from there alone. With no `base`,
-/// the branch is made, if the server has none by that name
-/// (`GitStore::connect`). An error is a push
+/// the branch is made, if the server has no branch at all
+/// (`GitStore::connect`): with only another, it is `HasOtherHistory`. An error is a push
 /// known not to have been taken: one that failed before the pack's request
 /// was begun, or before it had a connection, or that the server answered with
 /// 401 or 403. A report that failed part-way is read as far as it came: it
@@ -399,6 +399,14 @@ pub(crate) fn push(
     let refs = Refs::ask(connection, Service::Push)?;
     if refs.at(branch) != base {
         return Ok(Answer::MovedOn);
+    }
+    // A branch made where the server has another is beside a history that is
+    // not this one's: refused, as `connect` refuses it from the refs it asked
+    // first, which may have been before that branch was made.
+    if base.is_none() && refs.has_branches() {
+        return Err(crate::other_history(&format!(
+            "it has other branches, and no {branch}"
+        )));
     }
     if !refs.can("report-status") {
         return Err(not_gits("it would not say whether it took the save"));

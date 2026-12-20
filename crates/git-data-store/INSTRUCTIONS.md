@@ -158,13 +158,29 @@ the copy. **The server is asked for its refs first**, and it goes on by what the
 
 - **no branch at all** (an empty repository): the whole history is sent, `start`'s empty first
   commit included, and `main` is made there at the copy's tip. The push names a base of all
-  zeros (`protocol::push` with no base), which the server takes only while it has no `main`.
+  zeros (`protocol::push` with no base), which the server takes only while it has no `main`;
+  and where the refs the push is given show another branch, made since they were first asked,
+  it is `HasOtherHistory`, with nothing sent.
 - **`main` at a commit of the copy's history** (a connect cut short after its push, or a copy
   connected again with nothing saved elsewhere meanwhile): what comes after that commit is
   sent, or nothing where it is the tip.
 - **anything else** (`main` at a commit the copy's history lacks, or only another branch):
   `Error::HasOtherHistory`, a kind of its own, with nothing sent and nothing changed here. What
   to offer then is the application's (pilot-logbook#408).
+
+**A branch made or moved on the server while the push is under way** (the push's `MovedOn`,
+from its own refs or from asking them again after a refusal) has the refs asked again: with
+`main` at the tip (an earlier push of this copy's, landing late) it is connected; at a commit
+the copy's history lacks, or with only another branch, it is `HasOtherHistory`; and anything
+else is still `MovedOn`, for connecting again
+(`a_branch_made_on_the_server_during_a_connect_is_the_copys_or_another_history`).
+
+**Before anything is asked or sent**, the copy's configuration is checked as `set_address`
+will write it (`Repository::with_address`): one that can't be read, already names an
+address, or has git take the settings' address for another (`url.*.insteadOf`, which would
+leave the copy not the repository's, or `pushInsteadOf`) is refused, with nothing sent or
+changed
+(`a_copy_whose_configuration_would_not_make_it_the_repositorys_is_refused_before_anything_is_sent`).
 
 `save::sent_with` makes the pack, as for a send: given every commit from the first, it is the
 whole history, as an object a commit takes the place of is then in the pack too, and is never
@@ -197,8 +213,17 @@ So a kill leaves a copy started here or the repository's whole, never one read a
 the history is sent once (`a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_once`,
 `a_push_cut_off_part_way_is_connected_by_the_next_whether_it_was_taken_or_not`). Until
 `connect` answers, the application keeps the copy as one started here (settings with no
-address, which read it) and connects again; a store with the address refuses to read a copy
-still started here. Over a copy that is the settings' repository's already, `connect` is done
+address, which read it); a store with the address refuses to read a copy still started here.
+**An application that started a `connect` that has not answered calls `connect` again first,
+before any read or save**, as a kill once the journal is written leaves a copy that is the
+repository's, which a store with no address reads none of (git-data-store#3). Such a store
+answers **`Error::Connecting`** for it where the journal is still there (its why names the
+address), from a read, a save or `start`, and changes nothing; it does not finish the connect
+itself, as the copy would then be a repository's all the same, and a save kept over it by a
+store with no address would wait nowhere. A kill after the last step, before `connect`
+answered, leaves no journal: the copy is the repository's, and a store with no address
+refuses it as any repository's, which is why the application connects again first rather than
+going by the error. Over a copy that is the settings' repository's already, `connect` is done
 already. A save after it waits and is sent as any other. **The token is written nowhere**,
 and git goes only to the settings' address, as for every call.
 

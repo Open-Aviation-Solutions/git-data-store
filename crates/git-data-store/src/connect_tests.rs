@@ -227,6 +227,17 @@ fn a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_
         match point {
             "connect: pushed" => is_started_here(root.path(), &history),
             _ => {
+                // The store the app keeps until `connect` answers, with no
+                // address, is told to connect again, and changes nothing.
+                let on_device = on_device(root.path());
+                let told = |answer: Result<_, Error>| match answer {
+                    Err(Error::Connecting(why)) => assert!(why.contains(&url), "{why}"),
+                    answer => panic!("{point}: {answer:?}"),
+                };
+                told(on_device.read(ALL).map(drop));
+                told(on_device.start());
+                told(keep(&on_device, None, &writes(&[("c.json", "{}")]), "", "", None).map(drop));
+                assert!(!on_device.holds_repository());
                 assert_eq!(store.read(ALL).unwrap().len(), 2, "{point}");
                 assert!(store.waiting().unwrap().disagreement.is_none(), "{point}");
             }
@@ -287,4 +298,94 @@ fn only_a_copy_started_here_is_connected_and_only_to_the_settings_repository() {
         &["for-each-ref"]
     )
     .is_empty());
+}
+
+/// The server's refs, as git says them.
+fn refs_of(repo: &Path) -> String {
+    git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"])
+}
+
+#[test]
+fn a_branch_made_on_the_server_during_a_connect_is_the_copys_or_another_history() {
+    // Made before the push is told where the branches are: `main` at the
+    // copy's tip (an earlier push of it, landing late), or at another
+    // history, or only another branch. Then made once its pack is there,
+    // before git looks at it: `main` at another history.
+    for case in ["late", "other", "another branch", "other, after the pack"] {
+        let server = Server::start();
+        let (url, repo) = empty(&server);
+        let root = tempdir().unwrap();
+        let history = started(root.path());
+        let (copy, there) = (root.path().join("copy"), repo.clone());
+        let tip = format!("{}:refs/heads/main", history.last().unwrap());
+        match case {
+            "late" => server.before_next_push_refs(move || {
+                git(&copy, &["push", "--quiet", there.to_str().unwrap(), &tip]);
+            }),
+            "other" => server.before_next_push_refs(move || {
+                Server::move_on(&there);
+            }),
+            "another branch" => server.before_next_push_refs(move || {
+                Server::move_on(&there);
+                git(&there, &["branch", "--quiet", "-m", "main", "elsewhere"]);
+            }),
+            _ => server.before_next_push(move || {
+                Server::move_on(&there);
+                true
+            }),
+        }
+        let connected = store(root.path(), &url).connect(MAY_WRITE);
+        if case == "late" {
+            connected.unwrap();
+            is_connected(root.path(), &url, &repo, &history);
+            continue;
+        }
+        assert!(
+            matches!(connected, Err(Error::HasOtherHistory(_))),
+            "{case}: {connected:?}"
+        );
+        let refs = refs_of(&repo);
+        assert_eq!(refs.lines().count(), 1, "{case}: {refs}");
+        assert!(!refs.contains(history.last().unwrap()), "{case}");
+        is_started_here(root.path(), &history);
+    }
+}
+
+#[test]
+fn a_copy_whose_configuration_would_not_make_it_the_repositorys_is_refused_before_anything_is_sent()
+{
+    let server = Server::start();
+    let (url, repo) = empty(&server);
+    let cases: [&dyn Fn(&Path); 3] = [
+        &|copy| fs::write(copy.join("config"), "[core\n\tbare = ").unwrap(),
+        &|copy| {
+            git(
+                copy,
+                &["config", "url.https://elsewhere.invalid/.insteadOf", &url],
+            );
+        },
+        &|copy| {
+            git(
+                copy,
+                &[
+                    "config",
+                    "url.https://elsewhere.invalid/.pushInsteadOf",
+                    &url,
+                ],
+            );
+        },
+    ];
+    for (case, made) in cases.iter().enumerate() {
+        let root = tempdir().unwrap();
+        started(root.path());
+        let copy = root.path().join("copy");
+        made(&copy);
+        let config = fs::read(copy.join("config")).unwrap();
+        let refused = store(root.path(), &url).connect(MAY_WRITE);
+        assert!(refused.is_err(), "{case}");
+        assert_eq!(refs_of(&repo), "", "{case}");
+        assert!(!root.path().join("waiting.json").exists(), "{case}");
+        assert_eq!(fs::read(copy.join("config")).unwrap(), config, "{case}");
+        assert!(!copy.join("refs/remotes").exists(), "{case}");
+    }
 }

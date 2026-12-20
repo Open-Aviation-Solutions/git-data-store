@@ -43,6 +43,8 @@ struct Shared {
     root: TempDir,
     accept: Accept,
     before_push: Mutex<Option<Once>>,
+    /// Run once, before the next push's refs are said.
+    before_push_refs: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// What the next push's pack is answered with, in place of git's answer.
     push_status: Mutex<Option<&'static str>>,
     /// How the next push's report ends, other than whole.
@@ -104,6 +106,7 @@ impl Server {
                 root,
                 accept,
                 before_push: Mutex::new(None),
+                before_push_refs: Mutex::new(None),
                 push_status: Mutex::new(None),
                 ending: Mutex::new(None),
                 redirect_push: AtomicBool::new(false),
@@ -167,6 +170,12 @@ impl Server {
     /// client was told where the branch is, and before git looks at it again.
     pub fn before_next_push(&self, run: impl FnOnce() -> bool + Send + 'static) {
         *self.shared.before_push.lock().unwrap() = Some(Box::new(run));
+    }
+
+    /// Run something once, before the next push is told where the branches
+    /// are: after anything the client asked the server before it.
+    pub fn before_next_push_refs(&self, run: impl FnOnce() + Send + 'static) {
+        *self.shared.before_push_refs.lock().unwrap() = Some(Box::new(run));
     }
 
     /// Answer the next push's pack with an HTTP status, and not take it.
@@ -331,6 +340,10 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
             return refuse(out, "403 Forbidden", why);
         }
         _ => return refuse(out, "401 Unauthorized", "Invalid username or token."),
+    }
+    if method == "GET" && pushes {
+        let run = shared.before_push_refs.lock().unwrap().take();
+        run.into_iter().for_each(|run| run());
     }
     if method == "POST" && pushes {
         shared.pushed.store(body.len(), Ordering::Relaxed);

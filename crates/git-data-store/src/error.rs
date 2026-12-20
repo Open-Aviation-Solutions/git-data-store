@@ -33,6 +33,13 @@ pub enum Error {
     /// Nothing was sent, and nothing changed here: what to offer then is the
     /// application's (git-data-store#38).
     HasOtherHistory(String),
+    /// A store with no repository in its settings, over a copy started on the
+    /// device whose `connect` was stopped once its history was sent: the copy
+    /// is now that repository's, whose address is in why, and such a store
+    /// reads none. Call `connect` again with that address in the settings,
+    /// before anything else: it finishes the connect, and the copy is then
+    /// read through that store (git-data-store#38).
+    Connecting(String),
     /// The application could not replay a save (`Replayed::Failed`), with its
     /// why: the records as they are could not be read, say, or the save's
     /// intent is of a version it does not read (git-data-store#26). `save` is
@@ -61,6 +68,7 @@ impl Error {
             | Error::Damaged(why)
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
+            | Error::Connecting(why)
             | Error::ReplayFailed { why, .. }
             | Error::Other(why) => why,
         }
@@ -85,6 +93,7 @@ impl Error {
             | Error::Damaged(why)
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
+            | Error::Connecting(why)
             | Error::ReplayFailed { why, .. }
             | Error::Other(why) => *why = without_token(why, token),
         }
