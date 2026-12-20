@@ -107,6 +107,9 @@ pub(crate) enum Writer {
     /// The saves replayed apart, and the branch moved once to them
     /// (`GitStore::replay_apart`).
     Replay,
+    /// A copy started on the device made the repository's once its history
+    /// was sent (`GitStore::connect`): its address, then the server's ref.
+    Connect,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -242,6 +245,25 @@ impl Record {
         }
     }
 
+    /// The repository a `connect` stopped part-way was making the copy's,
+    /// from the file at `path`, read whoever's it is: None where there is no
+    /// such journal, or the file can't be read.
+    pub fn connecting(path: &Path) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Written {
+            repository: String,
+            journal: Option<Journaled>,
+        }
+        #[derive(Deserialize)]
+        struct Journaled {
+            #[serde(rename = "write")]
+            writer: Writer,
+        }
+        let written: Written = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let journal = written.journal?;
+        (journal.writer == Writer::Connect).then_some(written.repository)
+    }
+
     /// Put right, in the saves, a write that its journal names and a kill or
     /// an error stopped, given the commits the copy's branch and the server's
     /// ref are at (None: not known), and take the journal out. `keep` and
@@ -257,9 +279,11 @@ impl Record {
         let finished = match journal.writer {
             Writer::Keep => branch.is_none() || at(&journal.branch, branch),
             Writer::Replace => at(&journal.branch, branch) && at(&journal.origin, origin),
-            Writer::Send | Writer::StartAgain | Writer::Refresh | Writer::Replay => {
-                return Some(journal)
-            }
+            Writer::Send
+            | Writer::StartAgain
+            | Writer::Refresh
+            | Writer::Replay
+            | Writer::Connect => return Some(journal),
         };
         if finished {
             return None;

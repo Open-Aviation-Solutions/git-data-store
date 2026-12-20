@@ -171,6 +171,17 @@ page's release was tested with, so that cargo has one choice for each crate
   under a disagreement; one cut off once the pack's request was begun, before its report said
   `ok` or `ng`, or answered with a 5xx or a redirect, stays in doubt. Not breaking.
   It changes nothing in `waiting.json`.
+- **0.7.0**: a copy started on the device connected to a repository, and its history sent
+  there (git-data-store#38): `GitStore::connect`, given a token, over a copy started here and a
+  store whose settings name the repository. With no branch on the server, the whole history is
+  sent and `main` made there; with `main` at a commit of the copy's history, the rest; with
+  anything else, the new `Error::HasOtherHistory`, and nothing is sent or changed. The copy is
+  then the repository's, as a clone would have left it. An application calls `connect` again
+  before anything else while one it started has not answered; a store with no address answers
+  the new `Error::Connecting` over a copy a `connect` was stopped in once its history was sent.
+  **Breaking**: the two new kinds of `Error`, for an application that matches every kind; and
+  `waiting.json` may hold a `connect` journal between a kill and the next use, which 0.6
+  refuses. Nothing else changed.
 
 ## Releasing
 

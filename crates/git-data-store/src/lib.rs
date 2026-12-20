@@ -29,6 +29,8 @@ mod transport;
 mod waiting;
 
 #[cfg(test)]
+mod connect_tests;
+#[cfg(test)]
 mod device_tests;
 #[cfg(test)]
 mod driver_tests;
@@ -214,9 +216,7 @@ impl GitStore {
             // It may have been stopped before the rename was synced.
             CopyHere::Started => return repository::sync(root),
             CopyHere::Repository => {
-                return Err(Error::Other(
-                    "there is a copy of a repository here already".to_string(),
-                ))
+                return Err(self.a_repositorys("there is a copy of a repository here already"))
             }
             CopyHere::Damaged => return Err(damaged_with_no_repository()),
         }
@@ -287,6 +287,24 @@ impl GitStore {
         })
     }
 
+    /// Why a store with no repository in its settings refuses a repository's
+    /// copy: `Connecting` where it is one started here whose `connect` was
+    /// stopped once its history was sent, as the journal says, and `Other`,
+    /// with `why`, otherwise. Such a store does not finish the connect: the
+    /// copy would then be a repository's, which it reads none of
+    /// (git-data-store#3), and keeping a save over it would leave the save
+    /// waiting nowhere.
+    fn a_repositorys(&self, why: &str) -> Error {
+        match Record::connecting(&self.place.waiting) {
+            Some(url) => Error::Connecting(format!(
+                "the copy started here was being connected to {url}, and was stopped once \
+                 its history was sent: connect again, with that repository in the settings, \
+                 before anything else"
+            )),
+            None => Error::Other(why.to_string()),
+        }
+    }
+
     /// Refused where the copy here was started on the device: a refresh
     /// would put a repository's in its place, and its history would be lost.
     /// Connecting a repository is not a refresh (pilot-training#17).
@@ -301,6 +319,122 @@ impl GitStore {
         }
     }
 
+    /// Connect a copy started on the device to the settings' repository, and
+    /// send it the history (git-data-store#38). Nothing is fetched into the
+    /// copy. The server is asked for its refs first:
+    ///
+    /// - with no branch at all (an empty repository), the whole history is
+    ///   sent, the first commit `start` made included, and the copy's branch
+    ///   is made there at its tip;
+    /// - with that branch at a commit of the copy's history (a connect cut
+    ///   short after its push), what comes after it is sent, or nothing;
+    /// - with anything else, it is `Error::HasOtherHistory`: nothing is sent,
+    ///   and nothing changes here.
+    ///
+    /// Until the push is known to be taken, the copy is still one started
+    /// here, and connecting again asks the refs again. Once it is, the copy is
+    /// made the repository's, as a clone would have left it: its address, the
+    /// server's ref at the tip, and `waiting.json` with nothing waiting. That
+    /// is journaled, and the journal is the step that shows: a kill after it
+    /// is finished by the next use (`finish_connecting`, then `saves`).
+    ///
+    /// Done already where the copy is the settings' repository's. Refused with
+    /// no repository in the settings (`NoRepository`), with no copy, and over
+    /// another repository's copy.
+    pub fn connect(&self, token: &str) -> Result<()> {
+        let url = self.url()?;
+        let _held = self.place.enter();
+        match self.copy_here()? {
+            CopyHere::Started => {}
+            CopyHere::Repository if self.is_of_repository() => {
+                // Connected, perhaps by a connect stopped part-way, which
+                // this finishes.
+                let repo = Repository::open(&self.place.copy)?;
+                return self.saves(&repo).map(drop);
+            }
+            CopyHere::Repository => {
+                return Err(Error::Other(
+                    "the copy here is another repository's, and not one started here".to_string(),
+                ))
+            }
+            CopyHere::None => {
+                return Err(Error::Other(
+                    "there is no copy started here to connect: start one first".to_string(),
+                ))
+            }
+            CopyHere::Damaged => {
+                return Err(Error::Damaged(
+                    "the copy here is damaged, and is neither a repository's nor one started \
+                     on this device: there is nothing to connect"
+                        .to_string(),
+                ))
+            }
+        }
+        let repo = Repository::open(&self.place.copy)?;
+        // What would stop the copy from being the repository's once the server
+        // has its history, checked before anything is sent or written.
+        repo.with_address(url)?;
+        let (branch, tip) = started_at(&repo)?;
+        let history = history(&repo, tip)?;
+        let refs = remote_refs(url, token)?;
+        let (base, unsent) = to_send(&refs, &branch, &history)?;
+        if !unsent.is_empty() {
+            let made = save::sent_with(&repo, unsent)?;
+            match push(url, token, &branch, base, tip, &made).map_err(Failed::error) {
+                Ok(()) => {}
+                // The server's branch was made or moved while this was under
+                // way: by an earlier push of this copy's landing late, so that
+                // it is at the tip, or by another's.
+                Err(Error::MovedOn(why)) => {
+                    let refs = remote_refs(url, token)?;
+                    if refs.at(&branch) != Some(tip) {
+                        to_send(&refs, &branch, &history)?;
+                        return Err(Error::MovedOn(why));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            step("connect: pushed");
+        }
+        // The server has the history. The journal is the step that shows:
+        // from it on, the copy is the repository's (`copy_here`).
+        let mut record = Record::read(&self.place.waiting, url)?;
+        record.fetched = Some(waiting::now());
+        record.backed_up = record.fetched;
+        record.journal = Some(journal(Writer::Connect, tip, tip, None));
+        record.write(&self.place.waiting)?;
+        step("connect: journal written");
+        repo.set_address(url)?;
+        step("connect: address written");
+        move_refs(&repo, &branch, tip, tip)?;
+        step("connect: origin moved");
+        record.journal = None;
+        if let Err(error) = record.write(&self.place.waiting) {
+            log::warn!("could not note that a connect was done; the next use will: {error}");
+        }
+        Ok(())
+    }
+
+    /// Finish a connect stopped once its journal was written and before the
+    /// copy's address was (`connect`): with it, the copy is the settings'
+    /// repository's, and `saves` finishes the rest. Nothing else writes an
+    /// address into a copy, and only over a configuration that has none.
+    fn finish_connecting(&self, url: &str) {
+        let Ok(repo) = Repository::open(&self.place.copy) else {
+            return;
+        };
+        if !repo.has_no_address() {
+            return;
+        }
+        let record = Record::read(&self.place.waiting, url);
+        let journal = record.ok().and_then(|record| record.journal);
+        if journal.is_some_and(|journal| journal.writer == Writer::Connect) {
+            if let Err(error) = repo.set_address(url) {
+                log::warn!("could not finish connecting the copy; the next use will: {error}");
+            }
+        }
+    }
+
     /// The files here, unless they are another repository's: another client's
     /// refresh may have replaced the settings' own.
     fn own_files(&self) -> Result<Files> {
@@ -311,13 +445,15 @@ impl GitStore {
                     started_at(&Repository::open(&self.place.copy)?)?;
                     Ok(self.files())
                 }
-                CopyHere::Repository => Err(Error::Other(
-                    "the copy here is a repository's, and not one started here".to_string(),
-                )),
+                CopyHere::Repository => {
+                    Err(self
+                        .a_repositorys("the copy here is a repository's, and not one started here"))
+                }
                 CopyHere::Damaged => Err(damaged_with_no_repository()),
             };
         }
         let url = self.url()?;
+        self.finish_connecting(url);
         let copy = Repository::open(&self.place.copy);
         if copy.is_ok_and(|repo| !repo.is_of(url)) {
             return Err(Error::Other(
@@ -563,7 +699,7 @@ impl GitStore {
             &self.settings,
             (now, now),
         )?;
-        push(url, token, branch, base, commit, &made).map_err(Failed::error)?;
+        push(url, token, branch, Some(base), commit, &made).map_err(Failed::error)?;
         step("apply: pushed");
         // The save is kept, whatever becomes of this: the copy reads as before
         // it until the next refresh. Where the server's branch is first, then
@@ -679,7 +815,7 @@ impl GitStore {
             saves.record.write(&self.place.waiting)?;
             step("send: unconfirmed noted");
         }
-        match push(self.url()?, token, branch, origin, tip, &made) {
+        match push(self.url()?, token, branch, Some(origin), tip, &made) {
             Ok(()) => {}
             Err(Failed::InDoubt(error)) => return Err(error),
             // Known not to have been taken, this push leaves no doubt: what
@@ -980,9 +1116,10 @@ impl GitStore {
                 "there is no copy here of the settings' repository: refresh first".to_string(),
             )),
             (false, None) => match self.copy_here()? {
-                CopyHere::Repository => Err(Error::Other(
-                    "the copy here is a repository's, and not one started here".to_string(),
-                )),
+                CopyHere::Repository => {
+                    Err(self
+                        .a_repositorys("the copy here is a repository's, and not one started here"))
+                }
                 CopyHere::Damaged => Err(damaged_with_no_repository()),
                 CopyHere::None | CopyHere::Started => Err(Error::Other(
                     "there is no copy started here: start one first".to_string(),
@@ -1095,7 +1232,10 @@ impl GitStore {
     /// none, one started here (`copy_here`), whether it can be read or not.
     fn is_of_repository(&self) -> bool {
         match self.settings.repo_url.as_deref() {
-            Some(url) => Repository::open(&self.place.copy).is_ok_and(|repo| repo.is_of(url)),
+            Some(url) => {
+                self.finish_connecting(url);
+                Repository::open(&self.place.copy).is_ok_and(|repo| repo.is_of(url))
+            }
             None => matches!(self.copy_here(), Ok(CopyHere::Started)),
         }
     }
@@ -1257,6 +1397,48 @@ fn started_at(repo: &Repository) -> Result<(String, ObjectId)> {
             "the copy's branch {branch} is lost"
         ))),
     }
+}
+
+/// The commits from the first to `tip`, oldest first: a copy started here has
+/// one line of them.
+fn history(repo: &Repository, tip: ObjectId) -> Result<Vec<ObjectId>> {
+    let mut history = vec![tip];
+    while let Some(parent) = repo.commit(history[history.len() - 1])?.1.first() {
+        history.push(*parent);
+    }
+    history.reverse();
+    Ok(history)
+}
+
+/// What of a copy's history, oldest first, is to be sent, by the server's refs,
+/// and where its branch must be for it (`connect`): all of it, where the
+/// server has no branch; what comes after its branch, where that is in the
+/// history; and `HasOtherHistory` for anything else.
+fn to_send<'a>(
+    refs: &Refs,
+    branch: &str,
+    history: &'a [ObjectId],
+) -> Result<(Option<ObjectId>, &'a [ObjectId])> {
+    match refs.at(branch) {
+        None if !refs.has_branches() => Ok((None, history)),
+        Some(there) => match history.iter().position(|id| *id == there) {
+            Some(at) => Ok((Some(there), &history[at + 1..])),
+            None => Err(other_history(&format!(
+                "its {branch} is at a commit not in this copy's history"
+            ))),
+        },
+        None => Err(other_history(&format!(
+            "it has other branches, and no {branch}"
+        ))),
+    }
+}
+
+/// A repository whose history is not a copy's started here.
+pub(crate) fn other_history(why: &str) -> Error {
+    Error::HasOtherHistory(format!(
+        "the repository has a history of its own ({why}): nothing was sent, and the copy \
+         is as it was"
+    ))
 }
 
 /// Show a commit made on the branch of a copy started here: the one step that
@@ -1465,10 +1647,15 @@ fn not_a_push(error: Error) -> Error {
 
 /// Where the server's branch is now, or None if it has none by that name.
 fn remote_branch(url: &str, token: &str, branch: &str) -> Result<Option<ObjectId>> {
+    Ok(remote_refs(url, token)?.at(branch))
+}
+
+/// The server's refs, as it says them now.
+fn remote_refs(url: &str, token: &str) -> Result<Refs> {
     let refs = reach(url, token, |connection| {
         Refs::ask(connection, Service::Fetch)
     });
-    Ok(refs.map_err(not_a_push)?.at(branch))
+    refs.map_err(not_a_push)
 }
 
 /// Fetch a branch's commits, or without one the server's own branch's, unless
@@ -1538,12 +1725,13 @@ impl Failed {
     }
 }
 
-/// Push a commit as the branch, if the server's is still at `base`.
+/// Push a commit as the branch, if the server's is still at `base`, or with
+/// none, if the server has no branch by that name.
 fn push(
     url: &str,
     token: &str,
     branch: &str,
-    base: ObjectId,
+    base: Option<ObjectId>,
     commit: ObjectId,
     made: &[pack::Made],
 ) -> std::result::Result<(), Failed> {
@@ -1565,7 +1753,7 @@ fn push(
     // be asked), it is taken as refused.
     match remote_branch(url, token, branch) {
         Ok(now) if now == Some(commit) => Ok(()),
-        Ok(now) if now != Some(base) => Err(failed(moved_on())),
+        Ok(now) if now != base => Err(failed(moved_on())),
         _ => Err(failed(refused)),
     }
 }
