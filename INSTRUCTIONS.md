@@ -172,7 +172,7 @@ page's release was tested with, so that cargo has one choice for each crate
   `ok` or `ng`, or answered with a 5xx or a redirect, stays in doubt. Not breaking.
   It changes nothing in `waiting.json`.
 - **0.7.0**: a copy started on the device connected to a repository, and its history sent
-  there (git-data-store#38): `GitStore::connect`, given a token, over a copy started here and a
+  there (git-data-store#38): `GitStore::connect`, given a token and an `on_progress` (`Progress`, as `refresh` takes it; it is told `Sending commits: 0 of {total}` as the push starts, and nothing when there is nothing to send), over a copy started here and a
   store whose settings name the repository. With no branch on the server, the whole history is
   sent and `main` made there; with `main` at a commit of the copy's history, the rest; with
   anything else, the new `Error::HasOtherHistory`, and nothing is sent or changed. The copy is

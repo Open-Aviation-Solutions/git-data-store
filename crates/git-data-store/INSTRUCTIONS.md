@@ -177,9 +177,11 @@ git-data-store#3:
 
 ### Connecting it to a repository (`connect`, git-data-store#38)
 
-The store's part of pilot-logbook#408 and pilot-training#43. `connect(token)` is called on a
+The store's part of pilot-logbook#408 and pilot-training#43. `connect(token, on_progress)` is called on a
 store whose settings name the repository, over a copy started here. Nothing is fetched into
-the copy. **The server is asked for its refs first**, and it goes on by what they say:
+the copy. It says `Sending commits: 0 of {total}` through `on_progress` (a `Progress`, as
+a refresh's: called while the copy is held, so it asks nothing of the store) as the push starts,
+and nothing when there is nothing to send. **The server is asked for its refs first**, and it goes on by what they say:
 
 - **no branch at all** (an empty repository): the whole history is sent, `start`'s empty first
   commit included, and `main` is made there at the copy's tip. The push names a base of all
