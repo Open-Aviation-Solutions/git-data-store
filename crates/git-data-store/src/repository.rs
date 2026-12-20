@@ -138,7 +138,29 @@ impl Repository {
     /// allows it. The file is replaced whole, and synced: written beside as
     /// git's lock on it, which a kill leaves to be cleared up (`Place::enter`).
     pub fn set_address(&self, url: &str) -> Result<()> {
-        let config = self.with_address(url)?;
+        self.write_config(&self.with_address(url)?)
+    }
+
+    /// Take the address out of the copy's configuration, as `start` left it
+    /// (`GitStore::disconnect`): written as `set_address` writes it, and not
+    /// at all where it names none.
+    pub fn remove_address(&self) -> Result<()> {
+        let mut config = self.config()?;
+        let mut removed = false;
+        while config
+            .remove_section("remote", Some("origin".into()))
+            .is_some()
+        {
+            removed = true;
+        }
+        match removed {
+            true => self.write_config(&config),
+            false => Ok(()),
+        }
+    }
+
+    /// Replace the copy's configuration whole, and sync it.
+    fn write_config(&self, config: &gix_config::File) -> Result<()> {
         let (path, new) = (
             self.directory.join("config"),
             self.directory.join("config.lock"),
@@ -305,6 +327,49 @@ impl Repository {
 
     pub(crate) fn loose(&self) -> gix_odb::loose::Store {
         gix_odb::loose::Store::at(self.directory.join("objects"), SHA1)
+    }
+}
+
+/// Remove every ref of where the server's branches were, its own file or among
+/// the packed refs, synced (`GitStore::disconnect`). The packed refs go first,
+/// so that one stopped part-way leaves a file of its own still, and is done
+/// again whole.
+pub(crate) fn forget_server(directory: &Path) -> Result<()> {
+    let packed = directory.join("packed-refs");
+    match fs::read_to_string(&packed) {
+        Ok(refs) => {
+            let mut kept = String::new();
+            let mut server = false;
+            for line in refs.lines() {
+                // A line `^<id>` is of the ref before it.
+                if !line.starts_with('^') {
+                    server = line
+                        .split(' ')
+                        .nth(1)
+                        .is_some_and(|name| name.starts_with(SERVER_REFS));
+                }
+                if !server {
+                    kept.push_str(line);
+                    kept.push('\n');
+                }
+            }
+            if kept.len() != refs.len() {
+                let new = directory.join("packed-refs.lock");
+                let mut file = File::create(&new)?;
+                io::Write::write_all(&mut file, kept.as_bytes())?;
+                file.sync_all()?;
+                fs::rename(&new, &packed)?;
+                sync(directory)?;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let remotes = directory.join("refs/remotes");
+    match fs::remove_dir_all(remotes.join("origin")) {
+        Ok(()) => sync(&remotes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

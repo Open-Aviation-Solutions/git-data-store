@@ -40,6 +40,15 @@ pub enum Error {
     /// before anything else: it finishes the connect, and the copy is then
     /// read through that store (git-data-store#38).
     Connecting(String),
+    /// A `GitStore::disconnect` was stopped part-way over the copy here, from
+    /// the repository at `url`: the copy is still that repository's, and
+    /// nothing else reads or writes it. Call `disconnect` again, with that
+    /// address in the settings, before anything else: it finishes, and the
+    /// copy is then one started on the device (git-data-store#39).
+    Disconnecting {
+        url: String,
+        why: String,
+    },
     /// The application could not replay a save (`Replayed::Failed`), with its
     /// why: the records as they are could not be read, say, or the save's
     /// intent is of a version it does not read (git-data-store#26). `save` is
@@ -51,6 +60,15 @@ pub enum Error {
     /// wrote stands, and `waiting` says what it was.
     ReplayFailed {
         save: Option<String>,
+        why: String,
+    },
+    /// A repository's copy was not disconnected (`GitStore::disconnect`), as
+    /// `saves` saves waiting here have no commit: in question, or to be tried.
+    /// They are not in the history, and would be lost. The person answers or
+    /// drops them first (`in_place_of`, `drop_save`), or they are tried at a
+    /// replay. Nothing changed (git-data-store#39).
+    SavesNotInHistory {
+        saves: usize,
         why: String,
     },
     Other(String),
@@ -69,7 +87,9 @@ impl Error {
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
             | Error::Connecting(why)
+            | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
+            | Error::SavesNotInHistory { why, .. }
             | Error::Other(why) => why,
         }
     }
@@ -94,7 +114,9 @@ impl Error {
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
             | Error::Connecting(why)
+            | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
+            | Error::SavesNotInHistory { why, .. }
             | Error::Other(why) => *why = without_token(why, token),
         }
         self

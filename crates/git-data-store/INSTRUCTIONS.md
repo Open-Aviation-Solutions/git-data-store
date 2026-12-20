@@ -147,7 +147,7 @@ git-data-store#3:
 - **Never taken for a repository's, or the other way round.** A refresh with an address over a
   copy started here is refused (`not_started_here`): it would put the repository's copy in its
   place, and the history would be lost. Connecting a repository is `connect` (below), not a
-  refresh. A store with no address reads no repository's copy, and `start` is refused over one,
+  refresh, and disconnecting it is `disconnect`. A store with no address reads no repository's copy, and `start` is refused over one,
   or where a repository's `waiting.json` is kept with no copy.
 
 ### Connecting it to a repository (`connect`, git-data-store#38)
@@ -231,6 +231,68 @@ A `waiting.json` with a `connect` journal can't be read by 0.6 (it does not know
 which then refuses it rather than write over it; it is there only between a kill and the next
 use.
 
+### Disconnecting it (`disconnect`, git-data-store#39)
+
+The store's part of pilot-logbook#408's answer of 16 December 2026: a person can disconnect
+the repository and keep the records on the device, as if it had never been connected.
+`disconnect()` is called on a store whose settings name the repository, over its copy, and
+needs no token: nothing is fetched or sent. The records and their history stay, and **the
+saves waiting that are commits stay as history**: they are on the branch already, and are
+simply no longer waiting. The copy is then one started here, as `start` would have left it
+with that history: no `remote.origin.url`, no ref under `refs/remotes/origin/` (a file of its
+own, or in `packed-refs`), no `waiting.json`, and `keeps-saves` in it (written where a copy
+made before saves were kept lacks it). It is read and saved to through a store with no
+address, and `connect` connects it again: the server's branch is then at a commit of the
+copy's history, and what was saved since, the saves that waited among it, is sent.
+
+**Refused, with nothing changed** (`what_a_disconnect_would_lose_is_refused_and_nothing_changes`):
+
+- while a save waiting has no commit, in question or to be tried: it is not in the history,
+  and would be lost. **`Error::SavesNotInHistory`**, a kind of its own, names how many
+  (`saves`), so that the application has the person answer or drop them first, or replays
+  them; a save whose commit is not here (after a `replace`) is refused too, until a refresh
+  says whether the server has it;
+- under a disagreement, and while a push is in doubt, each with its own reason, as
+  `start_again`'s: the person settles those first;
+- while the copy's history is not on where the server's branch was last fetched: saves
+  waiting on what it has moved past (they would be sent nowhere once disconnected, and
+  `connect` would then find the server's branch outside the copy's history), or, with
+  nothing waiting, the branch behind it (a save `apply` pushed and could not show, which
+  disconnecting would lose). The person refreshes, and replays any saves waiting, first.
+  Moving the branch is left to a refresh, as nothing else but the writes "One step shows a
+  change" lists moves it;
+- over another repository's copy, a damaged one or one a save found damaged (refresh first),
+  and with no copy. With no address in the settings it is `NoRepository`; over a copy
+  started here it is done already.
+
+A journal a write stopped part-way left is finished first, as by every call: so **a
+`connect` stopped once its journal was written is finished, then disconnected**, rather than
+refused, as connecting again first would come to the same
+(`a_copy_whose_connect_was_stopped_is_connected_then_disconnected`).
+
+**A journaled write** (`Writer::Disconnect`), the reverse of a connect's, ordered so that
+until its last step the copy still reads as the repository's (any one piece of evidence is
+enough for `copy_here`):
+
+1. `waiting.json`, with no saves and the journal (`disconnect: journal written`);
+2. the refs of the server's branches removed, from `packed-refs` first, then their own files
+   (`disconnect: server's refs removed`);
+3. the address removed from the copy's `config`, replaced whole and synced
+   (`disconnect: address removed`);
+4. `waiting.json` removed, and the store's directory synced. **This is the step that shows.**
+
+**Only `disconnect` finishes it**: while the journal is there, every other call is refused,
+with a store with the address or none, as **`Error::Disconnecting`**, a kind of its own,
+with the repository's address as a value (`url`) and a why that says to disconnect again
+(`not_disconnecting`, from `saves`, `own_files`, `is_ours`, a refresh, `connect`, and
+`a_repositorys` for a store with no address). So **an application that started a
+`disconnect` that has not answered calls `disconnect` again first, before anything else**, with
+the address still in its settings, as for a `connect`. A kill after the last step leaves a
+copy started here, and `disconnect` again is done already
+(`a_disconnect_killed_at_each_step_is_finished_by_disconnecting_again`). A refresh is refused
+too, as it would put the repository's copy in place of one whose saves are no longer noted.
+A `waiting.json` with a `disconnect` journal can't be read by 0.6, as with a `connect`'s.
+
 ## Damage, and an app killed during a write
 
 `Place::enter` clears up first: a copy set aside with none in its place is put back, one
@@ -247,7 +309,8 @@ meets damage leaves a note in the copy (`damaged`), as a refresh may not come up
 history behind the last commit. Until then what could be read still can.
 
 Only a save's objects, a pack of the copy's own, the two refs, the file of saves waiting, a
-copy started here and the address `connect` writes (above) are synced to the disk. What else a power cut damages is fetched again. A copy that is
+copy started here and the address `connect` writes and `disconnect` removes, with the refs
+it removes (above), are synced to the disk. What else a power cut damages is fetched again. A copy that is
 replaced takes the commits of the saves waiting in it along: those the server has are then
 sent, and the others are to be tried (`replace`). **A commit waiting here made on one
 that is not here is damage** (`GitStore::saves`), as with a pack whose index is gone: a save
@@ -661,6 +724,7 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
 | a refresh (`update`) | the server's ref to what was fetched, then the branch to it, unless saves still wait on what is shown | finished |
 | a replay apart (`build`) | the server's ref to where it was fetched, then the branch to the tip built | finished: the commits are synced before the journal is written |
 | `connect` (git-data-store#38) | the copy's address, then the server's ref to the tip | finished: the server has the history |
+| `disconnect` (git-data-store#39) | the server's refs removed, then the copy's address, then the file | finished, by `disconnect` alone: every other call is refused until then |
 | `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not: the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
 
 - `put` and an answer tell a branch that moved and was not synced from one that did not move by reading

@@ -110,6 +110,10 @@ pub(crate) enum Writer {
     /// A copy started on the device made the repository's once its history
     /// was sent (`GitStore::connect`): its address, then the server's ref.
     Connect,
+    /// A repository's copy made one started on the device again
+    /// (`GitStore::disconnect`): the server's refs, then its address, then
+    /// this file, are removed. Finished only by `disconnect`.
+    Disconnect,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +253,16 @@ impl Record {
     /// from the file at `path`, read whoever's it is: None where there is no
     /// such journal, or the file can't be read.
     pub fn connecting(path: &Path) -> Option<String> {
+        Record::stopped(path, Writer::Connect)
+    }
+
+    /// The same, of a `disconnect` stopped part-way: the repository it was
+    /// taking the copy from.
+    pub fn disconnecting(path: &Path) -> Option<String> {
+        Record::stopped(path, Writer::Disconnect)
+    }
+
+    fn stopped(path: &Path, writer: Writer) -> Option<String> {
         #[derive(Deserialize)]
         struct Written {
             repository: String,
@@ -261,7 +275,7 @@ impl Record {
         }
         let written: Written = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         let journal = written.journal?;
-        (journal.writer == Writer::Connect).then_some(written.repository)
+        (journal.writer == writer).then_some(written.repository)
     }
 
     /// Put right, in the saves, a write that its journal names and a kill or
@@ -283,7 +297,8 @@ impl Record {
             | Writer::StartAgain
             | Writer::Refresh
             | Writer::Replay
-            | Writer::Connect => return Some(journal),
+            | Writer::Connect
+            | Writer::Disconnect => return Some(journal),
         };
         if finished {
             return None;
