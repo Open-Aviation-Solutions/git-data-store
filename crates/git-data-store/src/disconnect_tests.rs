@@ -171,8 +171,16 @@ fn on_device_files(held: &str) -> usize {
 }
 
 #[test]
-fn a_save_not_in_the_history_a_disagreement_or_a_push_in_doubt_is_refused_and_nothing_changes() {
-    for case in ["to be tried", "in question", "disagreement", "in doubt"] {
+fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
+    let cases = [
+        "to be tried",
+        "in question",
+        "disagreement",
+        "in doubt",
+        "moved on",
+        "behind",
+    ];
+    for case in cases {
         let server = Server::start();
         let (store, root) = fetched(&server.url());
         let root = root.path();
@@ -196,6 +204,24 @@ fn a_save_not_in_the_history_a_disagreement_or_a_push_in_doubt_is_refused_and_no
                 fs::remove_file(root.join("copy/refs/remotes/origin/main")).unwrap();
                 assert!(store.waiting().unwrap().disagreement.is_some());
             }
+            // Saves waiting on what the server's branch has moved past.
+            "moved on" => {
+                kept("a.json", None);
+                Server::move_on(&server.repo());
+                refresh(&store).unwrap();
+                assert_eq!(store.waiting().unwrap().saves.len(), 1);
+            }
+            // Nothing waiting, and the branch behind a save pushed, as when
+            // `apply` could not show it.
+            "behind" => {
+                let before = git(&root.join("copy"), &["rev-parse", "main"]);
+                kept("a.json", Some(MAY_WRITE));
+                git(
+                    &root.join("copy"),
+                    &["update-ref", "refs/heads/main", &before],
+                );
+                assert!(store.waiting().unwrap().disagreement.is_none());
+            }
             _ => {
                 server.before_next_push(|| false);
                 let kept = kept("a.json", Some(MAY_WRITE));
@@ -218,9 +244,13 @@ fn a_save_not_in_the_history_a_disagreement_or_a_push_in_doubt_is_refused_and_no
                 matches!(&refused, Err(Error::Other(why)) if why.contains("start again")),
                 "{refused:?}"
             ),
-            _ => assert!(
+            "in doubt" => assert!(
                 matches!(&refused, Err(Error::Other(why)) if why.contains("may still")),
                 "{refused:?}"
+            ),
+            _ => assert!(
+                matches!(&refused, Err(Error::Other(why)) if why.contains("refresh, and replay")),
+                "{case}: {refused:?}"
             ),
         }
         assert_eq!(snapshot(root), before, "{case}");
@@ -246,7 +276,10 @@ fn a_disconnect_killed_at_each_step_is_finished_by_disconnecting_again() {
         // Still a repository's copy, which nothing else reads or writes.
         let on_device = on_device(root);
         let told = |answer: Result<(), Error>| match answer {
-            Err(Error::Other(why)) => assert!(why.contains("disconnect again"), "{point}: {why}"),
+            Err(Error::Disconnecting { url, why }) => {
+                assert_eq!(url, server.url(), "{point}");
+                assert!(why.contains("disconnect again"), "{point}: {why}");
+            }
             answer => panic!("{point}: {answer:?}"),
         };
         told(on_device.read(ALL).map(drop));

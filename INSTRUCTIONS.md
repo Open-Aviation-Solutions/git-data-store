@@ -185,9 +185,11 @@ page's release was tested with, so that cargo has one choice for each crate
   are commits among it, no longer waiting; and the copy is then one started here, which
   `connect` connects again. Refused while a save waiting is not in the history, with the new
   `Error::SavesNotInHistory` naming how many, and under a disagreement or with a push in
-  doubt. An application calls `disconnect` again before anything else while one it started
-  has not answered: until it is finished, every other call is refused over the copy.
-  **Breaking**: the three new kinds of `Error`, for an application that matches every kind;
+  doubt, or while the copy's history is not on where the server's branch was last fetched
+  (refresh, and replay, first). An application calls `disconnect` again before anything else
+  while one it started has not answered: until it is finished, every other call over the copy
+  answers the new `Error::Disconnecting`, with the repository's address (`url`).
+  **Breaking**: the four new kinds of `Error`, for an application that matches every kind;
   and `waiting.json` may hold a `connect` or `disconnect` journal between a kill and the next
   use, which 0.6 refuses. Nothing else changed.
 

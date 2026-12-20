@@ -245,7 +245,7 @@ made before saves were kept lacks it). It is read and saved to through a store w
 address, and `connect` connects it again: the server's branch is then at a commit of the
 copy's history, and what was saved since, the saves that waited among it, is sent.
 
-**Refused, with nothing changed** (`a_save_not_in_the_history_a_disagreement_or_a_push_in_doubt_is_refused_and_nothing_changes`):
+**Refused, with nothing changed** (`what_a_disconnect_would_lose_is_refused_and_nothing_changes`):
 
 - while a save waiting has no commit, in question or to be tried: it is not in the history,
   and would be lost. **`Error::SavesNotInHistory`**, a kind of its own, names how many
@@ -254,6 +254,13 @@ copy's history, and what was saved since, the saves that waited among it, is sen
   says whether the server has it;
 - under a disagreement, and while a push is in doubt, each with its own reason, as
   `start_again`'s: the person settles those first;
+- while the copy's history is not on where the server's branch was last fetched: saves
+  waiting on what it has moved past (they would be sent nowhere once disconnected, and
+  `connect` would then find the server's branch outside the copy's history), or, with
+  nothing waiting, the branch behind it (a save `apply` pushed and could not show, which
+  disconnecting would lose). The person refreshes, and replays any saves waiting, first.
+  Moving the branch is left to a refresh, as nothing else but the writes "One step shows a
+  change" lists moves it;
 - over another repository's copy, a damaged one or one a save found damaged (refresh first),
   and with no copy. With no address in the settings it is `NoRepository`; over a copy
   started here it is done already.
@@ -275,7 +282,8 @@ enough for `copy_here`):
 4. `waiting.json` removed, and the store's directory synced. **This is the step that shows.**
 
 **Only `disconnect` finishes it**: while the journal is there, every other call is refused,
-with a store with the address or none, and its why says to disconnect again
+with a store with the address or none, as **`Error::Disconnecting`**, a kind of its own,
+with the repository's address as a value (`url`) and a why that says to disconnect again
 (`not_disconnecting`, from `saves`, `own_files`, `is_ours`, a refresh, `connect`, and
 `a_repositorys` for a store with no address). So **an application that started a
 `disconnect` that has not answered calls `disconnect` again first, before anything else**, with

@@ -291,8 +291,8 @@ impl GitStore {
 
     /// Why a store with no repository in its settings refuses a repository's
     /// copy: `Connecting` where it is one started here whose `connect` was
-    /// stopped once its history was sent, as the journal says; `Other`, to
-    /// disconnect again, where a `disconnect` was stopped part-way; and
+    /// stopped once its history was sent, as the journal says;
+    /// `Disconnecting` where a `disconnect` was stopped part-way; and
     /// `Other`, with `why`, otherwise. Such a store does not finish the connect: the
     /// copy would then be a repository's, which it reads none of
     /// (git-data-store#3), and keeping a save over it would leave the save
@@ -457,14 +457,17 @@ impl GitStore {
     /// history: one with no commit, in question or to be tried
     /// (`Error::SavesNotInHistory`, with how many), or one whose commit is not
     /// here (a refresh says whether the server has it). Refused too while the
-    /// saves and the copy disagree, while a push is in doubt, and over a copy
-    /// a save found damaged: each is settled first. A journal left by a write
+    /// saves and the copy disagree, while a push is in doubt, while the
+    /// copy's history is not on where the server's branch was last fetched
+    /// (saves waiting on what it has moved past, or the branch behind it),
+    /// and over a copy a save found damaged: each is settled first. A journal left by a write
     /// stopped part-way, a `connect`'s included, is finished first.
     ///
     /// Journaled: `waiting.json` with no saves and the journal, then the
     /// server's refs removed, then the address, then `waiting.json`. Until the
     /// last, the copy is still a repository's, and every call but this one is
-    /// refused over it; calling this again finishes it. Done already where
+    /// refused over it (`Error::Disconnecting`); calling this again finishes
+    /// it. Done already where
     /// the copy is one started here. With no repository in the settings, it
     /// is `NoRepository`.
     pub fn disconnect(&self) -> Result<()> {
@@ -513,7 +516,22 @@ impl GitStore {
         }
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
-        saves.settled()?;
+        let origin = saves.settled()?;
+        // What the server's branch was last fetched at is to be in the
+        // history kept: a save waiting on what it has moved past would be
+        // sent nowhere once disconnected, and a branch behind it, after a
+        // save pushed and not shown, would lose that save.
+        let on = match saves.chain.is_empty() {
+            true => saves.tip,
+            false => saves.base,
+        };
+        if on != origin {
+            return Err(Error::Other(
+                "the server's branch, as last fetched, is not where the copy's history is: \
+                 refresh, and replay any saves waiting, before disconnecting"
+                    .to_string(),
+            ));
+        }
         if saves.record.unconfirmed.is_some() {
             return Err(Error::Other(
                 "saves sent from here may have reached the server, or may still: refresh, or \
@@ -562,15 +580,19 @@ impl GitStore {
         Ok(())
     }
 
-    /// Refused where a `disconnect` was stopped part-way: only calling it
-    /// again finishes it, and nothing else is to be read or written until
-    /// then.
+    /// Refused where a `disconnect` was stopped part-way
+    /// (`Error::Disconnecting`): only calling it again finishes it, and
+    /// nothing else is to be read or written until then.
     fn not_disconnecting(&self) -> Result<()> {
         match Record::disconnecting(&self.place.waiting) {
-            Some(url) => Err(Error::Other(format!(
-                "the copy here was being disconnected from {url}, and was stopped part-way: \
-                 disconnect again, with that repository in the settings, before anything else"
-            ))),
+            Some(url) => Err(Error::Disconnecting {
+                why: format!(
+                    "the copy here was being disconnected from {url}, and was stopped \
+                     part-way: disconnect again, with that repository in the settings, before \
+                     anything else"
+                ),
+                url,
+            }),
             None => Ok(()),
         }
     }
