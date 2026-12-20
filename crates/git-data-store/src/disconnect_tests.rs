@@ -158,7 +158,7 @@ fn saves_waiting_that_are_commits_stay_and_are_sent_once_connected_again() {
     is_started_here(root, &held);
     assert_eq!(server.head(), on_server);
 
-    store.connect(MAY_WRITE).unwrap();
+    store.connect(MAY_WRITE, &mut |_| {}).unwrap();
     assert_eq!(server.head(), tip);
     let waiting = store.waiting().unwrap();
     assert!(waiting.saves.is_empty() && waiting.disagreement.is_none());
@@ -288,7 +288,7 @@ fn a_disconnect_killed_at_each_step_is_finished_by_disconnecting_again() {
         told(store.waiting().map(drop));
         told(store.start_again().map(drop));
         told(refresh(&store));
-        told(store.connect(MAY_WRITE));
+        told(store.connect(MAY_WRITE, &mut |_| {}));
         told(keep(&store, None, &writes(&[("b.json", "{}")]), "", "", None).map(drop));
         assert!(!on_device.holds_repository(), "{point}");
 
@@ -307,7 +307,7 @@ fn a_copy_whose_connect_was_stopped_is_connected_then_disconnected() {
     let history = started(root);
     let held = held(root);
     stopped_at("connect: journal written", || {
-        store(root, &url).connect(MAY_WRITE)
+        store(root, &url).connect(MAY_WRITE, &mut |_| {})
     });
     store(root, &url).disconnect().unwrap();
     is_started_here(root, &held);

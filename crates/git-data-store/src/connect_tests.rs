@@ -124,11 +124,23 @@ fn a_copy_started_here_sends_its_history_to_an_empty_repository() {
     let root = tempdir().unwrap();
     let history = started(root.path());
     let store = store(root.path(), &url);
-    store.connect(MAY_WRITE).unwrap();
+    let mut told = Vec::new();
+    store
+        .connect(MAY_WRITE, &mut |said| told.push(said.to_string()))
+        .unwrap();
+    assert_eq!(
+        told,
+        [format!("Sending commits: 0 of {}", history.len())],
+        "{told:?}"
+    );
     is_connected(root.path(), &url, &repo, &history);
     assert!(!holds_the_token(root.path()));
-    // Done already: nothing more is sent.
-    store.connect(MAY_WRITE).unwrap();
+    // Done already: nothing more is sent, and nothing is said.
+    let mut told = Vec::new();
+    store
+        .connect(MAY_WRITE, &mut |said| told.push(said.to_string()))
+        .unwrap();
+    assert!(told.is_empty(), "{told:?}");
     is_connected(root.path(), &url, &repo, &history);
 
     // A save made afterwards is sent at once, and one with no token waits
@@ -169,7 +181,9 @@ fn a_copy_whose_history_is_partly_on_the_server_sends_the_rest() {
     let copy = root.path().join("copy");
     let first = format!("{}:refs/heads/main", history[2]);
     git(&copy, &["push", "--quiet", repo.to_str().unwrap(), &first]);
-    store(root.path(), &url).connect(MAY_WRITE).unwrap();
+    store(root.path(), &url)
+        .connect(MAY_WRITE, &mut |_| {})
+        .unwrap();
     is_connected(root.path(), &url, &repo, &history);
 }
 
@@ -192,7 +206,7 @@ fn a_repository_with_a_history_of_its_own_is_refused() {
         let root = tempdir().unwrap();
         let history = started(root.path());
         let theirs = git(repo, &["rev-parse", branch]);
-        let refused = store(root.path(), url).connect(MAY_WRITE);
+        let refused = store(root.path(), url).connect(MAY_WRITE, &mut |_| {});
         assert!(
             matches!(refused, Err(Error::HasOtherHistory(_))),
             "{refused:?}"
@@ -218,7 +232,9 @@ fn a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_
         let (url, repo) = empty(&server);
         let root = tempdir().unwrap();
         let history = started(root.path());
-        stopped_at(point, || store(root.path(), &url).connect(MAY_WRITE));
+        stopped_at(point, || {
+            store(root.path(), &url).connect(MAY_WRITE, &mut |_| {})
+        });
         assert_eq!(self::history(&repo, "main"), history, "{point}");
 
         // What the app does when it starts again: before the journal, the
@@ -251,7 +267,7 @@ fn a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_
             noted.store(true, Ordering::Relaxed);
             true
         });
-        store.connect(MAY_WRITE).unwrap();
+        store.connect(MAY_WRITE, &mut |_| {}).unwrap();
         assert!(!pushed.load(Ordering::Relaxed), "sent twice after {point}");
         is_connected(root.path(), &url, &repo, &history);
     }
@@ -269,11 +285,11 @@ fn a_push_cut_off_part_way_is_connected_by_the_next_whether_it_was_taken_or_not(
             false => server.before_next_push(|| false),
         }
         let store = store(root.path(), &url);
-        assert!(store.connect(MAY_WRITE).is_err());
+        assert!(store.connect(MAY_WRITE, &mut |_| {}).is_err());
         let there = git(&repo, &["for-each-ref", "--format=%(objectname)"]);
         assert_eq!(there.is_empty(), !taken);
         is_started_here(root.path(), &history);
-        store.connect(MAY_WRITE).unwrap();
+        store.connect(MAY_WRITE, &mut |_| {}).unwrap();
         is_connected(root.path(), &url, &repo, &history);
     }
 }
@@ -283,18 +299,20 @@ fn only_a_copy_started_here_is_connected_and_only_to_the_settings_repository() {
     let server = Server::start();
     let (url, _) = empty(&server);
     let root = tempdir().unwrap();
-    let refused = on_device(root.path()).connect(MAY_WRITE);
+    let refused = on_device(root.path()).connect(MAY_WRITE, &mut |_| {});
     assert!(
         matches!(refused, Err(Error::NoRepository(_))),
         "{refused:?}"
     );
     // No copy.
-    assert!(store(root.path(), &url).connect(MAY_WRITE).is_err());
+    assert!(store(root.path(), &url)
+        .connect(MAY_WRITE, &mut |_| {})
+        .is_err());
     assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     // Another repository's copy is neither sent nor changed.
     let other = tempdir().unwrap();
     crate::testing::refresh(&store(other.path(), &server.url())).unwrap();
-    let refused = store(other.path(), &url).connect(MAY_WRITE);
+    let refused = store(other.path(), &url).connect(MAY_WRITE, &mut |_| {});
     assert!(matches!(refused, Err(Error::Other(_))), "{refused:?}");
     assert!(git(
         &server.repo().with_file_name("empty.git"),
@@ -337,7 +355,7 @@ fn a_branch_made_on_the_server_during_a_connect_is_the_copys_or_another_history(
                 true
             }),
         }
-        let connected = store(root.path(), &url).connect(MAY_WRITE);
+        let connected = store(root.path(), &url).connect(MAY_WRITE, &mut |_| {});
         if case == "late" {
             connected.unwrap();
             is_connected(root.path(), &url, &repo, &history);
@@ -384,7 +402,7 @@ fn a_copy_whose_configuration_would_not_make_it_the_repositorys_is_refused_befor
         let copy = root.path().join("copy");
         made(&copy);
         let config = fs::read(copy.join("config")).unwrap();
-        let refused = store(root.path(), &url).connect(MAY_WRITE);
+        let refused = store(root.path(), &url).connect(MAY_WRITE, &mut |_| {});
         assert!(refused.is_err(), "{case}");
         assert_eq!(refs_of(&repo), "", "{case}");
         assert!(!root.path().join("waiting.json").exists(), "{case}");
