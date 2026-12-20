@@ -27,6 +27,12 @@ pub enum Error {
     /// The settings name no repository, as for a copy started on the device
     /// (`GitStore::start`): there is no server to ask, and nothing was sent.
     NoRepository(String),
+    /// The repository a copy started on the device was to be connected to
+    /// (`GitStore::connect`) has a history that is not the copy's: a branch
+    /// at a commit the copy's history does not have, or only another branch.
+    /// Nothing was sent, and nothing changed here: what to offer then is the
+    /// application's (git-data-store#38).
+    HasOtherHistory(String),
     /// The application could not replay a save (`Replayed::Failed`), with its
     /// why: the records as they are could not be read, say, or the save's
     /// intent is of a version it does not read (git-data-store#26). `save` is
@@ -54,6 +60,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
+            | Error::HasOtherHistory(why)
             | Error::ReplayFailed { why, .. }
             | Error::Other(why) => why,
         }
@@ -77,6 +84,7 @@ impl Error {
             | Error::Certificate(why)
             | Error::Damaged(why)
             | Error::NoRepository(why)
+            | Error::HasOtherHistory(why)
             | Error::ReplayFailed { why, .. }
             | Error::Other(why) => *why = without_token(why, token),
         }

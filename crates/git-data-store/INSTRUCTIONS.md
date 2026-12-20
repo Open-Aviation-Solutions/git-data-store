@@ -146,10 +146,65 @@ git-data-store#3:
   address alone.
 - **Never taken for a repository's, or the other way round.** A refresh with an address over a
   copy started here is refused (`not_started_here`): it would put the repository's copy in its
-  place, and the history would be lost. Connecting a repository is a call of its own
-  (pilot-training#17, pilot-logbook#408), not a refresh. A store with no address reads no
-  repository's copy, and `start` is refused over one, or where a repository's `waiting.json`
-  is kept with no copy.
+  place, and the history would be lost. Connecting a repository is `connect` (below), not a
+  refresh. A store with no address reads no repository's copy, and `start` is refused over one,
+  or where a repository's `waiting.json` is kept with no copy.
+
+### Connecting it to a repository (`connect`, git-data-store#38)
+
+The store's part of pilot-logbook#408 and pilot-training#43. `connect(token)` is called on a
+store whose settings name the repository, over a copy started here. Nothing is fetched into
+the copy. **The server is asked for its refs first**, and it goes on by what they say:
+
+- **no branch at all** (an empty repository): the whole history is sent, `start`'s empty first
+  commit included, and `main` is made there at the copy's tip. The push names a base of all
+  zeros (`protocol::push` with no base), which the server takes only while it has no `main`.
+- **`main` at a commit of the copy's history** (a connect cut short after its push, or a copy
+  connected again with nothing saved elsewhere meanwhile): what comes after that commit is
+  sent, or nothing where it is the tip.
+- **anything else** (`main` at a commit the copy's history lacks, or only another branch):
+  `Error::HasOtherHistory`, a kind of its own, with nothing sent and nothing changed here. What
+  to offer then is the application's (pilot-logbook#408).
+
+`save::sent_with` makes the pack, as for a send: given every commit from the first, it is the
+whole history, as an object a commit takes the place of is then in the pack too, and is never
+sent as how another differs from it. Each object goes once, however many files or commits hold
+it. **The pack is held in memory**, as a send's is: every directory and file each commit
+changed, whole and not compressed, and beside each the one it took the place of. A directory
+of 2,000 records named by 36-character ids is about 140 KB, so a history of 1,000 saves made
+while a logbook grew to 2,000 records holds about 140 MB at once (worked out, not measured on
+a phone); a send of a few saves holds well under 1 MB. It is written to the server as it is
+made, so the request is not held besides.
+
+**Until the push is known to be taken, the copy is one started here**, and `copy_here` says
+so: a push refused, cut off part-way, or in doubt changes nothing here, and connecting again
+asks the refs and ends in one of the cases above (a push that landed is the second, with
+nothing to send). **Once it is taken, the copy is made the repository's**, as a clone would
+have left it, in a journaled write (`Writer::Connect`):
+
+1. `waiting.json`, with nothing waiting, `fetched` and `backed_up` now, and the journal. **This
+   is the step that shows**: from it on, the copy is a repository's (`copy_here`), and before
+   it, one started here.
+2. `remote.origin.url` in the copy's `config`, replaced whole and synced (written as
+   `config.lock`, which `Place::enter` clears up after a kill).
+3. `refs/remotes/origin/main` at the tip, as `saves` finishes any journal.
+4. `waiting.json` again, without the journal.
+
+Stopped after step 1, the next use with the address finishes it: `finish_connecting` writes the
+address where the copy's configuration has none and the journal is `connect` (from `own_files`
+and `is_of_repository`, the two places that ask whose copy it is), and `saves` moves the ref.
+So a kill leaves a copy started here or the repository's whole, never one read as damaged, and
+the history is sent once (`a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_once`,
+`a_push_cut_off_part_way_is_connected_by_the_next_whether_it_was_taken_or_not`). Until
+`connect` answers, the application keeps the copy as one started here (settings with no
+address, which read it) and connects again; a store with the address refuses to read a copy
+still started here. Over a copy that is the settings' repository's already, `connect` is done
+already. A save after it waits and is sent as any other. **The token is written nowhere**,
+and git goes only to the settings' address, as for every call.
+
+A `waiting.json` with a `connect` journal can't be read by 0.6 (it does not know the write),
+which then refuses it rather than write over it; it is there only between a kill and the next
+use.
 
 ## Damage, and an app killed during a write
 
@@ -166,8 +221,8 @@ checked against its id (`Repository::read`), as gitoxide does not do so itself. 
 meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
 history behind the last commit. Until then what could be read still can.
 
-Only a save's objects, a pack of the copy's own, the two refs, the file of saves waiting and
-a copy started here (above) are synced to the disk. What else a power cut damages is fetched again. A copy that is
+Only a save's objects, a pack of the copy's own, the two refs, the file of saves waiting, a
+copy started here and the address `connect` writes (above) are synced to the disk. What else a power cut damages is fetched again. A copy that is
 replaced takes the commits of the saves waiting in it along: those the server has are then
 sent, and the others are to be tried (`replace`). **A commit waiting here made on one
 that is not here is damage** (`GitStore::saves`), as with a pack whose index is gone: a save
@@ -580,6 +635,7 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
 | `start_again` | the branch to the server's ref | finished, before anything is read, replayed or kept on it |
 | a refresh (`update`) | the server's ref to what was fetched, then the branch to it, unless saves still wait on what is shown | finished |
 | a replay apart (`build`) | the server's ref to where it was fetched, then the branch to the tip built | finished: the commits are synced before the journal is written |
+| `connect` (git-data-store#38) | the copy's address, then the server's ref to the tip | finished: the server has the history |
 | `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not: the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
 
 - `put` and an answer tell a branch that moved and was not synced from one that did not move by reading

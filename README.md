@@ -49,7 +49,9 @@ comparison of what it was read at, what it asked and what is there now
 ([ADR 0001](ADRs/0001-saves-read-at-a-commit.md)): saves are built again apart and the
 branch moved once (`replay_apart`), a save arrives and a question is answered through the
 same use case (`put`, `in_place_of`, `drop_in_question`), and 0.3.0's `GitStore::replay`,
-`sent_already` and the public `keep` go.
+`sent_already` and the public `keep` go. `0.7.0` connects a copy started on the device to a
+repository (`GitStore::connect`): its whole history is sent to an empty one, and a repository
+with a history of its own is refused (`Error::HasOtherHistory`), with nothing sent.
 
 ## Reporting a problem, and contributing
 

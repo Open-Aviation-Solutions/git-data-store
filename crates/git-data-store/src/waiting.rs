@@ -107,6 +107,9 @@ pub(crate) enum Writer {
     /// The saves replayed apart, and the branch moved once to them
     /// (`GitStore::replay_apart`).
     Replay,
+    /// A copy started on the device made the repository's once its history
+    /// was sent (`GitStore::connect`): its address, then the server's ref.
+    Connect,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -257,9 +260,11 @@ impl Record {
         let finished = match journal.writer {
             Writer::Keep => branch.is_none() || at(&journal.branch, branch),
             Writer::Replace => at(&journal.branch, branch) && at(&journal.origin, origin),
-            Writer::Send | Writer::StartAgain | Writer::Refresh | Writer::Replay => {
-                return Some(journal)
-            }
+            Writer::Send
+            | Writer::StartAgain
+            | Writer::Refresh
+            | Writer::Replay
+            | Writer::Connect => return Some(journal),
         };
         if finished {
             return None;

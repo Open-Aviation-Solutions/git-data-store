@@ -98,6 +98,33 @@ impl Repository {
         Ok(!rewritten(&self.config()?, url, "pushInsteadOf"))
     }
 
+    /// Whether the copy's own configuration can be read and names no
+    /// address: as `start` left it.
+    pub fn has_no_address(&self) -> bool {
+        self.config()
+            .is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_err())
+    }
+
+    /// Note in the copy's configuration that it is the repository's at this
+    /// address, as a clone would (`GitStore::connect`). The file is replaced
+    /// whole, and synced: written beside as git's lock on it, which a kill
+    /// leaves to be cleared up (`Place::enter`).
+    pub fn set_address(&self, url: &str) -> Result<()> {
+        let mut config = self.config()?;
+        config
+            .set_raw_value_by("remote", "origin", "url", url)
+            .map_err(|error| Error::Other(error.to_string()))?;
+        let (path, new) = (
+            self.directory.join("config"),
+            self.directory.join("config.lock"),
+        );
+        let mut file = File::create(&new)?;
+        io::Write::write_all(&mut file, config.to_string().as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&new, &path)?;
+        sync(&self.directory)
+    }
+
     fn config(&self) -> Result<gix_config::File> {
         let path = self.directory.join("config");
         Ok(gix_config::File::from_path_no_includes(

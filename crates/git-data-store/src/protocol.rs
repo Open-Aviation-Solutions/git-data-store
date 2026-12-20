@@ -120,6 +120,13 @@ impl Refs {
         }
     }
 
+    /// Whether the server has any branch.
+    pub fn has_branches(&self) -> bool {
+        self.refs
+            .iter()
+            .any(|(name, _)| name.starts_with("refs/heads/"))
+    }
+
     /// Where a branch is.
     pub fn at(&self, branch: &str) -> Option<ObjectId> {
         let name = head(branch);
@@ -372,7 +379,9 @@ pub(crate) enum Answer {
 }
 
 /// Push a commit as the branch, if the server's is still at `base`: the server
-/// is told where it must be, and moves it from there alone. An error is a push
+/// is told where it must be, and moves it from there alone. With no `base`,
+/// the branch is made, if the server has none by that name
+/// (`GitStore::connect`). An error is a push
 /// known not to have been taken: one that failed before the pack's request
 /// was begun, or before it had a connection, or that the server answered with
 /// 401 or 403. A report that failed part-way is read as far as it came: it
@@ -383,12 +392,12 @@ pub(crate) enum Answer {
 pub(crate) fn push(
     connection: &mut Connection,
     branch: &str,
-    base: ObjectId,
+    base: Option<ObjectId>,
     commit: ObjectId,
     objects: &[Made],
 ) -> Result<Answer> {
     let refs = Refs::ask(connection, Service::Push)?;
-    if refs.at(branch) != Some(base) {
+    if refs.at(branch) != base {
         return Ok(Answer::MovedOn);
     }
     if !refs.can("report-status") {
@@ -409,11 +418,13 @@ fn post(
     mut request: Exchange,
     refs: &Refs,
     branch: &str,
-    base: ObjectId,
+    base: Option<ObjectId>,
     commit: ObjectId,
     objects: &[Made],
 ) -> Result<Answer> {
     let name = head(branch);
+    // A branch that is not there yet is at git's id of nothing.
+    let base = base.unwrap_or_else(|| ObjectId::null(SHA1));
     let banded = refs.can("side-band-64k");
     let bands = if banded { " side-band-64k" } else { "" };
     write_line(

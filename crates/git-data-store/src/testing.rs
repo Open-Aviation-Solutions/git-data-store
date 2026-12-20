@@ -55,12 +55,14 @@ struct Shared {
 }
 
 /// How a push's report ends, other than whole: given up on at its end, as
-/// band 3, with why; or cut off there, the connection closed short of the
-/// length the answer said it would be.
+/// band 3, with why; cut off there, the connection closed short of the
+/// length the answer said it would be; or never begun, the connection closed
+/// with no answer at all.
 #[derive(Clone, Copy)]
 enum Ending {
     GiveUp(&'static str),
     Cut,
+    Unanswered,
 }
 
 /// When a server set to redirect does so: for any request, or only for one
@@ -182,6 +184,12 @@ impl Server {
     /// its report's end, after git has said whether it took it.
     pub fn cut_next_report(&self) {
         *self.shared.ending.lock().unwrap() = Some(Ending::Cut);
+    }
+
+    /// Do what git does with the next push, and hang up without a word of
+    /// its answer: the push is taken, and the client can't know it.
+    pub fn take_next_push_unanswered(&self) {
+        *self.shared.ending.lock().unwrap() = Some(Ending::Unanswered);
     }
 
     /// Answer the next push's pack, all of which has arrived, with a redirect
@@ -365,6 +373,9 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
     let output = git.wait_with_output()?.stdout;
     let _ = fed.join();
 
+    if let Some(Ending::Unanswered) = ending {
+        return Ok(());
+    }
     // CGI's answer: headers, its status among them when it is not 200.
     let end = output
         .windows(4)
