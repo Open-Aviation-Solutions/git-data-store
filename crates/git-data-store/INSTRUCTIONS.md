@@ -181,6 +181,7 @@ The store's part of pilot-logbook#408 and pilot-training#43. `connect(token, on_
 store whose settings name the repository, over a copy started here. Nothing is fetched into
 the copy. It says `Sending commits: 0 of {total}` through `on_progress` (a `Progress`, as
 a refresh's: called while the copy is held, so it asks nothing of the store) as the push starts,
+then `Sending commits: {sent} of {total}` after each part (below), the last `{total} of {total}`,
 and nothing when there is nothing to send. **The server is asked for its refs first**, and it goes on by what they say:
 
 - **no branch at all** (an empty repository): the whole history is sent, `start`'s empty first
@@ -209,20 +210,35 @@ leave the copy not the repository's, or `pushInsteadOf`) is refused, with nothin
 changed
 (`a_copy_whose_configuration_would_not_make_it_the_repositorys_is_refused_before_anything_is_sent`).
 
-`save::sent_with` makes the pack, as for a send: given every commit from the first, it is the
-whole history, as an object a commit takes the place of is then in the pack too, and is never
-sent as how another differs from it. Each object goes once, however many files or commits hold
-it. **The pack is held in memory**, as a send's is: every directory and file each commit
-changed, whole and not compressed, and beside each the one it took the place of. A directory
-of 2,000 records named by 36-character ids is about 140 KB, so a history of 1,000 saves made
-while a logbook grew to 2,000 records holds about 140 MB at once (worked out, not measured on
-a phone); a send of a few saves holds well under 1 MB. It is written to the server as it is
-made, so the request is not held besides.
+**The history is sent a part at a time** (git-data-store#42): `PART` commits (a hundred) to a
+push, the one place the number is set, each push making the branch or moving it on from where
+the last left it, so that a long history fits in a phone's memory. Each part is a connect of its
+own by the cases above: the first is made where there is no branch, and the rest move it on
+from the part before. So a connect stopped between parts, by a kill or the network, is taken up
+from the server's branch by the next, which sends only the rest
+(`a_connect_killed_between_parts_sends_only_the_rest_when_connected_again`); and a branch moved
+by another between parts is the push's `MovedOn`, with the refs asked again, and
+`HasOtherHistory` (`a_branch_moved_by_another_between_parts_is_another_history`). The tests set
+a part of two commits (`testing::in_parts_of`), so that a short history is several parts
+(`a_history_of_several_parts_is_sent_in_as_many_pushes`).
 
-**Until the push is known to be taken, the copy is one started here**, and `copy_here` says
-so: a push refused, cut off part-way, or in doubt changes nothing here, and connecting again
-asks the refs and ends in one of the cases above (a push that landed is the second, with
-nothing to send). **Once it is taken, the copy is made the repository's**, as a clone would
+`save::sent_with` makes each part's pack, as for a send: given every commit from the first, it
+is the whole of the history to there, as an object a commit takes the place of is then in the
+pack too, and is never sent as how another differs from it; a later part's first commit is on
+one the server has, so an object may be sent as how it differs from one there. Each object of
+a part goes once, however many files or commits hold it. **A part's pack is held in memory**, as
+a send's is, and only one at a time: every directory and file each of its commits changed,
+whole and not compressed, and beside each the one it took the place of. A directory of 2,000
+records named by 36-character ids is about 140 KB, so a part of 100 saves made over a logbook
+of 2,000 records holds about 14 MB at once, however long the history (worked out, not measured
+on a phone), where sending a history of 1,000 such saves whole would hold about 140 MB; a send
+of a few saves holds well under 1 MB. It is written to the server as it is made, so the
+request is not held besides.
+
+**Until the last part's push is known to be taken, the copy is one started here**, and
+`copy_here` says so: a push refused, cut off part-way, or in doubt, of any part, changes
+nothing here, and connecting again asks the refs and ends in one of the cases above (a push
+that landed is the second, with what comes after it to send, or nothing). **Once it is taken, the copy is made the repository's**, as a clone would
 have left it, in a journaled write (`Writer::Connect`):
 
 1. `waiting.json`, with nothing waiting, `fetched` and `backed_up` now, and the journal. **This

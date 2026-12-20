@@ -598,6 +598,22 @@ thread_local! {
     static WHEN_AT: std::cell::RefCell<WhenAt> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// How many commits `connect` sends in one push on this thread, in place
+    /// of `PART`.
+    static PART: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Have `connect` send this many commits to a push, on this thread.
+pub fn in_parts_of(commits: usize) {
+    PART.with(|part| part.set(Some(commits)));
+}
+
+/// The part size a test set on this thread, if any (`in_parts_of`).
+pub fn part_size() -> Option<usize> {
+    PART.with(|part| part.get())
+}
+
 /// Have `then` done when the store next comes to `point`, on this thread.
 pub fn when_at(point: &'static str, then: impl FnOnce() + 'static) {
     WHEN_AT.with(|when| *when.borrow_mut() = Some((point, Box::new(then))));

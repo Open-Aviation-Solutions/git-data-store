@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 
-use crate::testing::{git, keep, stopped_at, store, writes, Server, MAY_WRITE};
+use crate::testing::{
+    git, in_parts_of, keep, stopped_at, store, when_at, writes, Server, MAY_WRITE,
+};
 use crate::{Error, GitStore, Settings};
 
 const ALL: &str = "**";
@@ -128,9 +130,13 @@ fn a_copy_started_here_sends_its_history_to_an_empty_repository() {
     store
         .connect(MAY_WRITE, &mut |said| told.push(said.to_string()))
         .unwrap();
+    let total = history.len();
     assert_eq!(
         told,
-        [format!("Sending commits: 0 of {}", history.len())],
+        [
+            format!("Sending commits: 0 of {total}"),
+            format!("Sending commits: {total} of {total}"),
+        ],
         "{told:?}"
     );
     is_connected(root.path(), &url, &repo, &history);
@@ -409,4 +415,102 @@ fn a_copy_whose_configuration_would_not_make_it_the_repositorys_is_refused_befor
         assert_eq!(fs::read(copy.join("config")).unwrap(), config, "{case}");
         assert!(!copy.join("refs/remotes").exists(), "{case}");
     }
+}
+
+/// Where each push left the server's branch, oldest first: its reflog, which
+/// git keeps once `logged` has it do so.
+fn pushed_to(repo: &Path) -> Vec<String> {
+    let mut moves: Vec<_> = git(repo, &["reflog", "show", "--format=%H", "main"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    moves.reverse();
+    moves
+}
+
+/// Have the server's git note where each push leaves its branch.
+fn logged(repo: &Path) {
+    git(repo, &["config", "core.logAllRefUpdates", "true"]);
+}
+
+/// Connect, and answer what it said through its `Progress`.
+fn connect_saying(store: &GitStore) -> (Result<(), Error>, Vec<String>) {
+    let mut told = Vec::new();
+    let connected = store.connect(MAY_WRITE, &mut |said| told.push(said.to_string()));
+    (connected, told)
+}
+
+/// The lines a connect says of so many commits, a part of two at a time.
+fn said_in_twos(total: usize) -> Vec<String> {
+    let mut sent: Vec<_> = (0..total).step_by(2).collect();
+    sent.push(total);
+    let said = sent
+        .iter()
+        .map(|sent| format!("Sending commits: {sent} of {total}"));
+    said.collect()
+}
+
+#[test]
+fn a_history_of_several_parts_is_sent_in_as_many_pushes() {
+    // Two commits to a part, in place of a hundred, so that a history of
+    // five is three parts.
+    in_parts_of(2);
+    let server = Server::start();
+    let (url, repo) = empty(&server);
+    logged(&repo);
+    let root = tempdir().unwrap();
+    let history = started(root.path());
+    let (connected, told) = connect_saying(&store(root.path(), &url));
+    connected.unwrap();
+    assert_eq!(told, said_in_twos(5));
+    // Each push made the branch, or moved it on from where the last left it,
+    // to the end of its part.
+    assert_eq!(pushed_to(&repo), [&*history[1], &history[3], &history[4]]);
+    is_connected(root.path(), &url, &repo, &history);
+}
+
+#[test]
+fn a_connect_killed_between_parts_sends_only_the_rest_when_connected_again() {
+    in_parts_of(2);
+    let server = Server::start();
+    let (url, repo) = empty(&server);
+    logged(&repo);
+    let root = tempdir().unwrap();
+    let history = started(root.path());
+    stopped_at("connect: part pushed", || {
+        store(root.path(), &url).connect(MAY_WRITE, &mut |_| {})
+    });
+    assert_eq!(pushed_to(&repo), [&*history[1]]);
+    is_started_here(root.path(), &history);
+
+    let (connected, told) = connect_saying(&store(root.path(), &url));
+    connected.unwrap();
+    assert_eq!(told, said_in_twos(3));
+    assert_eq!(pushed_to(&repo), [&*history[1], &history[3], &history[4]]);
+    is_connected(root.path(), &url, &repo, &history);
+}
+
+#[test]
+fn a_branch_moved_by_another_between_parts_is_another_history() {
+    in_parts_of(2);
+    let server = Server::start();
+    let (url, repo) = empty(&server);
+    let root = tempdir().unwrap();
+    let history = started(root.path());
+    let there = repo.clone();
+    when_at("connect: part pushed", move || {
+        Server::move_on(&there);
+    });
+    let (connected, told) = connect_saying(&store(root.path(), &url));
+    assert!(
+        matches!(connected, Err(Error::HasOtherHistory(_))),
+        "{connected:?}"
+    );
+    assert_eq!(told, said_in_twos(5)[..2]);
+    // The server keeps the other's commit, on the first part, and nothing
+    // more of this copy's.
+    let theirs = git(&repo, &["rev-parse", "main"]);
+    assert_eq!(git(&repo, &["rev-parse", "main^"]), history[1]);
+    assert_eq!(refs_of(&repo), format!("refs/heads/main {theirs}"));
+    is_started_here(root.path(), &history);
 }
