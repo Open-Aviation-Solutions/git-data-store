@@ -151,6 +151,17 @@ git-data-store#3:
   (until its last step) is a repository's, by the same rule; the store's calls then answer
   `Error::Connecting` or `Error::Disconnecting`, each with the repository's address as a value
   (`url`), to connect or disconnect again with (below).
+
+  **Asked from within another call over the copy**, on that call's thread (a refresh's
+  `Progress`, `in_place_of`'s `intent`), it answers an error rather than wait for ever on the
+  lock, which is not re-entrant: `Place::enter` notes, per thread, the places held
+  (`Place::held_here`) (`asked_from_within_a_refresh_it_is_an_error_and_does_not_wait`). Only
+  `copy_here` checks it. A callback asks nothing of the store, as `Replay::replay` does not, on
+  any thread: one it waits on can't be told. **A copy set aside by a refresh** (`replaced`)
+  that `Place::enter` could not put back is an error, not none, so that nothing is started or
+  fetched in its place and the old copy is never removed for it
+  (`a_copy_set_aside_and_not_put_back_is_an_error_and_not_none`); `tidy` moves nothing where
+  the disk won't say whether either is there.
 - **Synced when started.** There is no server to fetch a copy started here again from, so
   `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
   renamed into place, and the store's directory after; so does a `start` that finds one here,

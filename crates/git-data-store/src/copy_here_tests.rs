@@ -5,7 +5,11 @@
 //! What the copy here is, as a host asks it (git-data-store#40).
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use tempfile::tempdir;
 
@@ -150,4 +154,65 @@ fn a_copy_part_way_through_a_disconnect_is_still_the_repositorys() {
         there.disconnect().unwrap();
         assert_eq!(is(root.path(), &url), CopyHere::Started, "{point}");
     }
+}
+
+/// Asked from a refresh's `Progress`, which is called while the refresh holds
+/// the copy, it is an error, and does not wait for the refresh for ever.
+#[test]
+fn asked_from_within_a_refresh_it_is_an_error_and_does_not_wait() {
+    let server = Server::start();
+    let url = server.url();
+    let root = tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        let there = store(&path, &url);
+        let within = store(&path, &url);
+        let mut answers = Vec::new();
+        let refreshed = there.refresh(MAY_WRITE, &mut |_| answers.push(within.copy_here()));
+        let _ = done.send((refreshed, answers));
+    });
+    let (refreshed, answers) = finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("it waited for the refresh");
+    refreshed.unwrap();
+    assert!(!answers.is_empty());
+    for answer in answers {
+        assert!(
+            matches!(&answer, Err(Error::Other(why)) if why.contains("callback")),
+            "{answer:?}"
+        );
+    }
+    // Once the refresh is done, it answers.
+    assert_eq!(is(root.path(), &server.url()), CopyHere::Repository);
+}
+
+/// A copy set aside by a refresh that was killed, which can't be put back
+/// (the directory can't be written), is an error, and not taken for none;
+/// and it is not removed.
+#[test]
+fn a_copy_set_aside_and_not_put_back_is_an_error_and_not_none() {
+    let root = tempdir().unwrap();
+    started(root.path());
+    let (copy, aside) = (root.path().join("copy"), root.path().join("replaced"));
+    fs::rename(&copy, &aside).unwrap();
+    let writable = |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode));
+    writable(0o555).unwrap();
+    // As root, the directory is written all the same, and the copy put back.
+    let as_root = fs::write(root.path().join("probe"), "").is_ok();
+    let answer = on_device(root.path()).copy_here();
+    let (there, back) = (aside.exists(), copy.exists());
+    writable(0o755).unwrap();
+    if as_root {
+        eprintln!("skipped: run as root, which can write any directory");
+        return;
+    }
+    assert!(answer.is_err(), "{answer:?}");
+    assert!(there && !back);
+    // Once it can be put back, it is.
+    assert_eq!(
+        on_device(root.path()).copy_here().unwrap(),
+        CopyHere::Started
+    );
+    assert!(!aside.exists());
 }

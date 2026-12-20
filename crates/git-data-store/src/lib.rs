@@ -69,7 +69,9 @@ use waiting::{Entry, Journal, Record, Unconfirmed, Writer};
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Told how far a refresh has come, in words, as it goes.
+/// Told how far a refresh has come, in words, as it goes. It is called while
+/// the refresh holds the copy, so it asks nothing of the store: a call over
+/// the same copy would wait for ever (`copy_here` answers an error instead).
 pub type Progress<'a> = &'a mut dyn FnMut(&str);
 
 /// Which repository, and whose name its commits are made in. Its address is
@@ -288,14 +290,35 @@ impl GitStore {
     /// file is there, that is the error, and the file is not taken to be
     /// absent. It waits for the other calls over the copy, as they do, so it
     /// is never read part-way through one.
+    ///
+    /// Asked from within another call over the copy, on its thread (from a
+    /// refresh's `Progress`, or `in_place_of`'s `intent`), it is an error, and
+    /// does not wait for that call for ever. A callback asks nothing of the
+    /// store, on any thread: one on another that the callback waits for
+    /// would wait for ever.
     pub fn copy_here(&self) -> Result<CopyHere> {
+        if self.place.held_here() {
+            return Err(Error::Other(
+                "asked from within another call over the copy, which holds it: a callback \
+                 asks nothing of the store"
+                    .to_string(),
+            ));
+        }
         let _held = self.place.enter();
         self.what_is_here()
     }
 
-    /// `copy_here`, with the copy's place held already.
+    /// `copy_here`, with the copy's place held already. A copy set aside to
+    /// be replaced, and not put back, is an error, not none.
     fn what_is_here(&self) -> Result<CopyHere> {
         let copy = &self.place.copy;
+        if self.place.set_aside()? {
+            return Err(Error::Other(
+                "the copy here was set aside part-way through a refresh, and could not be put \
+                 back: try again"
+                    .to_string(),
+            ));
+        }
         Ok(if !copy.try_exists()? {
             CopyHere::None
         } else if repository::shows_a_repository(copy) || self.place.waiting.try_exists()? {

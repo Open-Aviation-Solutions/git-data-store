@@ -269,6 +269,8 @@ impl GitStore {
     /// tip, in order: those that fit are kept after it. If it is asked about,
     /// nothing is kept or tried, and the save in question stays as it was.
     /// Nothing is fetched: the saves kept are sent as far as they can be.
+    /// `intent` is called while the copy is held, so it asks nothing of the
+    /// store, as `Replay::replay` does not.
     ///
     /// Where the replay of the new save, or of any save tried again after it,
     /// fails (`Error::ReplayFailed`, naming that save, or none for the new

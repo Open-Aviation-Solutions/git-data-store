@@ -194,7 +194,10 @@ page's release was tested with, so that cargo has one choice for each crate
   in lower case through serde), by the rule it had, and taking the place's lock. A host asks
   it, and not `holds_repository` with `exists`, to know what is here. `Error::Connecting` is
   `{ url, why }`, the shape of `Error::Disconnecting`, so that the address to connect again
-  with is a value.
+  with is a value. `copy_here` asked from within a call over the copy (a refresh's `Progress`,
+  `in_place_of`'s `intent`) answers an error rather than waiting for ever, and a callback asks
+  nothing of the store. A copy a refresh set aside and could not put back is an error, not
+  none, and is not removed.
   **Breaking**: the four new kinds of `Error`, for an application that matches every kind;
   and `waiting.json` may hold a `connect` or `disconnect` journal between a kill and the next
   use, which 0.6 refuses. Nothing else changed.
