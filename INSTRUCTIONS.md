@@ -171,8 +171,18 @@ page's release was tested with, so that cargo has one choice for each crate
   under a disagreement; one cut off once the pack's request was begun, before its report said
   `ok` or `ng`, or answered with a 5xx or a redirect, stays in doubt. Not breaking.
   It changes nothing in `waiting.json`.
-- **0.7.0**: a copy started on the device connected to a repository, and its history sent
-  there (git-data-store#38): `GitStore::connect`, given a token and an `on_progress` (`Progress`, as `refresh` takes it; it is told `Sending commits: 0 of {total}` as the push starts, and nothing when there is nothing to send), over a copy started here and a
+- **0.7.0** (20 December 2026). **Breaking**: four new kinds of `Error`
+  (`HasOtherHistory`, `Connecting { url, why }`, `Disconnecting { url, why }`,
+  `SavesNotInHistory`); and a `connect` or `disconnect` journal in `waiting.json`, still
+  version 3, which 0.6 refuses. **New**: `GitStore::connect(token, on_progress)` (#38, #42),
+  `GitStore::disconnect` (#39) and `GitStore::copy_here` with `CopyHere` (#40). **Known**: a
+  connect holds the whole history it sends in memory, about 140 MB for 1,000 saves over 2,000
+  records (sending it a part at a time is the rest of #42); and an empty repository whose
+  `HEAD` names a branch other than `main` gets `main`. In full: a copy started on the device
+  connected to a repository, and its history sent there (git-data-store#38):
+  `GitStore::connect`, given a token and an `on_progress` (`Progress`, as `refresh` takes it;
+  it is told `Sending commits: 0 of {total}` as the push starts, and nothing when there is
+  nothing to send), over a copy started here and a
   store whose settings name the repository. With no branch on the server, the whole history is
   sent and `main` made there; with `main` at a commit of the copy's history, the rest; with
   anything else, the new `Error::HasOtherHistory`, and nothing is sent or changed. The copy is
