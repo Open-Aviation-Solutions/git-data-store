@@ -31,6 +31,8 @@ mod waiting;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
+mod copy_here_tests;
+#[cfg(test)]
 mod device_tests;
 #[cfg(test)]
 mod disconnect_tests;
@@ -67,7 +69,9 @@ use waiting::{Entry, Journal, Record, Unconfirmed, Writer};
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Told how far a refresh has come, in words, as it goes.
+/// Told how far a refresh has come, in words, as it goes. It is called while
+/// the refresh holds the copy, so it asks nothing of the store: a call over
+/// the same copy would wait for ever (`copy_here` answers an error instead).
 pub type Progress<'a> = &'a mut dyn FnMut(&str);
 
 /// Which repository, and whose name its commits are made in. Its address is
@@ -213,7 +217,7 @@ impl GitStore {
             ));
         }
         let root = self.place.copy.parent().unwrap_or(Path::new("."));
-        match self.copy_here()? {
+        match self.what_is_here()? {
             CopyHere::None => {}
             // It may have been stopped before the rename was synced.
             CopyHere::Started => return repository::sync(root),
@@ -259,25 +263,62 @@ impl GitStore {
         }
     }
 
-    /// What the copy here is, by what is on the disk (git-data-store#3), and
-    /// the one place that says so:
+    /// What the copy here is, by what is on the disk, whatever the settings
+    /// name (git-data-store#3), and the one place that says so. A host asks
+    /// this to know what to open on, and not `holds_repository` with
+    /// `exists`, which answer whether a copy can be used (git-data-store#40):
     ///
-    /// - **a repository's**: anything of a repository's in it, an address in
-    ///   its configuration or a ref of where the server's branch was
-    ///   (`repository::shows_a_repository`), or saves of a repository kept
-    ///   beside it (`waiting.json`);
-    /// - **started here**: none of that, and `keeps-saves`, which `start`
-    ///   always writes and a copy made before saves were kept lacks;
-    /// - **damaged**: anything else. A refresh with an address mends it, as
-    ///   it does a repository's copy that is damaged; with none it is
-    ///   `Damaged`, as nothing can fetch it again.
+    /// - **a repository's** (`Repository`): anything of a repository's in it,
+    ///   an address in its configuration or a ref of where the server's
+    ///   branch was (`repository::shows_a_repository`), or saves of a
+    ///   repository kept beside it (`waiting.json`). So it is too with no
+    ///   commit yet (fetched from an empty repository), once a `connect` has
+    ///   written its journal, and until a `disconnect` has finished. While
+    ///   either's journal is there, a store with no address answers
+    ///   `Error::Connecting` or `Error::Disconnecting` over it, with the
+    ///   repository's address as a value (`url`);
+    /// - **started here** (`Started`): none of that, and `keeps-saves`, which
+    ///   `start` always writes and a copy made before saves were kept lacks;
+    /// - **damaged** (`Damaged`): anything else. A refresh with an address
+    ///   mends it, as it does a repository's copy that is damaged; with none
+    ///   it is `Damaged`, as nothing can fetch it again;
+    /// - **none** (`None`): no copy.
     ///
     /// Damage to what is there doesn't count: a copy started here whose
-    /// configuration or `HEAD` is damaged is still one started here, and never
-    /// replaced by a refresh. Where the disk won't say whether a file is
-    /// there, that is the error, and the file is not taken to be absent.
-    fn copy_here(&self) -> Result<CopyHere> {
+    /// configuration, `HEAD` or branch is damaged is still one started here,
+    /// and never replaced by a refresh. Where the disk won't say whether a
+    /// file is there, that is the error, and the file is not taken to be
+    /// absent. It waits for the other calls over the copy, as they do, so it
+    /// is never read part-way through one.
+    ///
+    /// Asked from within another call over the copy, on its thread (from a
+    /// refresh's `Progress`, or `in_place_of`'s `intent`), it is an error, and
+    /// does not wait for that call for ever. A callback asks nothing of the
+    /// store, on any thread: one on another that the callback waits for
+    /// would wait for ever.
+    pub fn copy_here(&self) -> Result<CopyHere> {
+        if self.place.held_here() {
+            return Err(Error::Other(
+                "asked from within another call over the copy, which holds it: a callback \
+                 asks nothing of the store"
+                    .to_string(),
+            ));
+        }
+        let _held = self.place.enter();
+        self.what_is_here()
+    }
+
+    /// `copy_here`, with the copy's place held already. A copy set aside to
+    /// be replaced, and not put back, is an error, not none.
+    fn what_is_here(&self) -> Result<CopyHere> {
         let copy = &self.place.copy;
+        if self.place.set_aside()? {
+            return Err(Error::Other(
+                "the copy here was set aside part-way through a refresh, and could not be put \
+                 back: try again"
+                    .to_string(),
+            ));
+        }
         Ok(if !copy.try_exists()? {
             CopyHere::None
         } else if repository::shows_a_repository(copy) || self.place.waiting.try_exists()? {
@@ -302,11 +343,14 @@ impl GitStore {
             return disconnecting;
         }
         match Record::connecting(&self.place.waiting) {
-            Some(url) => Error::Connecting(format!(
-                "the copy started here was being connected to {url}, and was stopped once \
-                 its history was sent: connect again, with that repository in the settings, \
-                 before anything else"
-            )),
+            Some(url) => Error::Connecting {
+                why: format!(
+                    "the copy started here was being connected to {url}, and was stopped \
+                     once its history was sent: connect again, with that repository in the \
+                     settings, before anything else"
+                ),
+                url,
+            },
             None => Error::Other(why.to_string()),
         }
     }
@@ -315,7 +359,7 @@ impl GitStore {
     /// would put a repository's in its place, and its history would be lost.
     /// Connecting a repository is not a refresh (pilot-training#17).
     fn not_started_here(&self) -> Result<()> {
-        match self.copy_here()? == CopyHere::Started {
+        match self.what_is_here()? == CopyHere::Started {
             true => Err(Error::Other(
                 "the copy here was started on this device, with no repository: a refresh \
                  would put a repository's in its place"
@@ -350,7 +394,7 @@ impl GitStore {
     pub fn connect(&self, token: &str) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
-        match self.copy_here()? {
+        match self.what_is_here()? {
             CopyHere::Started => {}
             CopyHere::Repository if self.not_disconnecting().is_err() => {
                 return self.not_disconnecting()
@@ -473,7 +517,7 @@ impl GitStore {
     pub fn disconnect(&self) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
-        match self.copy_here()? {
+        match self.what_is_here()? {
             CopyHere::Repository => {}
             CopyHere::Started => return Ok(()),
             CopyHere::None => {
@@ -601,7 +645,7 @@ impl GitStore {
     /// refresh may have replaced the settings' own.
     fn own_files(&self) -> Result<Files> {
         if self.settings.repo_url.is_none() {
-            return match self.copy_here()? {
+            return match self.what_is_here()? {
                 CopyHere::None => Ok(self.files()),
                 CopyHere::Started => {
                     started_at(&Repository::open(&self.place.copy)?)?;
@@ -667,6 +711,7 @@ impl GitStore {
     }
 
     /// Whether there is a usable copy here: one on a branch with a commit.
+    /// What the copy here is, whatever its branch, is `copy_here`.
     pub fn exists(&self) -> bool {
         let _held = self.place.enter();
         self.files().exists()
@@ -675,6 +720,7 @@ impl GitStore {
     /// Whether there is a usable copy here of the settings' repository, and
     /// not another's. With no repository in the settings, whether there is a
     /// usable one started here.
+    /// What the copy here is, whatever the settings name, is `copy_here`.
     pub fn holds_repository(&self) -> bool {
         let _held = self.place.enter();
         self.is_of_repository() && self.files().exists()
@@ -1281,7 +1327,7 @@ impl GitStore {
             (false, Some(_)) => self.not_disconnecting().and(Err(Error::Other(
                 "there is no copy here of the settings' repository: refresh first".to_string(),
             ))),
-            (false, None) => match self.copy_here()? {
+            (false, None) => match self.what_is_here()? {
                 CopyHere::Repository => {
                     Err(self
                         .a_repositorys("the copy here is a repository's, and not one started here"))
@@ -1402,7 +1448,7 @@ impl GitStore {
                 self.finish_connecting(url);
                 Repository::open(&self.place.copy).is_ok_and(|repo| repo.is_of(url))
             }
-            None => matches!(self.copy_here(), Ok(CopyHere::Started)),
+            None => matches!(self.what_is_here(), Ok(CopyHere::Started)),
         }
     }
 
@@ -1544,12 +1590,22 @@ pub fn forget_copy(root: impl AsRef<Path>) -> Result<()> {
     Ok(place.forget()?)
 }
 
-/// What the copy here is (`GitStore::copy_here`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CopyHere {
+/// What the copy here is (`GitStore::copy_here`). Spelled so for a host:
+/// `"none"`, `"repository"`, `"started"` or `"damaged"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CopyHere {
+    /// There is no copy: none was fetched or started, or it was forgotten.
     None,
+    /// A repository's copy, whichever repository's, with a commit or not:
+    /// a refresh, `connect` or `disconnect` with that repository in the
+    /// settings is what goes on with it.
     Repository,
+    /// A copy started on the device (`GitStore::start`), with no repository:
+    /// read and saved to through a store with no address.
     Started,
+    /// A copy that is neither: with an address, a refresh fetches it again;
+    /// with none, it is `Error::Damaged`.
     Damaged,
 }
 

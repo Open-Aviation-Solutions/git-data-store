@@ -12,10 +12,36 @@
 //! (`waiting.rs`) before a copy is replaced. A copy started on the device,
 //! which has no server, is synced by `GitStore::start` itself.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{fs, io};
+
+thread_local! {
+    /// The places this thread holds (`Place::enter`), by their lock's
+    /// address: so that a call made from within another over the same place,
+    /// on the same thread (a callback), can be told, where the lock itself
+    /// would wait for ever.
+    static HELD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A place held by this thread, until it is dropped.
+pub(crate) struct Held<'a> {
+    _guard: MutexGuard<'a, ()>,
+    key: usize,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(at) = held.iter().rposition(|key| *key == self.key) {
+                held.remove(at);
+            }
+        });
+    }
+}
 
 /// A directory of the store's own, holding the copy in use and, for a while,
 /// one other: `apart`, being fetched, or `aside`, being replaced. Beside them,
@@ -55,21 +81,42 @@ impl Place {
     /// answer is dropped. So what another use would have had open was left by
     /// one that was killed, and is cleared up first. What can't be is logged:
     /// whatever it is in the way of says so.
-    pub fn enter(&self) -> MutexGuard<'_, ()> {
-        let held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn enter(&self) -> Held<'_> {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = self.key();
+        HELD.with(|held| held.borrow_mut().push(key));
+        let held = Held { _guard: guard, key };
         if let Err(error) = self.tidy() {
             log::warn!("could not clear up what was left beside the copy: {error}");
         }
         held
     }
 
-    /// Every step is tried, whatever became of the one before.
+    /// Whether this thread holds the place already: a call made from within
+    /// another over it, which `enter` would wait on for ever.
+    pub fn held_here(&self) -> bool {
+        let key = self.key();
+        HELD.with(|held| held.borrow().contains(&key))
+    }
+
+    fn key(&self) -> usize {
+        Arc::as_ptr(&self.lock) as usize
+    }
+
+    /// Whether the copy was set aside, to be replaced, and is not back in its
+    /// place: `tidy` could not put it back. It is not to be taken for no copy.
+    pub fn set_aside(&self) -> io::Result<bool> {
+        Ok(self.aside.try_exists()? && !self.copy.try_exists()?)
+    }
+
+    /// Every step is tried, whatever became of the one before. Where the disk
+    /// won't say whether a copy is there, nothing is moved or removed.
     fn tidy(&self) -> io::Result<()> {
-        let aside = match (self.aside.exists(), self.copy.exists()) {
+        let aside = (|| match (self.aside.try_exists()?, self.copy.try_exists()?) {
             (true, true) => remove(&self.aside),
             (true, false) => fs::rename(&self.aside, &self.copy),
             (false, _) => Ok(()),
-        };
+        })();
         let apart = remove(&self.apart).and(remove(&self.packing));
         let locks = clear_locks(&self.copy);
         let waiting = match fs::remove_file(crate::waiting::beside(&self.waiting)) {

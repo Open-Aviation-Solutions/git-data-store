@@ -231,7 +231,10 @@ fn a_connect_killed_at_each_step_is_connected_by_the_next_with_the_history_sent_
                 // address, is told to connect again, and changes nothing.
                 let on_device = on_device(root.path());
                 let told = |answer: Result<_, Error>| match answer {
-                    Err(Error::Connecting(why)) => assert!(why.contains(&url), "{why}"),
+                    Err(Error::Connecting { url: to, why }) => {
+                        assert_eq!(to, url, "{point}");
+                        assert!(why.contains(&url), "{why}");
+                    }
                     answer => panic!("{point}: {answer:?}"),
                 };
                 told(on_device.read(ALL).map(drop));
