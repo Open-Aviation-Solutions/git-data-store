@@ -211,13 +211,14 @@ page's release was tested with, so that cargo has one choice for each crate
   **Breaking**: the four new kinds of `Error`, for an application that matches every kind;
   and `waiting.json` may hold a `connect` or `disconnect` journal between a kill and the next
   use, which 0.6 refuses. Nothing else changed.
-- **0.7.1**: `connect` sends the history a part at a time, a hundred commits to a push, so
+- **0.7.1** (20 December 2026): `connect` sends the history a part at a time, a hundred commits to a push, so
   that a long one fits in a phone's memory: a part's objects, about 14 MB for 100 saves over
   2,000 records, are held at once, and no longer the whole history's (git-data-store#42).
   Stopped between parts, the next `connect` sends only the rest, and a branch moved by another
   between parts is `HasOtherHistory`. `on_progress` is told `Sending commits: {sent} of
-  {total}` after each part, as well as `0 of {total}` as the push starts. Nothing a host calls
-  changed, and nothing it stores.
+  {total}` after each part, as well as `0 of {total}` as the push starts, so a host that shows
+  progress sees more than one line for a connect, the last `{total} of {total}`. Nothing a host
+  calls changed, and nothing it stores.
 
 ## Releasing
 
