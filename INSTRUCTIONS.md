@@ -189,6 +189,12 @@ page's release was tested with, so that cargo has one choice for each crate
   (refresh, and replay, first). An application calls `disconnect` again before anything else
   while one it started has not answered: until it is finished, every other call over the copy
   answers the new `Error::Disconnecting`, with the repository's address (`url`).
+  **Then what the copy here is, for a host** (git-data-store#40): `GitStore::copy_here` is
+  public, answering the new `CopyHere` (`None`, `Repository`, `Started` or `Damaged`, spelled
+  in lower case through serde), by the rule it had, and taking the place's lock. A host asks
+  it, and not `holds_repository` with `exists`, to know what is here. `Error::Connecting` is
+  `{ url, why }`, the shape of `Error::Disconnecting`, so that the address to connect again
+  with is a value.
   **Breaking**: the four new kinds of `Error`, for an application that matches every kind;
   and `waiting.json` may hold a `connect` or `disconnect` journal between a kill and the next
   use, which 0.6 refuses. Nothing else changed.

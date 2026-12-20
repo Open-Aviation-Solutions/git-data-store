@@ -35,11 +35,14 @@ pub enum Error {
     HasOtherHistory(String),
     /// A store with no repository in its settings, over a copy started on the
     /// device whose `connect` was stopped once its history was sent: the copy
-    /// is now that repository's, whose address is in why, and such a store
-    /// reads none. Call `connect` again with that address in the settings,
-    /// before anything else: it finishes the connect, and the copy is then
-    /// read through that store (git-data-store#38).
-    Connecting(String),
+    /// is now the repository's at `url`, and such a store reads none. Call
+    /// `connect` again with that address in the settings, before anything
+    /// else: it finishes the connect, and the copy is then read through that
+    /// store (git-data-store#38, #40).
+    Connecting {
+        url: String,
+        why: String,
+    },
     /// A `GitStore::disconnect` was stopped part-way over the copy here, from
     /// the repository at `url`: the copy is still that repository's, and
     /// nothing else reads or writes it. Call `disconnect` again, with that
@@ -86,7 +89,7 @@ impl Error {
             | Error::Damaged(why)
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
-            | Error::Connecting(why)
+            | Error::Connecting { why, .. }
             | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
             | Error::SavesNotInHistory { why, .. }
@@ -113,7 +116,7 @@ impl Error {
             | Error::Damaged(why)
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
-            | Error::Connecting(why)
+            | Error::Connecting { why, .. }
             | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
             | Error::SavesNotInHistory { why, .. }

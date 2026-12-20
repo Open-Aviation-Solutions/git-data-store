@@ -119,7 +119,9 @@ git-data-store#3:
   a copy started here always has a commit, and one that is missing is always damage: a read or a
   save is then `Damaged`, and no new history starts beside the saves. The copy is made apart
   (`candidate`) and renamed into place, so a kill leaves none or a whole one.
-- **Which a copy is, in one place** (`GitStore::copy_here`), by what is on the disk:
+- **Which a copy is, in one place** (`GitStore::copy_here`, public, answering `CopyHere`:
+  `None`, `Repository`, `Started` or `Damaged`, spelled `"none"`, `"repository"`,
+  `"started"` and `"damaged"` for a host), by what is on the disk, whatever the settings name:
   - **a repository's**: any positive evidence of a repository, read each alone so that damage
     elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
     `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it;
@@ -137,6 +139,18 @@ git-data-store#3:
   moves nothing. Where the disk won't say whether one of these files is there, the call fails:
   it is not taken to be absent (`try_exists`, never `exists`), so a disk error never has a
   refresh replace a copy started here, nor `start` pass over a `waiting.json`.
+
+  **A host asks `copy_here` to know what is here** (no copy, a repository's, one started
+  here, or damaged), and what to open on, and not `holds_repository` with `exists`
+  (git-data-store#40): those answer whether a copy can be used, and are false for a
+  repository's copy with no commit yet, and for a copy started here whose branch can't be
+  read, which `copy_here` answers as a repository's and one started here (a read of it is then
+  `Damaged`, above) (`a_copy_that_cant_be_used_is_still_what_it_is`). It waits for the place's lock, as every
+  other call does, so it is never read part-way through a `start`, a refresh, a `connect` or a
+  `forget_copy`. A copy part-way through a `connect` (its journal written) or a `disconnect`
+  (until its last step) is a repository's, by the same rule; the store's calls then answer
+  `Error::Connecting` or `Error::Disconnecting`, each with the repository's address as a value
+  (`url`), to connect or disconnect again with (below).
 - **Synced when started.** There is no server to fetch a copy started here again from, so
   `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
   renamed into place, and the store's directory after; so does a `start` that finds one here,
@@ -217,8 +231,11 @@ address, which read it); a store with the address refuses to read a copy still s
 **An application that started a `connect` that has not answered calls `connect` again first,
 before any read or save**, as a kill once the journal is written leaves a copy that is the
 repository's, which a store with no address reads none of (git-data-store#3). Such a store
-answers **`Error::Connecting`** for it where the journal is still there (its why names the
-address), from a read, a save or `start`, and changes nothing; it does not finish the connect
+answers **`Error::Connecting`** for it where the journal is still there, with the
+repository's address as a value (`url`), the shape `Error::Disconnecting` has, so that the
+application connects again with it (git-data-store#40,
+`a_connect_stopped_after_its_journal_answers_the_address_to_connect_again_with`), from a read,
+a save or `start`, and changes nothing; it does not finish the connect
 itself, as the copy would then be a repository's all the same, and a save kept over it by a
 store with no address would wait nowhere. A kill after the last step, before `connect`
 answered, leaves no journal: the copy is the repository's, and a store with no address
