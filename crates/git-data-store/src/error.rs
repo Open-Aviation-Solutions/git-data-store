@@ -53,6 +53,15 @@ pub enum Error {
         save: Option<String>,
         why: String,
     },
+    /// A repository's copy was not disconnected (`GitStore::disconnect`), as
+    /// `saves` saves waiting here have no commit: in question, or to be tried.
+    /// They are not in the history, and would be lost. The person answers or
+    /// drops them first (`in_place_of`, `drop_save`), or they are tried at a
+    /// replay. Nothing changed (git-data-store#39).
+    SavesNotInHistory {
+        saves: usize,
+        why: String,
+    },
     Other(String),
 }
 
@@ -70,6 +79,7 @@ impl Error {
             | Error::HasOtherHistory(why)
             | Error::Connecting(why)
             | Error::ReplayFailed { why, .. }
+            | Error::SavesNotInHistory { why, .. }
             | Error::Other(why) => why,
         }
     }
@@ -95,6 +105,7 @@ impl Error {
             | Error::HasOtherHistory(why)
             | Error::Connecting(why)
             | Error::ReplayFailed { why, .. }
+            | Error::SavesNotInHistory { why, .. }
             | Error::Other(why) => *why = without_token(why, token),
         }
         self

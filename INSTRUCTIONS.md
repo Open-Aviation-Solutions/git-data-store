@@ -179,9 +179,17 @@ page's release was tested with, so that cargo has one choice for each crate
   then the repository's, as a clone would have left it. An application calls `connect` again
   before anything else while one it started has not answered; a store with no address answers
   the new `Error::Connecting` over a copy a `connect` was stopped in once its history was sent.
-  **Breaking**: the two new kinds of `Error`, for an application that matches every kind; and
-  `waiting.json` may hold a `connect` journal between a kill and the next use, which 0.6
-  refuses. Nothing else changed.
+  **Then a repository's copy disconnected, and kept as one started on the device**
+  (git-data-store#39): `GitStore::disconnect`, with no token, over the settings' repository's
+  copy. Nothing is fetched or sent; the records and their history stay, the saves waiting that
+  are commits among it, no longer waiting; and the copy is then one started here, which
+  `connect` connects again. Refused while a save waiting is not in the history, with the new
+  `Error::SavesNotInHistory` naming how many, and under a disagreement or with a push in
+  doubt. An application calls `disconnect` again before anything else while one it started
+  has not answered: until it is finished, every other call is refused over the copy.
+  **Breaking**: the three new kinds of `Error`, for an application that matches every kind;
+  and `waiting.json` may hold a `connect` or `disconnect` journal between a kill and the next
+  use, which 0.6 refuses. Nothing else changed.
 
 ## Releasing
 

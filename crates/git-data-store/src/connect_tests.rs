@@ -18,7 +18,7 @@ use crate::{Error, GitStore, Settings};
 const ALL: &str = "**";
 
 /// The store with no repository in its settings.
-fn on_device(root: &Path) -> GitStore {
+pub(crate) fn on_device(root: &Path) -> GitStore {
     GitStore::new(
         root,
         Settings {
@@ -31,7 +31,7 @@ fn on_device(root: &Path) -> GitStore {
 
 /// A copy started here with four saves of two files, the same in both, one
 /// changed and changed back: its commits, oldest first.
-fn started(root: &Path) -> Vec<String> {
+pub(crate) fn started(root: &Path) -> Vec<String> {
     let store = on_device(root);
     store.start().unwrap();
     let saves = [
@@ -53,7 +53,7 @@ fn history(repo: &Path, at: &str) -> Vec<String> {
 }
 
 /// The server's `empty.git`: its address, and where it is.
-fn empty(server: &Server) -> (String, std::path::PathBuf) {
+pub(crate) fn empty(server: &Server) -> (String, std::path::PathBuf) {
     let url = server.url().replace("data.git", "empty.git");
     let repo = server.repo().with_file_name("empty.git");
     // As GitHub does, every object sent is checked.

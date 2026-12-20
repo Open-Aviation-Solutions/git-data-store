@@ -51,7 +51,9 @@ branch moved once (`replay_apart`), a save arrives and a question is answered th
 same use case (`put`, `in_place_of`, `drop_in_question`), and 0.3.0's `GitStore::replay`,
 `sent_already` and the public `keep` go. `0.7.0` connects a copy started on the device to a
 repository (`GitStore::connect`): its whole history is sent to an empty one, and a repository
-with a history of its own is refused (`Error::HasOtherHistory`), with nothing sent.
+with a history of its own is refused (`Error::HasOtherHistory`), with nothing sent; and
+disconnects a repository's copy (`GitStore::disconnect`), keeping its records and history as
+a copy started on the device, with nothing fetched or sent.
 
 ## Reporting a problem, and contributing
 
