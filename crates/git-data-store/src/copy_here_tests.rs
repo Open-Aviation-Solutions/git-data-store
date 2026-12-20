@@ -115,7 +115,7 @@ fn a_connect_stopped_after_its_journal_answers_the_address_to_connect_again_with
     let root = tempdir().unwrap();
     let history = started(root.path());
     stopped_at("connect: journal written", || {
-        store(root.path(), &url).connect(MAY_WRITE)
+        store(root.path(), &url).connect(MAY_WRITE, &mut |_| {})
     });
     let here = on_device(root.path());
     assert_eq!(here.copy_here().unwrap(), CopyHere::Repository);
@@ -126,7 +126,7 @@ fn a_connect_stopped_after_its_journal_answers_the_address_to_connect_again_with
     assert_eq!(to, url);
 
     let there = store(root.path(), &to);
-    there.connect(MAY_WRITE).unwrap();
+    there.connect(MAY_WRITE, &mut |_| {}).unwrap();
     assert_eq!(there.copy_here().unwrap(), CopyHere::Repository);
     assert_eq!(there.read(ALL).unwrap().len(), 2);
     let on_server = git(&repo, &["rev-list", "--reverse", "main"]);

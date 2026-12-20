@@ -391,7 +391,12 @@ impl GitStore {
     /// Done already where the copy is the settings' repository's. Refused with
     /// no repository in the settings (`NoRepository`), with no copy, and over
     /// another repository's copy.
-    pub fn connect(&self, token: &str) -> Result<()> {
+    ///
+    /// `on_progress` is told `Sending commits: 0 of {total}` as the push
+    /// starts, with `total` the commits to send; with none to send, nothing is
+    /// said. Like a refresh's `Progress`, it is called while the copy is held,
+    /// so it asks nothing of the store.
+    pub fn connect(&self, token: &str, on_progress: Progress) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
         match self.what_is_here()? {
@@ -433,6 +438,7 @@ impl GitStore {
         let (base, unsent) = to_send(&refs, &branch, &history)?;
         if !unsent.is_empty() {
             let made = save::sent_with(&repo, unsent)?;
+            on_progress(&format!("Sending commits: 0 of {}", unsent.len()));
             match push(url, token, &branch, base, tip, &made).map_err(Failed::error) {
                 Ok(()) => {}
                 // The server's branch was made or moved while this was under
