@@ -381,8 +381,8 @@ impl GitStore {
     /// - with anything else, it is `Error::HasOtherHistory`: nothing is sent,
     ///   and nothing changes here.
     ///
-    /// Until the push is known to be taken, the copy is still one started
-    /// here, and connecting again asks the refs again. Once it is, the copy is
+    /// Until the last part's push is known to be taken, the copy is still one
+    /// started here, and connecting again asks the refs again. Once it is, the copy is
     /// made the repository's, as a clone would have left it: its address, the
     /// server's ref at the tip, and `waiting.json` with nothing waiting. That
     /// is journaled, and the journal is the step that shows: a kill after it
@@ -392,10 +392,17 @@ impl GitStore {
     /// no repository in the settings (`NoRepository`), with no copy, and over
     /// another repository's copy.
     ///
+    /// The history is sent a part at a time, `PART` commits to a push, each
+    /// making the branch or moving it on from where the last left it, so that
+    /// only one part's objects are held in memory. A connect stopped between
+    /// parts is taken up from the server's branch by the next, and a branch
+    /// found to be another's between parts is `HasOtherHistory`.
+    ///
     /// `on_progress` is told `Sending commits: 0 of {total}` as the push
-    /// starts, with `total` the commits to send; with none to send, nothing is
-    /// said. Like a refresh's `Progress`, it is called while the copy is held,
-    /// so it asks nothing of the store.
+    /// starts, with `total` the commits to send, and `Sending commits: {sent}
+    /// of {total}` after each part; with none to send, nothing is said. Like
+    /// a refresh's `Progress`, it is called while the copy is held, so it
+    /// asks nothing of the store.
     pub fn connect(&self, token: &str, on_progress: Progress) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
@@ -435,23 +442,38 @@ impl GitStore {
         let (branch, tip) = started_at(&repo)?;
         let history = history(&repo, tip)?;
         let refs = remote_refs(url, token)?;
-        let (base, unsent) = to_send(&refs, &branch, &history)?;
+        let (mut base, unsent) = to_send(&refs, &branch, &history)?;
         if !unsent.is_empty() {
-            let made = save::sent_with(&repo, unsent)?;
-            on_progress(&format!("Sending commits: 0 of {}", unsent.len()));
-            match push(url, token, &branch, base, tip, &made).map_err(Failed::error) {
-                Ok(()) => {}
-                // The server's branch was made or moved while this was under
-                // way: by an earlier push of this copy's landing late, so that
-                // it is at the tip, or by another's.
-                Err(Error::MovedOn(why)) => {
-                    let refs = remote_refs(url, token)?;
-                    if refs.at(&branch) != Some(tip) {
-                        to_send(&refs, &branch, &history)?;
-                        return Err(Error::MovedOn(why));
+            // A part at a time, each push making the branch or moving it on
+            // from where the last left it, so that only one part's objects
+            // are held at once (git-data-store#42). Stopped between parts,
+            // the next connect takes it up from the server's branch.
+            let total = unsent.len();
+            on_progress(&format!("Sending commits: 0 of {total}"));
+            let mut sent = 0;
+            for part in unsent.chunks(part_size()) {
+                let end = part[part.len() - 1];
+                let made = save::sent_with(&repo, part)?;
+                match push(url, token, &branch, base, end, &made).map_err(Failed::error) {
+                    Ok(()) => {}
+                    // The server's branch was made or moved while this was
+                    // under way, or since the last part: by an earlier push
+                    // of this copy's landing late, so that it is at this
+                    // part's end, or by another's.
+                    Err(Error::MovedOn(why)) => {
+                        let refs = remote_refs(url, token)?;
+                        if refs.at(&branch) != Some(end) {
+                            to_send(&refs, &branch, &history)?;
+                            return Err(Error::MovedOn(why));
+                        }
                     }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
+                drop(made);
+                base = Some(end);
+                sent += part.len();
+                on_progress(&format!("Sending commits: {sent} of {total}"));
+                step("connect: part pushed");
             }
             step("connect: pushed");
         }
@@ -1799,6 +1821,22 @@ fn move_refs(repo: &Repository, branch: &str, origin: ObjectId, to: ObjectId) ->
         repo.set_branch(branch, to)?;
     }
     Ok(())
+}
+
+/// How many commits `connect` sends in one push, at most (git-data-store#42):
+/// a part's objects are what it holds in memory at once.
+const PART: usize = 100;
+
+/// `PART`, or in a test the size it set (`testing::in_parts_of`), so that a
+/// short history is sent in several parts.
+#[cfg(test)]
+fn part_size() -> usize {
+    testing::part_size().unwrap_or(PART)
+}
+
+#[cfg(not(test))]
+fn part_size() -> usize {
+    PART
 }
 
 /// A point between two writes, where the tests stop a write as a kill would.
