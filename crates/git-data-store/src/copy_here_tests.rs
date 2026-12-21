@@ -90,6 +90,25 @@ fn a_copy_that_cant_be_used_is_still_what_it_is() {
     assert_eq!(is(root.path(), &url), CopyHere::Started);
 }
 
+/// A server's ref plainly on disk shows a repository's copy, though the packed
+/// refs can't be read: each is read alone, and with no address and no
+/// `waiting.json` that ref alone tells it.
+#[test]
+fn a_servers_ref_shows_a_repository_though_the_packed_refs_cant_be_read() {
+    let server = Server::start();
+    let url = server.url();
+    let (_, root) = fetched(&url);
+    let copy = root.path().join("copy");
+    let at = git(&copy, &["rev-parse", "refs/remotes/origin/main"]);
+    git(&copy, &["config", "--unset", "remote.origin.url"]);
+    let _ = fs::remove_file(root.path().join("waiting.json"));
+    let _ = fs::remove_file(copy.join("packed-refs"));
+    fs::create_dir(copy.join("packed-refs")).unwrap();
+    fs::create_dir_all(copy.join("refs/remotes/origin")).unwrap();
+    fs::write(copy.join("refs/remotes/origin/main"), at).unwrap();
+    assert_eq!(is(root.path(), &url), CopyHere::Repository);
+}
+
 /// Where the disk won't say whether a file is there (a link that leads to
 /// itself), it is the error, and the file is not taken to be absent.
 #[test]

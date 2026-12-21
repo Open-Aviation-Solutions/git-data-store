@@ -24,6 +24,7 @@ mod pattern;
 mod protocol;
 mod repository;
 mod save;
+mod sync_state;
 mod three_way;
 mod transport;
 mod waiting;
@@ -40,6 +41,8 @@ mod disconnect_tests;
 mod driver_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod sync_state_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -59,6 +62,7 @@ pub use driver::{
 pub use error::Error;
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
+pub use sync_state::{SyncState, SyncStateKind};
 pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
@@ -297,6 +301,15 @@ impl GitStore {
     /// store, on any thread: one on another that the callback waits for
     /// would wait for ever.
     pub fn copy_here(&self) -> Result<CopyHere> {
+        self.not_from_within()?;
+        let _held = self.place.enter();
+        self.what_is_here()
+    }
+
+    /// An error where this thread holds the copy's place already, as a
+    /// callback of another call over it would: the lock is not re-entrant,
+    /// and waiting for it would be for ever (`copy_here`, `sync_state`).
+    fn not_from_within(&self) -> Result<()> {
         if self.place.held_here() {
             return Err(Error::Other(
                 "asked from within another call over the copy, which holds it: a callback \
@@ -304,8 +317,7 @@ impl GitStore {
                     .to_string(),
             ));
         }
-        let _held = self.place.enter();
-        self.what_is_here()
+        Ok(())
     }
 
     /// `copy_here`, with the copy's place held already. A copy set aside to
@@ -1150,11 +1162,17 @@ impl GitStore {
     /// What is waiting here to be sent, and when the server was last fetched
     /// and last held everything, and whether the saves and the copy disagree.
     /// Refused where the copy is another repository's. Where the copy can't
-    /// be used (none, or its branch can't be read), the saves noted still
+    /// be used (none, or its branch is damaged), the saves noted still
     /// wait, and with any, that the copy can't be read is the disagreement.
+    /// Where the system fails to read it, that is the error.
     /// With no repository in the settings, refused where one's saves are kept.
     pub fn waiting(&self) -> Result<Waiting> {
         let _held = self.place.enter();
+        self.waiting_here()
+    }
+
+    /// `waiting`, with the copy's place held already (`sync_state`).
+    fn waiting_here(&self) -> Result<Waiting> {
         self.own_files()?;
         let Some(url) = self.settings.repo_url.as_deref() else {
             // A copy started here: its commits are its history. With no copy,
@@ -1162,7 +1180,7 @@ impl GitStore {
             self.no_saves_kept()?;
             return Ok(Waiting::default());
         };
-        if !self.files().exists() {
+        if !self.files().usable()? {
             let record = Record::read(&self.place.waiting, url)?;
             let disagreement = (!record.saves.is_empty()).then(|| {
                 "the copy here can't be read, so the saves waiting here can't be checked \

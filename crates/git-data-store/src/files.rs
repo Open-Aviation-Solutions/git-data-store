@@ -79,17 +79,36 @@ impl Files {
     /// Whether this is a usable copy: one on a branch with a commit that can
     /// be read.
     pub(crate) fn exists(&self) -> bool {
-        let Ok(Some((repo, commit))) = self.open() else {
-            return false;
-        };
-        repo.commit(commit)
-            .is_ok_and(|(tree, ..)| repo.tree(tree).is_ok())
+        self.usable().unwrap_or(false)
+    }
+
+    /// The same, but an error where the system fails to say (`Error::Other`):
+    /// not where there is no copy, its branch is at none, or it is damaged
+    /// (`Error::Damaged`).
+    pub(crate) fn usable(&self) -> Result<bool> {
+        Ok(self.reading()? == Reading::Usable)
+    }
+
+    /// Whether this copy can be read, is at no commit, or is damaged; an error
+    /// where the system fails to say (`Error::Other`).
+    pub(crate) fn reading(&self) -> Result<Reading> {
+        let read = self.open().and_then(|opened| {
+            let Some((repo, commit)) = opened else {
+                return Ok(Reading::AtNone);
+            };
+            let (tree, ..) = repo.commit(commit)?;
+            repo.tree(tree).map(|_| Reading::Usable)
+        });
+        match read {
+            Err(Error::Damaged(_)) => Ok(Reading::Damaged),
+            read => read,
+        }
     }
 
     /// The copy and the commit read, if there is one: the one named, or the
     /// one its branch is at.
     fn open(&self) -> Result<Option<(Repository, ObjectId)>> {
-        if !self.copy.exists() {
+        if !self.copy.try_exists()? {
             return Ok(None);
         }
         let repo = Repository::open(&self.copy)?;
@@ -99,6 +118,18 @@ impl Files {
         };
         Ok(commit.map(|commit| (repo, commit)))
     }
+}
+
+/// What a read of a copy's branch finds (`Files::reading`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// On a branch at a commit whose files can be read.
+    Usable,
+    /// No copy, or its branch at no commit: none there, or `HEAD` on a branch
+    /// that is not there.
+    AtNone,
+    /// Damaged: `HEAD` on no branch, or the commit or its files can't be read.
+    Damaged,
 }
 
 /// A commit's files matching a pattern, with their text, by path.

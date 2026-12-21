@@ -12,7 +12,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
-  `src/packing.rs`: packing what saves leave loose. `src/driver.rs`: replaying the saves
+  `src/packing.rs`: packing what saves leave loose. `src/sync_state.rs`: the one sync state a
+  host shows. `src/driver.rs`: replaying the saves
   waiting apart, and moving the branch once, and putting a save on the tip as it arrives or
   as an answer (ADR 0001). `src/transport.rs`: how that reaches the
   server.
@@ -124,7 +125,11 @@ git-data-store#3:
   `"started"` and `"damaged"` for a host), by what is on the disk, whatever the settings name:
   - **a repository's**: any positive evidence of a repository, read each alone so that damage
     elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
-    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it;
+    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it.
+    What can't be read is taken for none, that alone: `packed-refs` and the loose refs are read
+    apart, and an entry that can't be read is skipped (`shows_a_repository`, not
+    `holds_a_servers_ref`, which answers a `Result` for `can_be_read`)
+    (`a_servers_ref_shows_a_repository_though_the_packed_refs_cant_be_read`);
   - **started here**: `keeps-saves` in it, which `start` always writes, and none of that;
   - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
     a store with no address answers `Damaged`, as there is nothing to fetch it again from.
@@ -152,11 +157,54 @@ git-data-store#3:
   `Error::Connecting` or `Error::Disconnecting`, each with the repository's address as a value
   (`url`), to connect or disconnect again with (below).
 
+  **A host asks `sync_state` for what to show** (git-data-store#50, for pilot-logbook#520),
+  and `copy_here` and `waiting` for the detail: one `SyncState`, read under the place's lock
+  in one go, so that it never mixes a copy from before a call with what waits after it. It
+  names the first state that holds, in this order (`SyncStateKind`): `damaged`, `none` and
+  `on_this_device` (`copy_here`'s `Damaged`, `None` and `Started`, whatever the settings
+  name), then, for a repository's copy, `disagreement` (with `why`), `in_doubt`,
+  `in_question` (a save in question, or to be tried), `waiting` (saves that are commits here)
+  and `synced`. Beside it, whichever it is: `waiting` and `in_question`, the counts of each,
+  and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
+  damaged or started here has no `waiting.json` (with one it would be a repository's), so
+  nothing waits there and its branch is not read for it; with no copy or a repository's,
+  what waits is `waiting`'s, **refusals included**: with no copy it is `none` where nothing
+  of a repository's is kept, with the settings' repository's saves counted where they are,
+  and an error where `none` would hide saves that would be lost (a repository's with no
+  address in the settings, another repository's, or a file of them that can't be read)
+  (`with_no_copy_it_is_none_unless_saves_kept_would_be_hidden`). **A repository's copy that
+  can't be read is `damaged` too** (`can_be_read`: its branch at no commit, or `HEAD` on one
+  not there, while it holds a ref of a server's branch, or at a commit whose files can't be
+  read, with a server's ref or none), never `synced`; but after a disagreement, which
+  `waiting` says where saves wait over it, so that what is at stake leads. One fetched from a
+  repository with no commit yet can be read: a branch at no commit with no server's ref is the
+  only copy read so without a commit (`Files::reading` tells a usable copy, one at no commit
+  and a damaged one apart) (`a_repositorys_copy_that_cant_be_read_is_damaged`,
+  `a_damaged_commit_with_no_servers_ref_is_damaged`). **Known, and left**: a copy with
+  commits, no server's ref, and `HEAD` on a branch that is not there reads as that fetch, and
+  is `synced`, as only the server's ref tells the two apart; once saves are kept, a server's
+  ref that is gone is a disagreement already. A disk that won't say is the
+  error, never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
+  system's failure (the error) as every read of the copy does, by `Error::Damaged` against
+  the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,
+  and a server's ref that is not there is none, while one the system won't read is the error
+  and one kept in what is damaged (`refs/remotes/origin` a file, `packed-refs` a directory)
+  can't be read, so `damaged` (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`,
+  `damaged_ref_storage_is_damaged`). `waiting` reads the branch
+  through `Files::usable` too, so a system's failure there is its error, not the
+  disagreement that the copy can't be read; and so is a copy the disk won't say is there
+  (`Files` asks `try_exists`) (`a_copy_the_disk_wont_say_is_there_is_an_error`). Not in it, as the store holds none of them between calls: that a send or fetch is
+  under way, why the last send failed, and that the server's branch has moved since the last
+  fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
+  "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
+  alone (`the_answer_is_spelled_for_a_host`).
+
   **Asked from within another call over the copy**, on that call's thread (a refresh's
   `Progress`, `in_place_of`'s `intent`), it answers an error rather than wait for ever on the
   lock, which is not re-entrant: `Place::enter` notes, per thread, the places held
   (`Place::held_here`) (`asked_from_within_a_refresh_it_is_an_error_and_does_not_wait`). Only
-  `copy_here` checks it. A callback asks nothing of the store, as `Replay::replay` does not, on
+  `copy_here` and `sync_state` check it (`GitStore::not_from_within`), as the calls a host
+  draws from; every other call waits on the lock. A callback asks nothing of the store, as `Replay::replay` does not, on
   any thread: one it waits on can't be told. **A copy set aside by a refresh** (`replaced`)
   that `Place::enter` could not put back is an error, not none, so that nothing is started or
   fetched in its place and the old copy is never removed for it
@@ -848,7 +896,8 @@ what is shown since the server's ref, and hands back the saves the file names, b
 whose commits the server's ref has: they were sent, and are dropped. The intents of commits no
 save names are in no record, so they are not handed back.
 
-**A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone) still has
+**A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone: damage,
+and not the system failing to read it, which is an error) still has
 the saves the file names: `waiting` answers them, with that the copy can't be read as the
 disagreement, so that nothing is taken to be backed up and dropped by signing out. A refresh
 replaces the copy, and they are then to be tried, or sent.
