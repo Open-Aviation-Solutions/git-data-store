@@ -5,14 +5,15 @@
 //! A repository's copy disconnected, and kept as one started on the device
 //! (git-data-store#39).
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tempfile::tempdir;
 
 use crate::connect_tests::{empty, on_device, started};
-use crate::testing::{fetched, git, keep, refresh, stopped_at, store, writes, Server, MAY_WRITE};
+use crate::testing::{
+    fetched, git, keep, refresh, snapshot, stopped_at, store, writes, Server, MAY_WRITE,
+};
 use crate::{Error, Files, Question, QuestionKind, Replay, Replayed};
 
 const ALL: &str = "**";
@@ -39,21 +40,6 @@ fn is_started_here(root: &Path, held: &str) {
     assert!(store.holds_repository());
     assert!(!store.read(ALL).unwrap().is_empty());
     assert_eq!(store.waiting().unwrap(), crate::Waiting::default());
-}
-
-/// Every file under `directory`, with what it holds.
-fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut files = BTreeMap::new();
-    for entry in fs::read_dir(directory).unwrap().flatten() {
-        let path = entry.path();
-        match entry.file_type().unwrap().is_dir() {
-            true => files.extend(snapshot(&path)),
-            false => {
-                files.insert(path.clone(), fs::read(&path).unwrap());
-            }
-        }
-    }
-    files
 }
 
 /// A use case that asks about every save it is given.
