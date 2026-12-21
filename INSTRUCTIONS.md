@@ -232,7 +232,7 @@ page's release was tested with, so that cargo has one choice for each crate
   and `read` and `list` of `Files`, now answer the error, where they answered the
   disagreement "the copy here can't be read" or no files (#50). `refresh` and `refresh_if`
   still refuse a copy started here, and `copy_here` answers as before.
-- **Not released yet** (0.9.0, as it is breaking; git-data-store#54, for
+- **0.9.0** (21 December 2026), breaking (git-data-store#54, for
   pilot-logbook#526). **Breaking**: eight new kinds of `Error`, and `Other` narrowed. Each
   refusal of `disconnect` that was `Other` is a kind of its own: `CommitNotHere`,
   `Disagreement`, `InDoubt`, `NotOnServersBranch`, `OtherRepository` and `NoCopy` (with
