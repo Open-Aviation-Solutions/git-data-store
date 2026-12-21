@@ -8,6 +8,7 @@
 //! 401, and one that may only read is a 403 for a push. Everything in it is
 //! made up.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -505,6 +506,21 @@ pub fn store(root: &Path, url: &str) -> GitStore {
             author_email: "made-up@example.invalid".to_string(),
         },
     )
+}
+
+/// Every file under `directory`, with what it holds.
+pub fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(directory).unwrap().flatten() {
+        let path = entry.path();
+        match entry.file_type().unwrap().is_dir() {
+            true => files.extend(snapshot(&path)),
+            false => {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
 }
 
 /// A store with a copy just fetched from a server, in a directory that goes

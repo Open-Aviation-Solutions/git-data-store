@@ -131,7 +131,7 @@ git-data-store#3:
 
   Damage to what is there doesn't count: so a copy started here whose `HEAD`
   or configuration is damaged, or that can't be opened, is still one started here and never
-  replaced, while a repository's copy whose configuration is lost still has its server's ref,
+  replaced by a refresh (only by a take the caller allows to, below), while a repository's copy whose configuration is lost still has its server's ref,
   or its saves waiting, and is mended. A repository's copy made before saves were kept
   (`made_before_saves_were_kept`) has no `keeps-saves`, so with its configuration lost it is
   damaged, not started here. The layout is the store's own (`copy/` with `keeps-saves`,
@@ -166,13 +166,14 @@ git-data-store#3:
   `start` syncs its first commit, `config`, `HEAD`, `keeps-saves` and directories before it is
   renamed into place, and the store's directory after; so does a `start` that finds one here,
   as the one that made it may have been stopped before that.
-- **No server is asked.** `refresh`, `refresh_if`, `apply`, `send` and `changed_elsewhere`
-  answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
+- **No server is asked.** `refresh`, `refresh_if`, `refresh_if_replacing_started`, `apply`,
+  `send` and `changed_elsewhere` answer `Error::NoRepository` before anything else. `Unreachable` is for a copy with an
   address alone.
 - **Never taken for a repository's, or the other way round.** A refresh with an address over a
   copy started here is refused (`not_started_here`): it would put the repository's copy in its
   place, and the history would be lost. Connecting a repository is `connect` (below), not a
-  refresh, and disconnecting it is `disconnect`. A store with no address reads no repository's copy, and `start` is refused over one,
+  refresh, and disconnecting it is `disconnect`. Putting a repository's copy in its place, the
+  history lost, is `refresh_if_replacing_started` (below), and only that. A store with no address reads no repository's copy, and `start` is refused over one,
   or where a repository's `waiting.json` is kept with no copy.
 
 ### Connecting it to a repository (`connect`, git-data-store#38)
@@ -338,6 +339,46 @@ copy started here, and `disconnect` again is done already
 (`a_disconnect_killed_at_each_step_is_finished_by_disconnecting_again`). A refresh is refused
 too, as it would put the repository's copy in place of one whose saves are no longer noted.
 A `waiting.json` with a `disconnect` journal can't be read by 0.6, as with a `connect`'s.
+
+### Taking a repository's in its place (`refresh_if_replacing_started`, git-data-store#49)
+
+The store's part of pilot-logbook#512 (the owner's answer of 21 December 2026, and what the
+store would need, on pilot-logbook#408): a person who started on the device, and then connects
+to a repository that already holds a history of its own (`HasOtherHistory`), may choose to use
+the repository's on this device instead. Before, the application removed the copy started
+here (`forget_copy`) and then took the repository's, so a fetch that failed left nothing.
+
+`refresh_if_replacing_started(token, accept, on_progress)` is `refresh_if`, given the same
+arguments, that **the caller allows to replace a copy started here**. Over any other copy, or
+none, it is `refresh_if`. It is a call of its own, not a flag on `refresh_if`, so that no
+caller passes over a copy started here by a `false` set the wrong way, and `refresh_if` stays
+as it was. **A copy started here is never replaced unless the caller asks for it**:
+`refresh` and `refresh_if` still refuse it (`not_started_here`).
+
+Over a copy started here, it is called on a store whose settings name the repository: the
+store has no settings of its own on the disk, so the host takes the repository's address
+into its settings in the same step, and reads the copy through a store with it from then on.
+
+- It skips `not_started_here`'s refusal, but still asks what is here first: a copy set aside
+  by a refresh and not put back, or a disk that won't say, stops it as it stops `refresh_if`,
+  before anything is fetched, so the copy set aside is never removed for the one fetched
+  (`a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here`). The copy is fetched
+  apart (`clone_apart`), as another repository's is: a copy started here has no address, so it
+  is never the settings' repository's to be brought up to date in place.
+- `accept` is given the files fetched. **Only once it takes them** is the copy replaced
+  (`replace`). A refusal (its error is the one answered), a repository with no commit, or a
+  fetch that fails drops what was fetched (`drop_apart`), and **leaves the copy started here
+  exactly as it was**, its saves and history with it, with nothing sent
+  (`a_copy_started_here_is_replaced_only_when_allowed_and_accepted`).
+- `replace` reads the record of saves waiting with the settings' address. A copy started here
+  keeps no `waiting.json` (one beside it would make it a repository's), so it starts from none
+  waiting: nothing of the copy started here waits or is sent, and `fetched` and `backed_up`
+  are when it was fetched. Its history goes with it, as the person chose.
+- The copy is put in place as any copy fetched again is (`Place::replace`: set aside, renamed
+  into place, then removed), with nothing to journal, as nothing waits. A kill before it is in
+  place leaves the copy started here (`Place::enter` puts one set aside back); after, the
+  repository's with nothing waiting, `waiting.json` written or not
+  (`a_take_over_a_copy_started_here_killed_once_it_is_replaced_leaves_the_repositorys`).
 
 ## Damage, and an app killed during a write
 

@@ -9,10 +9,12 @@ use std::path::Path;
 
 use tempfile::tempdir;
 
+use crate::connect_tests::empty;
 use crate::testing::{
-    digits, fetched, git, keep, refresh, stopped_at, store, writes, Server, MAY_WRITE,
+    digits, fetched, git, keep, refresh, snapshot, stopped_at, store, writes, Server, FIRST,
+    MAY_WRITE,
 };
-use crate::{forget_copy, Error, Files, GitStore, Replay, Replayed, Settings, Waiting};
+use crate::{forget_copy, CopyHere, Error, Files, GitStore, Replay, Replayed, Settings, Waiting};
 
 const ALL: &str = "**";
 
@@ -156,6 +158,12 @@ fn a_store_with_no_repository_asks_no_server() {
         &mut |_| {},
     );
     is_no_repository(accepted);
+    let replacing = store.refresh_if_replacing_started::<Error>(
+        MAY_WRITE,
+        |_| panic!("nothing was fetched to accept"),
+        &mut |_| {},
+    );
+    is_no_repository(replacing);
     is_no_repository(store.apply(MAY_WRITE, &writes(&[("b.json", "{}")]), "Not"));
     is_no_repository(store.send(MAY_WRITE));
     is_no_repository(store.changed_elsewhere(MAY_WRITE));
@@ -512,4 +520,185 @@ fn a_repositorys_old_copy_with_its_configuration_lost_is_not_taken_for_one_start
     refresh(&there).unwrap();
     assert_eq!(there.version().unwrap(), version);
     assert!(there.holds_repository());
+}
+
+/// The server's files, as `data.git`'s first commit holds them.
+fn the_servers(files: &Files) {
+    let read = files.read(ALL).unwrap();
+    let read: Vec<_> = read.iter().map(|file| (&*file.path, &*file.text)).collect();
+    let paths = [
+        "README.md",
+        "records/2020/one.json",
+        "records/2021/two.json",
+    ];
+    assert_eq!(read, paths.map(|path| (path, FIRST)));
+}
+
+/// A take allowed to replace a copy started here does so only once `accept`
+/// takes what was fetched (git-data-store#49). Until then, and when it is not
+/// allowed, the copy started here and its saves are left exactly as they
+/// were, and nothing is sent.
+#[test]
+fn a_copy_started_here_is_replaced_only_when_allowed_and_accepted() {
+    let server = Server::start();
+    let head = server.head();
+    let root = tempdir().unwrap();
+    let (here, commit) = started_with_saves(root.path());
+    let before = snapshot(root.path());
+    let is_as_it_was = |case: &str| {
+        assert_eq!(snapshot(root.path()), before, "{case}");
+        assert_eq!(here.copy_here().unwrap(), CopyHere::Started, "{case}");
+        assert_eq!(here.read(ALL).unwrap().len(), 2, "{case}");
+        assert_eq!(server.head(), head, "{case}");
+    };
+    let there = store(root.path(), &server.url());
+
+    // Not allowed: `refresh_if` is refused before anything is fetched.
+    let refused = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.why().contains("started on this device"),
+        "{refused:?}"
+    );
+    is_as_it_was("not allowed");
+
+    // The fetch fails.
+    let failed = there.refresh_if_replacing_started::<Error>(
+        "not-a-token",
+        |_| panic!("nothing was fetched to accept"),
+        &mut |_| {},
+    );
+    assert!(failed.is_err(), "{failed:?}");
+    is_as_it_was("the fetch failed");
+
+    // The repository has no commit to take.
+    let (url, _) = empty(&server);
+    let nothing = store(root.path(), &url).refresh_if_replacing_started::<Error>(
+        MAY_WRITE,
+        |_| panic!("nothing was fetched to accept"),
+        &mut |_| {},
+    );
+    assert!(nothing.is_err(), "{nothing:?}");
+    is_as_it_was("an empty repository");
+
+    // `accept` refuses what was fetched: its error is the one answered.
+    let refused = there.refresh_if_replacing_started(
+        MAY_WRITE,
+        |files| {
+            the_servers(files);
+            Err(Error::Other("not this one".to_string()))
+        },
+        &mut |_| {},
+    );
+    assert_eq!(refused.unwrap_err().why(), "not this one");
+    is_as_it_was("refused");
+
+    // Allowed and accepted: the repository's copy is in its place.
+    let mut accepted = false;
+    there
+        .refresh_if_replacing_started::<Error>(
+            MAY_WRITE,
+            |files| {
+                the_servers(files);
+                accepted = true;
+                Ok(())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(accepted);
+    assert_eq!(there.copy_here().unwrap(), CopyHere::Repository);
+    let read = there.read(ALL).unwrap();
+    let read: Vec<_> = read.iter().map(|file| &*file.path).collect();
+    assert_eq!(
+        read,
+        [
+            "README.md",
+            "records/2020/one.json",
+            "records/2021/two.json"
+        ]
+    );
+    // Nothing of the copy started here is sent, or waits: it starts from
+    // none waiting, fetched and backed up now.
+    let waiting = there.waiting().unwrap();
+    assert!(waiting.saves.is_empty() && waiting.disagreement.is_none() && !waiting.in_doubt);
+    assert!(waiting.fetched.is_some() && waiting.backed_up == waiting.fetched);
+    assert_eq!(server.head(), head);
+    let copy = root.path().join("copy");
+    assert_eq!(git(&copy, &["rev-parse", "main"]), head);
+    assert_eq!(git(&copy, &["rev-parse", "refs/remotes/origin/main"]), head);
+    assert!(!git(&copy, &["rev-list", "--all"]).contains(&commit));
+    assert_eq!(git(&copy, &["fsck", "--strict", "--no-dangling"]), "");
+    assert_eq!(beside(root.path()), ["copy", "waiting.json"]);
+    // It is the repository's: a store with no repository reads none of it.
+    assert!(here.read(ALL).is_err());
+    // And a take allowed to replace a copy started here, over the
+    // repository's own, is a refresh.
+    let moved = Server::move_on(&server.repo());
+    there
+        .refresh_if_replacing_started::<Error>(MAY_WRITE, |_| Ok(()), &mut |_| {})
+        .unwrap();
+    assert_eq!(git(&copy, &["rev-parse", "main"]), moved);
+}
+
+/// A take allowed to replace a copy started here, killed once the
+/// repository's is in its place and before `waiting.json` is written, leaves
+/// the repository's copy with nothing waiting.
+#[test]
+fn a_take_over_a_copy_started_here_killed_once_it_is_replaced_leaves_the_repositorys() {
+    let server = Server::start();
+    let root = tempdir().unwrap();
+    started_with_saves(root.path());
+    let there = store(root.path(), &server.url());
+    stopped_at("replace: copy replaced", || {
+        there.refresh_if_replacing_started::<Error>(MAY_WRITE, |_| Ok(()), &mut |_| {})
+    });
+    // What the app does when it starts again.
+    let there = store(root.path(), &server.url());
+    assert_eq!(there.copy_here().unwrap(), CopyHere::Repository);
+    assert_eq!(there.read(ALL).unwrap().len(), 3);
+    let waiting = there.waiting().unwrap();
+    assert!(waiting.saves.is_empty() && waiting.disagreement.is_none());
+    assert_eq!(beside(root.path()), ["copy"]);
+}
+
+/// A copy set aside part-way through a refresh, which could not be put back,
+/// stops a take allowed to replace a copy started here as it stops
+/// `refresh_if`, before anything is fetched: it is not taken for no copy, and
+/// is not removed by the copy fetched taking its place.
+#[test]
+fn a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start();
+    let root = tempdir().unwrap();
+    started_with_saves(root.path());
+    fs::rename(root.path().join("copy"), root.path().join("replaced")).unwrap();
+    let before = snapshot(root.path());
+    let writable = |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode));
+    writable(0o555).unwrap();
+    // As root, the directory is written all the same, and the copy put back.
+    // Asked before either take, as root's would put the copy back and fetch.
+    if fs::write(root.path().join("probe"), "").is_ok() {
+        writable(0o755).unwrap();
+        eprintln!("skipped: run as root, which can write any directory");
+        return;
+    }
+    let there = store(root.path(), &server.url());
+    let refused = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
+    let replacing = there.refresh_if_replacing_started::<Error>(
+        MAY_WRITE,
+        |_| panic!("nothing was fetched to accept"),
+        &mut |_| {},
+    );
+    let after = snapshot(root.path());
+    writable(0o755).unwrap();
+    let (refused, replacing) = (refused.unwrap_err(), replacing.unwrap_err());
+    assert!(refused.why().contains("set aside"), "{refused:?}");
+    assert_eq!(replacing.why(), refused.why());
+    assert_eq!(after, before);
+    // Once it can be put back, it is, as it was.
+    assert_eq!(
+        on_device(root.path()).copy_here().unwrap(),
+        CopyHere::Started
+    );
 }
