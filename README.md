@@ -62,6 +62,16 @@ repository's is fetched and accepted, and kept as it was if not. It also answers
 state a host shows (`GitStore::sync_state`): what the copy here is and what waits, put
 together, with the counts and times beside it; `copy_here` and `waiting` give the detail.
 
+Not released yet (the next minor version, as it is breaking): each refusal of
+`GitStore::disconnect` is a kind of `Error` of its own, so that an application words each
+without the store's words: `SavesNotInHistory` and `Damaged` as before, and
+`CommitNotHere`, `Disagreement`, `InDoubt`, `NotOnServersBranch`, `OtherRepository` and
+`NoCopy`, where each was `Other`. `GitStore::may_disconnect` tells ahead, with nothing
+changed, the error `disconnect` would answer, or none, by the same checks. A failure of the
+system's over the copy (a full disk, a directory that can't be written) is `Error::Disk`
+wherever it is met, not `Other`, which stays for what is none of the kinds. A disagreement
+and a push in doubt are `Disagreement` and `InDoubt` wherever a call is refused for them.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's

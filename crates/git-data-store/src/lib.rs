@@ -537,15 +537,19 @@ impl GitStore {
     /// and `keeps-saves` in it. It is read, and saved to, through a store with
     /// no address, and connecting it again is `connect`.
     ///
-    /// Refused, with nothing changed, while a save waiting is not in the
-    /// history: one with no commit, in question or to be tried
-    /// (`Error::SavesNotInHistory`, with how many), or one whose commit is not
-    /// here (a refresh says whether the server has it). Refused too while the
-    /// saves and the copy disagree, while a push is in doubt, while the
-    /// copy's history is not on where the server's branch was last fetched
-    /// (saves waiting on what it has moved past, or the branch behind it),
-    /// and over a copy a save found damaged: each is settled first. A journal left by a write
-    /// stopped part-way, a `connect`'s included, is finished first.
+    /// Refused, with nothing changed, each by a kind of `Error` of its own
+    /// (git-data-store#54), which `may_disconnect` tells ahead: while a save
+    /// waiting is not in the history, one with no commit, in question or to
+    /// be tried (`SavesNotInHistory`, with how many), or one whose commit is
+    /// not here (`CommitNotHere`: a refresh says whether the server has it);
+    /// while the saves and the copy disagree (`Disagreement`), while a push
+    /// is in doubt (`InDoubt`), while the copy's history is not on where the
+    /// server's branch was last fetched (`NotOnServersBranch`: saves waiting
+    /// on what it has moved past, or the branch behind it), and over a copy
+    /// a save found damaged (`Damaged`): each is settled first. Over another
+    /// repository's copy it is `OtherRepository`, with none `NoCopy`, and
+    /// over a damaged one `Damaged`. A journal left by a write stopped
+    /// part-way, a `connect`'s included, is finished first.
     ///
     /// Journaled: `waiting.json` with no saves and the journal, then the
     /// server's refs removed, then the address, then `waiting.json`. Until the
@@ -557,11 +561,55 @@ impl GitStore {
     pub fn disconnect(&self) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
+        match self.to_disconnect(url)? {
+            ToDisconnect::Done => return Ok(()),
+            ToDisconnect::Stopped => {}
+            ToDisconnect::Ready(saves) => self.begin_disconnecting(saves)?,
+        }
+        repository::forget_server(&self.place.copy)?;
+        step("disconnect: server's refs removed");
+        Repository::open(&self.place.copy)?.remove_address()?;
+        step("disconnect: address removed");
+        fs::remove_file(&self.place.waiting)?;
+        repository::sync(self.place.copy.parent().unwrap_or(Path::new(".")))
+    }
+
+    /// Whether `disconnect` would disconnect the copy here now: the error it
+    /// would answer, and nothing where it would disconnect it, finish one
+    /// stopped part-way, or find it done already (git-data-store#54). Nothing
+    /// is changed, but a write stopped part-way that every call puts right.
+    /// It is asked under the place's lock, through the checks `disconnect`
+    /// makes itself, so that what it answers is what `disconnect` would, by
+    /// the same kinds of `Error`:
+    ///
+    /// - `NoRepository`, with none in the settings;
+    /// - `NoCopy`, `OtherRepository`, or `Damaged` (a copy that can't be
+    ///   read, or one a save found damaged);
+    /// - `Disconnecting`, where another repository's `disconnect` was stopped;
+    /// - `Disagreement`, `InDoubt`, `NotOnServersBranch`,
+    ///   `SavesNotInHistory` or `CommitNotHere`, for what disconnecting would
+    ///   lose;
+    /// - `Disk`, where the system fails to say.
+    ///
+    /// The person may still change the copy between this and `disconnect`,
+    /// which checks again. Asked from within another call over the copy, it
+    /// is an error, as `copy_here` is.
+    pub fn may_disconnect(&self) -> Result<()> {
+        self.not_from_within()?;
+        let url = self.url()?;
+        let _held = self.place.enter();
+        self.to_disconnect(url).map(drop)
+    }
+
+    /// What `disconnect` is to do here, with the copy's place held, or why it
+    /// is refused: the checks it and `may_disconnect` share. Nothing is
+    /// written, but a write stopped part-way put right (`saves`).
+    fn to_disconnect(&self, url: &str) -> Result<ToDisconnect> {
         match self.what_is_here()? {
             CopyHere::Repository => {}
-            CopyHere::Started => return Ok(()),
+            CopyHere::Started => return Ok(ToDisconnect::Done),
             CopyHere::None => {
-                return Err(Error::Other(
+                return Err(Error::NoCopy(
                     "there is no copy here to disconnect".to_string(),
                 ))
             }
@@ -572,23 +620,17 @@ impl GitStore {
             }
         }
         match Record::disconnecting(&self.place.waiting) {
-            None => self.to_disconnect()?,
-            Some(stopped) if waiting::same_repository(&stopped, url) => {}
-            Some(_) => self.not_disconnecting()?,
+            None => {}
+            Some(stopped) if waiting::same_repository(&stopped, url) => {
+                return Ok(ToDisconnect::Stopped)
+            }
+            Some(_) => {
+                self.not_disconnecting()?;
+                return Ok(ToDisconnect::Stopped);
+            }
         }
-        repository::forget_server(&self.place.copy)?;
-        step("disconnect: server's refs removed");
-        Repository::open(&self.place.copy)?.remove_address()?;
-        step("disconnect: address removed");
-        fs::remove_file(&self.place.waiting)?;
-        repository::sync(self.place.copy.parent().unwrap_or(Path::new(".")))
-    }
-
-    /// Check that the copy can be disconnected with nothing lost (`disconnect`),
-    /// and write the journal that from then on has every other call refused.
-    fn to_disconnect(&self) -> Result<()> {
         if !self.is_of_repository() {
-            return Err(Error::Other(
+            return Err(Error::OtherRepository(
                 "the copy here is another repository's than the settings'".to_string(),
             ));
         }
@@ -599,7 +641,7 @@ impl GitStore {
             ));
         }
         let repo = Repository::open(&self.place.copy)?;
-        let mut saves = self.saves(&repo)?;
+        let saves = self.saves(&repo)?;
         let origin = saves.settled()?;
         // What the server's branch was last fetched at is to be in the
         // history kept: a save waiting on what it has moved past would be
@@ -610,20 +652,20 @@ impl GitStore {
             false => saves.base,
         };
         if on != origin {
-            return Err(Error::Other(
+            return Err(Error::NotOnServersBranch(
                 "the server's branch, as last fetched, is not where the copy's history is: \
                  refresh, and replay any saves waiting, before disconnecting"
                     .to_string(),
             ));
         }
         if saves.record.unconfirmed.is_some() {
-            return Err(Error::Other(
+            return Err(Error::InDoubt(
                 "saves sent from here may have reached the server, or may still: refresh, or \
                  send them again, before disconnecting"
                     .to_string(),
             ));
         }
-        let record = &mut saves.record;
+        let record = &saves.record;
         let uncommitted = record.saves.iter().filter(|save| save.commit.is_none());
         let uncommitted = uncommitted.count();
         if uncommitted > 0 {
@@ -643,12 +685,18 @@ impl GitStore {
                 .map(|id| repo.has(id))
         };
         if !record.saves.iter().all(|save| here(save) == Some(true)) {
-            return Err(Error::Other(
+            return Err(Error::CommitNotHere(
                 "a save waiting here has a commit that is not here: refresh, to see whether \
                  the server has it, before disconnecting"
                     .to_string(),
             ));
         }
+        Ok(ToDisconnect::Ready(Box::new(saves)))
+    }
+
+    /// Write the journal that from then on has every call but `disconnect`
+    /// refused, once `to_disconnect` found nothing would be lost.
+    fn begin_disconnecting(&self, mut saves: Box<Saves>) -> Result<()> {
         let keeps_saves = self.place.copy.join(KEEPS_SAVES);
         if !keeps_saves.try_exists()? {
             // A copy made before saves were kept: what makes it one started
@@ -657,6 +705,7 @@ impl GitStore {
             fs::File::open(&keeps_saves)?.sync_all()?;
             repository::sync(&self.place.copy)?;
         }
+        let record = &mut saves.record;
         record.saves.clear();
         record.journal = Some(journal(Writer::Disconnect, saves.tip, saves.tip, None));
         record.write(&self.place.waiting)?;
@@ -1236,7 +1285,7 @@ impl GitStore {
         let repo = Repository::open(&self.place.copy)?;
         let mut saves = self.saves(&repo)?;
         if saves.record.unconfirmed.is_some() {
-            return Err(Error::Other(
+            return Err(Error::InDoubt(
                 "saves sent from here may have reached the server, or may still: refresh, or \
                  send them again, first"
                     .to_string(),
@@ -1794,6 +1843,16 @@ fn server_ref(branch: &str) -> String {
 }
 
 /// The saves kept here, held together with the copy (`GitStore::saves`).
+/// What `disconnect` is to do here (`to_disconnect`).
+enum ToDisconnect {
+    /// Nothing: the copy is one started here already.
+    Done,
+    /// Finish one stopped part-way, whose journal is written.
+    Stopped,
+    /// Disconnect it, with nothing lost: these are the saves it ends.
+    Ready(Box<Saves>),
+}
+
 struct Saves {
     record: Record,
     branch: String,
@@ -1836,7 +1895,7 @@ impl Saves {
         }
         match (&self.disagreement, self.origin) {
             (None, Some(origin)) => Ok(origin),
-            (why, _) => Err(Error::Other(format!(
+            (why, _) => Err(Error::Disagreement(format!(
                 "{}: start again from the server's records, or keep nothing here until then",
                 why.as_deref()
                     .unwrap_or("where the server's branch is is not known")
@@ -1923,7 +1982,14 @@ fn waiting_save(save: &Entry) -> WaitingSave {
 }
 
 /// Whether a commit is `from` or behind it.
+///
+/// A commit that is not here is damage, or the system's failure to open a
+/// pack (`Repository::missing`), and never one not reached: `reached` passes
+/// over commits that are not here.
 fn reaches(repo: &Repository, from: ObjectId, commit: ObjectId) -> Result<bool> {
+    if !repo.has(commit) {
+        return Err(repo.missing(commit));
+    }
     Ok(!reached(repo, from, &BTreeSet::from([commit]), None)?.is_empty())
 }
 

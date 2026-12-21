@@ -752,7 +752,7 @@ impl GitStore {
         self.refresh(token, &mut |_| {})?;
         let waiting = self.waiting()?;
         if let Some(why) = waiting.disagreement {
-            return Err(Error::Other(format!(
+            return Err(Error::Disagreement(format!(
                 "{why}: start again from the server's records first"
             )));
         }
@@ -774,7 +774,7 @@ impl GitStore {
             // at most; if the old one lands, the next round finds each save
             // there already. It stays noted until a push is noted over it.
             if saves.record.unconfirmed.is_some() && !saves.chain.is_empty() {
-                return Err(Error::Other(
+                return Err(Error::InDoubt(
                     "saves sent from here may still reach the server: send them again first"
                         .to_string(),
                 ));

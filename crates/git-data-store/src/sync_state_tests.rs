@@ -350,8 +350,8 @@ fn a_copy_the_disk_wont_say_is_there_is_an_error() {
     fs::rename(&copy, root.path().join("moved")).unwrap();
     std::os::unix::fs::symlink(&copy, &copy).unwrap();
     let (waiting, answer) = (there.waiting(), there.sync_state());
-    assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
-    assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+    assert!(matches!(waiting, Err(Error::Disk(_))), "{waiting:?}");
+    assert!(matches!(answer, Err(Error::Disk(_))), "{answer:?}");
 }
 
 /// Asked from a refresh's `Progress`, which is called while the refresh holds
@@ -445,9 +445,9 @@ fn a_copy_the_system_wont_read_is_an_error_and_not_damaged() {
         mode(&directory, 0o000).unwrap();
         let (answer, waiting) = (there.sync_state(), there.waiting());
         mode(&directory, 0o755).unwrap();
-        assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+        assert!(matches!(answer, Err(Error::Disk(_))), "{answer:?}");
         if directory.ends_with("objects") {
-            assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
+            assert!(matches!(waiting, Err(Error::Disk(_))), "{waiting:?}");
         }
     }
 }

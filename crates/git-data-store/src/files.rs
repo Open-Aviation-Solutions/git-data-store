@@ -82,7 +82,7 @@ impl Files {
         self.usable().unwrap_or(false)
     }
 
-    /// The same, but an error where the system fails to say (`Error::Other`):
+    /// The same, but an error where the system fails to say (`Error::Disk`):
     /// not where there is no copy, its branch is at none, or it is damaged
     /// (`Error::Damaged`).
     pub(crate) fn usable(&self) -> Result<bool> {
@@ -90,7 +90,7 @@ impl Files {
     }
 
     /// Whether this copy can be read, is at no commit, or is damaged; an error
-    /// where the system fails to say (`Error::Other`).
+    /// where the system fails to say (`Error::Disk`).
     pub(crate) fn reading(&self) -> Result<Reading> {
         let read = self.open().and_then(|opened| {
             let Some((repo, commit)) = opened else {

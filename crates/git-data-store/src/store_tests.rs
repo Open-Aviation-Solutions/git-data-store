@@ -743,14 +743,14 @@ fn a_full_disk_leaves_the_copy_as_it_was() {
         as_it_was();
         for _ in 0..2 {
             let error = refresh(&store).unwrap_err();
-            assert!(matches!(error, Error::Other(_)), "{error:?}");
+            assert!(matches!(error, Error::Disk(_)), "{error:?}");
             as_it_was();
             assert!(store.changed_elsewhere(MAY_READ).unwrap());
             let error = fails(&store, MAY_WRITE);
             assert!(matches!(error, Error::MovedOn(_)), "{error:?}");
             let large = writes(&[("large.json", &digits(400_000))]);
             let error = store.apply(MAY_WRITE, &large, "Large").unwrap_err();
-            assert!(matches!(error, Error::Other(_)), "{error:?}");
+            assert!(matches!(error, Error::Disk(_)), "{error:?}");
             as_it_was();
         }
         return;
@@ -780,7 +780,7 @@ fn a_commit_that_cant_be_written_is_not_a_save() {
         let error = store.apply(MAY_WRITE, &save, &digits(400_000)).unwrap_err();
         assert_eq!(
             error,
-            Error::Other("the save could not be written here".into())
+            Error::Disk("the save could not be written here".into())
         );
         assert_eq!(paths(&store).len(), 3);
         return;
@@ -1072,7 +1072,8 @@ fn a_damaged_copy_is_kept_if_the_repository_has_no_commit() {
 
 /// What is not the copy's fault does not have it fetched again, for which a
 /// full disk would have no room. A directory that can't be written to stands
-/// in for one.
+/// in for one: it is the disk's error (`Error::Disk`, git-data-store#54), and
+/// a save refused for what it says is none of the kinds.
 #[test]
 fn a_failure_of_the_systems_is_not_damage() {
     let server = Server::start();
@@ -1083,9 +1084,8 @@ fn a_failure_of_the_systems_is_not_damage() {
     let unwritable = store.apply(MAY_WRITE, &save, "Save").unwrap_err();
     may_write(&git.join("objects"), true);
     let unsayable = store.apply(MAY_WRITE, &save, "a\0b").unwrap_err();
-    for error in [unwritable, unsayable] {
-        assert!(matches!(error, Error::Other(_)), "{error:?}");
-    }
+    assert!(matches!(unwritable, Error::Disk(_)), "{unwritable:?}");
+    assert!(matches!(unsayable, Error::Other(_)), "{unsayable:?}");
     assert!(!git.join(crate::DAMAGED).exists());
     store.apply(MAY_WRITE, &save, "Save").unwrap();
     is_the_servers(root.path(), &server);
@@ -1108,7 +1108,7 @@ fn a_pack_the_system_will_not_open_is_not_damage() {
         let saved = store.apply(MAY_WRITE, &save, "Save").unwrap_err();
         set_mode(&pack, 0o644);
         for error in [read, saved] {
-            assert!(matches!(error, Error::Other(_)), "{kind}: {error:?}");
+            assert!(matches!(error, Error::Disk(_)), "{kind}: {error:?}");
         }
         assert!(!root.path().join("copy").join(crate::DAMAGED).exists());
     }

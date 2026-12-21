@@ -232,6 +232,19 @@ page's release was tested with, so that cargo has one choice for each crate
   and `read` and `list` of `Files`, now answer the error, where they answered the
   disagreement "the copy here can't be read" or no files (#50). `refresh` and `refresh_if`
   still refuse a copy started here, and `copy_here` answers as before.
+- **Not released yet** (0.9.0, as it is breaking; git-data-store#54, for
+  pilot-logbook#526). **Breaking**: eight new kinds of `Error`, and `Other` narrowed. Each
+  refusal of `disconnect` that was `Other` is a kind of its own: `CommitNotHere`,
+  `Disagreement`, `InDoubt`, `NotOnServersBranch`, `OtherRepository` and `NoCopy` (with
+  `SavesNotInHistory` and `Damaged`, as before). A disagreement and a push in doubt are
+  `Disagreement` and `InDoubt` wherever a call is refused for them (`apply`, `send`, `put`,
+  `drop_save` and `replay_apart`; `start_again` for a push in doubt), not only in
+  `disconnect`. A failure of the
+  system's (`is_the_systems`: a full disk, a file or directory that can't be written or
+  read) is the new `Error::Disk` wherever it is met, where it was `Other`, which stays for
+  what is none of the kinds. **New**: `GitStore::may_disconnect`, which answers the error
+  `disconnect` would, or none, under the place's lock with nothing changed, through the
+  checks `disconnect` makes itself. Nothing stored changed.
 
 ## Releasing
 

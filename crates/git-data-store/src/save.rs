@@ -283,7 +283,11 @@ fn make_commit(
     })?;
     let unwritten = |error: Error| {
         log::warn!("the save's commit could not be written: {error}");
-        Error::Other("the save could not be written here".to_string())
+        let why = "the save could not be written here".to_string();
+        match error {
+            Error::Disk(_) => Error::Disk(why),
+            _ => Error::Other(why),
+        }
     };
     let id = save.make(Kind::Commit, commit, None).map_err(unwritten)?;
     repo.sync(save.made.iter().map(|made| made.id))?;

@@ -620,7 +620,7 @@ fn a_disk_error_is_not_a_refusal() {
     let new = Writes(writes(&[(&path("f2"), r#"{"landings":2}"#)]));
     let failed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &new);
     may_write(&objects, true);
-    assert!(matches!(failed, Err(Error::Other(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::Disk(_))), "{failed:?}");
     assert_eq!(store.commit().unwrap(), shown);
     assert_eq!(waiting(&store), before);
 
@@ -1805,7 +1805,7 @@ fn a_disk_error_on_arrival_is_not_a_refusal() {
     let new = Writes(writes(&[(&path("f2"), r#"{"landings":2}"#)]));
     let failed = store.put(None, "{}", None, &new);
     may_write(&objects, true);
-    assert!(matches!(failed, Err(Error::Other(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::Disk(_))), "{failed:?}");
     assert_eq!(store.commit().unwrap(), shown);
     assert_eq!(waiting(&store), before);
 }
