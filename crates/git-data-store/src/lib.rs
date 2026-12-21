@@ -1416,12 +1416,20 @@ impl GitStore {
         if !chain.is_empty() && !repo.has(at) {
             return Err(repo.missing(at));
         }
+        // The commit shown not here is damage, or the system's failure to
+        // open a pack (`Repository::missing`), and not a commit unreached, as
+        // `reached` passes over one not here. A tip a journal could not move
+        // the branch to is not shown, and stays a disagreement.
+        let reaches_shown = |origin| match tip == shown && !repo.has(tip) {
+            true => Err(repo.missing(tip)),
+            false => reaches(repo, origin, tip),
+        };
         let disagreement = match origin {
             _ if chain.len() != named.len() => {
                 Some("the copy does not show the saves waiting here as they were kept")
             }
             None => Some("where the server's branch was last fetched is not known"),
-            Some(origin) if named.is_empty() && !reaches(repo, origin, tip)? => {
+            Some(origin) if named.is_empty() && !reaches_shown(origin)? => {
                 Some("the copy shows commits that no save waiting here names")
             }
             Some(_) => None,
@@ -1982,14 +1990,7 @@ fn waiting_save(save: &Entry) -> WaitingSave {
 }
 
 /// Whether a commit is `from` or behind it.
-///
-/// A commit that is not here is damage, or the system's failure to open a
-/// pack (`Repository::missing`), and never one not reached: `reached` passes
-/// over commits that are not here.
 fn reaches(repo: &Repository, from: ObjectId, commit: ObjectId) -> Result<bool> {
-    if !repo.has(commit) {
-        return Err(repo.missing(commit));
-    }
     Ok(!reached(repo, from, &BTreeSet::from([commit]), None)?.is_empty())
 }
 
