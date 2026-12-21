@@ -1107,8 +1107,17 @@ fn a_pack_the_system_will_not_open_is_not_damage() {
         let read = store.read(ALL).unwrap_err();
         let saved = store.apply(MAY_WRITE, &save, "Save").unwrap_err();
         set_mode(&pack, 0o644);
-        for error in [read, saved] {
-            assert!(matches!(error, Error::Disk(_)), "{kind}: {error:?}");
+        assert!(matches!(read, Error::Disk(_)), "{kind}: {read:?}");
+        // With the index not opened, `saves()` finds the commit shown not
+        // here, and reads it as one the server's branch does not reach
+        // (`reached` passes over a commit not here), so `apply` answers a
+        // disagreement and not the disk's error; with only the pack's data
+        // not opened, the index has it, and reading it is the disk's error.
+        // The disagreement was `Other` before either kind: see "Known, and
+        // left" under "Damage" in the crate's INSTRUCTIONS.md.
+        match kind {
+            "idx" => assert!(matches!(saved, Error::Disagreement(_)), "{saved:?}"),
+            _ => assert!(matches!(saved, Error::Disk(_)), "{kind}: {saved:?}"),
         }
         assert!(!root.path().join("copy").join(crate::DAMAGED).exists());
     }

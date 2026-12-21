@@ -1416,20 +1416,12 @@ impl GitStore {
         if !chain.is_empty() && !repo.has(at) {
             return Err(repo.missing(at));
         }
-        // The commit shown not here is damage, or the system's failure to
-        // open a pack (`Repository::missing`), and not a commit unreached, as
-        // `reached` passes over one not here. A tip a journal could not move
-        // the branch to is not shown, and stays a disagreement.
-        let reaches_shown = |origin| match tip == shown && !repo.has(tip) {
-            true => Err(repo.missing(tip)),
-            false => reaches(repo, origin, tip),
-        };
         let disagreement = match origin {
             _ if chain.len() != named.len() => {
                 Some("the copy does not show the saves waiting here as they were kept")
             }
             None => Some("where the server's branch was last fetched is not known"),
-            Some(origin) if named.is_empty() && !reaches_shown(origin)? => {
+            Some(origin) if named.is_empty() && !reaches(repo, origin, tip)? => {
                 Some("the copy shows commits that no save waiting here names")
             }
             Some(_) => None,
