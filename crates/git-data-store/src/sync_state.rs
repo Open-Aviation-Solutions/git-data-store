@@ -7,7 +7,7 @@
 
 use crate::files::Reading;
 use crate::repository;
-use crate::{CopyHere, GitStore, Result, Waiting};
+use crate::{CopyHere, Error, GitStore, Result, Waiting};
 
 /// What a host shows of the copy here and its saves (`GitStore::sync_state`):
 /// one state, and beside it, whichever it is, the counts and times. Spelled so
@@ -135,12 +135,18 @@ impl GitStore {
     /// as when it was fetched from a repository with no commit yet. A branch
     /// at none, or `HEAD` on one that is not there, where the server had a
     /// commit, was lost; and a branch at a commit, or files, that can't be
-    /// read is damage, with a server's ref or none. Damage is `false`; where
+    /// read is damage, with a server's ref or none; so is a branch at none
+    /// whose server's refs are kept in what is damaged (`refs/remotes/origin`
+    /// a file, `packed-refs` a directory). Damage is `false`; where
     /// the system fails to say, it is the error (`Error::over_the_copy`).
     fn can_be_read(&self) -> Result<bool> {
         Ok(match self.files().reading()? {
             Reading::Usable => true,
-            Reading::AtNone => !repository::holds_a_servers_ref(&self.place.copy)?,
+            Reading::AtNone => match repository::holds_a_servers_ref(&self.place.copy) {
+                Ok(holds) => !holds,
+                Err(Error::Damaged(_)) => false,
+                Err(error) => return Err(error),
+            },
             Reading::Damaged => false,
         })
     }

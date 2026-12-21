@@ -296,6 +296,64 @@ fn a_damaged_commit_with_no_servers_ref_is_damaged() {
     }
 }
 
+/// A branch at no commit whose server's refs are kept in what is damaged
+/// (`refs/remotes/origin` a file, `packed-refs` a directory) can't be read:
+/// `damaged`, not an error, and after the disagreement where saves wait.
+#[test]
+fn damaged_ref_storage_is_damaged() {
+    let server = Server::start();
+    let breaks: [fn(&Path); 2] = [
+        |copy| {
+            let origin = copy.join("refs/remotes/origin");
+            let _ = fs::remove_dir_all(&origin);
+            fs::write(origin, "x\n").unwrap();
+        },
+        |copy| {
+            let packed = copy.join("packed-refs");
+            let _ = fs::remove_file(&packed);
+            fs::create_dir(packed).unwrap();
+        },
+    ];
+    for (broken, saves) in breaks.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+        let (there, root) = fetched(&server.url());
+        if saves {
+            kept_here(&there, "kept.json");
+        }
+        let copy = root.path().join("copy");
+        git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+        broken(&copy);
+        let (state, waiting, in_question) = state(&there);
+        if saves {
+            assert!(
+                matches!(&state, SyncStateKind::Disagreement { why } if why.contains("can't be read")),
+                "{state:?}"
+            );
+            assert_eq!((waiting, in_question), (1, 0));
+        } else {
+            assert_eq!(
+                (state, waiting, in_question),
+                (SyncStateKind::Damaged, 0, 0)
+            );
+        }
+    }
+}
+
+/// Where the disk won't say whether the copy is there (a link that leads to
+/// itself), with a save waiting, `waiting` and `sync_state` are errors, and
+/// the copy is not taken for none, nor the save for a disagreement.
+#[test]
+fn a_copy_the_disk_wont_say_is_there_is_an_error() {
+    let server = Server::start();
+    let (there, root) = fetched(&server.url());
+    kept_here(&there, "kept.json");
+    let copy = root.path().join("copy");
+    fs::rename(&copy, root.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&copy, &copy).unwrap();
+    let (waiting, answer) = (there.waiting(), there.sync_state());
+    assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
+    assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+}
+
 /// Asked from a refresh's `Progress`, which is called while the refresh holds
 /// the copy (as a host drawing its icon might), it is an error, and does not
 /// wait for the refresh for ever.

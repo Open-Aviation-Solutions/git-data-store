@@ -125,7 +125,11 @@ git-data-store#3:
   `"started"` and `"damaged"` for a host), by what is on the disk, whatever the settings name:
   - **a repository's**: any positive evidence of a repository, read each alone so that damage
     elsewhere hides none: a `remote.origin.url` in its configuration, a ref under
-    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it;
+    `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it.
+    What can't be read is taken for none, that alone: `packed-refs` and the loose refs are read
+    apart, and an entry that can't be read is skipped (`shows_a_repository`, not
+    `holds_a_servers_ref`, which answers a `Result` for `can_be_read`)
+    (`a_servers_ref_shows_a_repository_though_the_packed_refs_cant_be_read`);
   - **started here**: `keeps-saves` in it, which `start` always writes, and none of that;
   - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
     a store with no address answers `Damaged`, as there is nothing to fetch it again from.
@@ -183,10 +187,13 @@ git-data-store#3:
   error, never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
   system's failure (the error) as every read of the copy does, by `Error::Damaged` against
   the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,
-  and a server's ref that is not there is none, while one that can't be read is the error
-  (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`). `waiting` reads the branch
+  and a server's ref that is not there is none, while one the system won't read is the error
+  and one kept in what is damaged (`refs/remotes/origin` a file, `packed-refs` a directory)
+  can't be read, so `damaged` (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`,
+  `damaged_ref_storage_is_damaged`). `waiting` reads the branch
   through `Files::usable` too, so a system's failure there is its error, not the
-  disagreement that the copy can't be read. Not in it, as the store holds none of them between calls: that a send or fetch is
+  disagreement that the copy can't be read; and so is a copy the disk won't say is there
+  (`Files` asks `try_exists`) (`a_copy_the_disk_wont_say_is_there_is_an_error`). Not in it, as the store holds none of them between calls: that a send or fetch is
   under way, why the last send failed, and that the server's branch has moved since the last
   fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
   "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement

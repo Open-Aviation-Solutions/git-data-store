@@ -385,13 +385,31 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
     let addressed =
         config.is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_ok());
     // A ref that can't be read is taken for none, as an address is.
-    addressed || holds_a_servers_ref(directory).unwrap_or(false)
+    let packed = fs::read(directory.join("packed-refs")).is_ok_and(|refs| {
+        refs.windows(SERVER_REFS.len())
+            .any(|name| name == SERVER_REFS.as_bytes())
+    });
+    addressed || packed || shows_a_file(&directory.join(SERVER_REFS))
+}
+
+/// Whether a directory, or one in it, shows a file: an entry that can't be
+/// read is skipped, so that it hides none of the rest.
+fn shows_a_file(directory: &Path) -> bool {
+    fs::read_dir(directory).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                !is_directory || shows_a_file(&entry.path())
+            })
+        })
+    })
 }
 
 /// Whether a copy has a ref of where a server's branch was, in a file of its
 /// own or among the packed refs: so the server had a commit when it was last
 /// fetched. What is not there holds none; any other failure to read is the
-/// error (`Error::over_the_copy`).
+/// error (`Error::over_the_copy`). For `sync_state`'s `can_be_read`, which
+/// must not take a ref it can't read for none (`shows_a_repository` does).
 pub(crate) fn holds_a_servers_ref(directory: &Path) -> Result<bool> {
     let packed = match fs::read(directory.join("packed-refs")) {
         Ok(refs) => refs

@@ -108,7 +108,7 @@ impl Files {
     /// The copy and the commit read, if there is one: the one named, or the
     /// one its branch is at.
     fn open(&self) -> Result<Option<(Repository, ObjectId)>> {
-        if !self.copy.exists() {
+        if !self.copy.try_exists()? {
             return Ok(None);
         }
         let repo = Repository::open(&self.copy)?;
