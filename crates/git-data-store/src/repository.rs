@@ -384,32 +384,41 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
     );
     let addressed =
         config.is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_ok());
-    addressed || holds_a_servers_ref(directory)
+    // A ref that can't be read is taken for none, as an address is.
+    addressed || holds_a_servers_ref(directory).unwrap_or(false)
 }
 
 /// Whether a copy has a ref of where a server's branch was, in a file of its
 /// own or among the packed refs: so the server had a commit when it was last
-/// fetched.
-pub(crate) fn holds_a_servers_ref(directory: &Path) -> bool {
-    let packed = fs::read(directory.join("packed-refs")).is_ok_and(|refs| {
-        refs.windows(SERVER_REFS.len())
-            .any(|name| name == SERVER_REFS.as_bytes())
-    });
-    packed || holds_a_file(&directory.join(SERVER_REFS))
+/// fetched. What is not there holds none; any other failure to read is the
+/// error (`Error::over_the_copy`).
+pub(crate) fn holds_a_servers_ref(directory: &Path) -> Result<bool> {
+    let packed = match fs::read(directory.join("packed-refs")) {
+        Ok(refs) => refs
+            .windows(SERVER_REFS.len())
+            .any(|name| name == SERVER_REFS.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(Error::over_the_copy(error)),
+    };
+    Ok(packed || holds_a_file(&directory.join(SERVER_REFS)).map_err(Error::over_the_copy)?)
 }
 
 /// Where the refs of the server's branches are.
 const SERVER_REFS: &str = "refs/remotes/origin/";
 
-fn holds_a_file(directory: &Path) -> bool {
-    fs::read_dir(directory).is_ok_and(|mut entries| {
-        entries.any(|entry| {
-            entry.is_ok_and(|entry| {
-                let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                !is_directory || holds_a_file(&entry.path())
-            })
-        })
-    })
+fn holds_a_file(directory: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || holds_a_file(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Have the disk hold which files a directory has.

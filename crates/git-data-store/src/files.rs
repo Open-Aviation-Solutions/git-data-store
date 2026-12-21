@@ -79,11 +79,24 @@ impl Files {
     /// Whether this is a usable copy: one on a branch with a commit that can
     /// be read.
     pub(crate) fn exists(&self) -> bool {
-        let Ok(Some((repo, commit))) = self.open() else {
-            return false;
-        };
-        repo.commit(commit)
-            .is_ok_and(|(tree, ..)| repo.tree(tree).is_ok())
+        self.usable().unwrap_or(false)
+    }
+
+    /// The same, but an error where the system fails to say (`Error::Other`):
+    /// not where there is no copy, its branch is at none, or it is damaged
+    /// (`Error::Damaged`).
+    pub(crate) fn usable(&self) -> Result<bool> {
+        let read = self.open().and_then(|opened| {
+            let Some((repo, commit)) = opened else {
+                return Ok(false);
+            };
+            let (tree, ..) = repo.commit(commit)?;
+            repo.tree(tree).map(|_| true)
+        });
+        match read {
+            Err(Error::Damaged(_)) => Ok(false),
+            read => read,
+        }
     }
 
     /// The copy and the commit read, if there is one: the one named, or the

@@ -1118,8 +1118,9 @@ impl GitStore {
     /// What is waiting here to be sent, and when the server was last fetched
     /// and last held everything, and whether the saves and the copy disagree.
     /// Refused where the copy is another repository's. Where the copy can't
-    /// be used (none, or its branch can't be read), the saves noted still
+    /// be used (none, or its branch is damaged), the saves noted still
     /// wait, and with any, that the copy can't be read is the disagreement.
+    /// Where the system fails to read it, that is the error.
     /// With no repository in the settings, refused where one's saves are kept.
     pub fn waiting(&self) -> Result<Waiting> {
         let _held = self.place.enter();
@@ -1135,7 +1136,7 @@ impl GitStore {
             self.no_saves_kept()?;
             return Ok(Waiting::default());
         };
-        if !self.files().exists() {
+        if !self.files().usable()? {
             let record = Record::read(&self.place.waiting, url)?;
             let disagreement = (!record.saves.is_empty()).then(|| {
                 "the copy here can't be read, so the saves waiting here can't be checked \

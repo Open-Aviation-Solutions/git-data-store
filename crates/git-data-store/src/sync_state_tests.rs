@@ -305,6 +305,50 @@ fn a_disk_that_wont_say_is_an_error() {
     assert!(answer.is_err(), "{answer:?}");
 }
 
+/// Where the system won't let what `can_be_read` reads be read, that is an
+/// error, not a copy that can't be read: the objects, or a server's refs of a
+/// copy whose branch is at no commit, with saves waiting or none (`waiting`
+/// takes it for no disagreement either). Skipped as root, who reads it all.
+#[test]
+fn a_copy_the_system_wont_read_is_an_error_and_not_damaged() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    let probe = tempdir().unwrap();
+    mode(probe.path(), 0o000).unwrap();
+    let as_root = fs::read_dir(probe.path()).is_ok();
+    mode(probe.path(), 0o755).unwrap();
+    if as_root {
+        eprintln!("skipped: run as root, which reads any directory");
+        return;
+    }
+    let server = Server::start();
+    let unreadable = ["objects", "refs/remotes/origin"];
+    for (directory, saves) in unreadable
+        .into_iter()
+        .flat_map(|it| [(it, false), (it, true)])
+    {
+        let (there, root) = fetched(&server.url());
+        if saves {
+            kept_here(&there, "kept.json");
+        }
+        let copy = root.path().join("copy");
+        if directory == "refs/remotes/origin" {
+            // The branch at no commit, so that the server's refs are read.
+            git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+            let _ = fs::remove_file(copy.join("packed-refs"));
+        }
+        let directory = copy.join(directory);
+        assert!(directory.is_dir(), "{directory:?}");
+        mode(&directory, 0o000).unwrap();
+        let (answer, waiting) = (there.sync_state(), there.waiting());
+        mode(&directory, 0o755).unwrap();
+        assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+        if directory.ends_with("objects") {
+            assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
+        }
+    }
+}
+
 /// As a host reads it: the state by its name, beside the counts and times,
 /// null where there are none, and why beside a disagreement alone.
 #[test]

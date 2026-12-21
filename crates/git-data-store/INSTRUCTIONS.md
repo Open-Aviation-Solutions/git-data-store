@@ -174,7 +174,13 @@ git-data-store#3:
   read), never `synced`; but after a disagreement, which `waiting` says where saves wait over
   it, so that what is at stake leads. One fetched from a repository with no commit yet can be
   read (`a_repositorys_copy_that_cant_be_read_is_damaged`). A disk that won't say is the
-  error, never a state. Not in it, as the store holds none of them between calls: that a send or fetch is
+  error, never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
+  system's failure (the error) as every read of the copy does, by `Error::Damaged` against
+  the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,
+  and a server's ref that is not there is none, while one that can't be read is the error
+  (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`). `waiting` reads the branch
+  through `Files::usable` too, so a system's failure there is its error, not the
+  disagreement that the copy can't be read. Not in it, as the store holds none of them between calls: that a send or fetch is
   under way, why the last send failed, and that the server's branch has moved since the last
   fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
   "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
@@ -836,7 +842,8 @@ what is shown since the server's ref, and hands back the saves the file names, b
 whose commits the server's ref has: they were sent, and are dropped. The intents of commits no
 save names are in no record, so they are not handed back.
 
-**A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone) still has
+**A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone: damage,
+and not the system failing to read it, which is an error) still has
 the saves the file names: `waiting` answers them, with that the copy can't be read as the
 disagreement, so that nothing is taken to be backed up and dropped by signing out. A refresh
 replaces the copy, and they are then to be tried, or sent.
