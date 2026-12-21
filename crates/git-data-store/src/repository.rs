@@ -384,11 +384,18 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
     );
     let addressed =
         config.is_ok_and(|config| config.raw_value_by("remote", "origin", "url").is_ok());
+    addressed || holds_a_servers_ref(directory)
+}
+
+/// Whether a copy has a ref of where a server's branch was, in a file of its
+/// own or among the packed refs: so the server had a commit when it was last
+/// fetched.
+pub(crate) fn holds_a_servers_ref(directory: &Path) -> bool {
     let packed = fs::read(directory.join("packed-refs")).is_ok_and(|refs| {
         refs.windows(SERVER_REFS.len())
             .any(|name| name == SERVER_REFS.as_bytes())
     });
-    addressed || packed || holds_a_file(&directory.join(SERVER_REFS))
+    packed || holds_a_file(&directory.join(SERVER_REFS))
 }
 
 /// Where the refs of the server's branches are.

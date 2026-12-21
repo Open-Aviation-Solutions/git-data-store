@@ -5,6 +5,7 @@
 //! One sync state for a host to show: what the copy here is and what waits,
 //! put together (git-data-store#50, for pilot-logbook#520).
 
+use crate::repository::{self, Repository};
 use crate::{CopyHere, GitStore, Result, Waiting};
 
 /// What a host shows of the copy here and its saves (`GitStore::sync_state`):
@@ -34,13 +35,15 @@ pub struct SyncState {
 }
 
 /// Which state the copy here and its saves are in: the first of these that
-/// holds, in this order. Spelled for a host in snake case: `"damaged"`,
+/// holds, in this order, but that a repository's copy that can't be read is
+/// `Damaged` only after a disagreement, which says what is at stake. Spelled for a host in snake case: `"damaged"`,
 /// `"none"`, `"on_this_device"`, `"disagreement"` (with `"why"`),
 /// `"in_doubt"`, `"in_question"`, `"waiting"` and `"synced"`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SyncStateKind {
-    /// The copy here can't be read (`CopyHere::Damaged`).
+    /// The copy here can't be read (`CopyHere::Damaged`, or a repository's
+    /// whose branch can't be read).
     Damaged,
     /// There is no copy (`CopyHere::None`).
     None,
@@ -60,16 +63,20 @@ pub enum SyncStateKind {
 }
 
 impl SyncState {
-    /// The state of what is here, and of what waits for it.
-    fn of(here: CopyHere, waiting: Waiting) -> SyncState {
+    /// The state of what is here, and of what waits for it. `readable` is
+    /// whether a repository's copy can be read (`GitStore::can_be_read`).
+    fn of(here: CopyHere, readable: bool, waiting: Waiting) -> SyncState {
         let to_send = waiting.saves.iter().filter(|save| save.committed).count();
         let in_question = waiting.saves.len() - to_send;
         let state = match here {
             CopyHere::Damaged => SyncStateKind::Damaged,
             CopyHere::None => SyncStateKind::None,
             CopyHere::Started => SyncStateKind::OnThisDevice,
+            // With saves waiting over a copy that can't be read, that it
+            // can't be read is the disagreement, which says what is at stake.
             CopyHere::Repository => match waiting.disagreement {
                 Some(why) => SyncStateKind::Disagreement { why },
+                None if !readable => SyncStateKind::Damaged,
                 None if waiting.in_doubt => SyncStateKind::InDoubt,
                 None if in_question > 0 => SyncStateKind::InQuestion,
                 None if to_send > 0 => SyncStateKind::Waiting,
@@ -96,17 +103,47 @@ impl GitStore {
     /// A copy that is damaged or started here has no saves kept beside it (with
     /// them it would be a repository's, `copy_here`), so nothing waits and
     /// nothing was fetched, whatever the settings name. With no copy, or a
-    /// repository's, what waits is `waiting`'s, and so are its refusals: a
-    /// store with no address over a repository's copy, another repository's
-    /// copy or saves, and the rest. Where the disk won't say whether a file is
-    /// there, that is the error, never a state.
+    /// repository's, what waits is `waiting`'s, and so are its refusals: so
+    /// with no copy it is `none` where nothing of a repository's is kept, and
+    /// an error where saves of one are kept that `none` would hide (a store
+    /// with no address, another repository's saves, a file that can't be
+    /// read). A repository's copy that can't be read is `damaged`, after a
+    /// disagreement, which `waiting` says where saves wait over it; one
+    /// fetched from a repository with no commit yet can be read, as none. Where
+    /// the disk won't say whether a file is there, that is the error, never a
+    /// state.
+    ///
+    /// Asked from within another call over the copy, on its thread (a
+    /// refresh's `Progress`, `in_place_of`'s `intent`), it is an error, as
+    /// `copy_here` is, and does not wait for that call for ever.
     pub fn sync_state(&self) -> Result<SyncState> {
+        self.not_from_within()?;
         let _held = self.place.enter();
         let here = self.what_is_here()?;
         let waiting = match here {
             CopyHere::Damaged | CopyHere::Started => Waiting::default(),
             CopyHere::None | CopyHere::Repository => self.waiting_here()?,
         };
-        Ok(SyncState::of(here, waiting))
+        let readable = here != CopyHere::Repository || self.can_be_read();
+        Ok(SyncState::of(here, readable, waiting))
+    }
+
+    /// Whether a repository's copy can be read: on a branch at a commit whose
+    /// files can be read, or at none where it has no ref of a server's branch,
+    /// as when it was fetched from a repository with no commit yet. A branch
+    /// at none, or `HEAD` on one that is not there, where the server had a
+    /// commit, was lost.
+    fn can_be_read(&self) -> bool {
+        if self.files().exists() {
+            return true;
+        }
+        let copy = &self.place.copy;
+        let Ok(repo) = Repository::open(copy) else {
+            return false;
+        };
+        let at_none = repo
+            .branch()
+            .is_ok_and(|branch| matches!(repo.at(&branch), Ok(None)));
+        at_none && !repository::holds_a_servers_ref(copy)
     }
 }

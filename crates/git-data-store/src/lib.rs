@@ -301,6 +301,15 @@ impl GitStore {
     /// store, on any thread: one on another that the callback waits for
     /// would wait for ever.
     pub fn copy_here(&self) -> Result<CopyHere> {
+        self.not_from_within()?;
+        let _held = self.place.enter();
+        self.what_is_here()
+    }
+
+    /// An error where this thread holds the copy's place already, as a
+    /// callback of another call over it would: the lock is not re-entrant,
+    /// and waiting for it would be for ever (`copy_here`, `sync_state`).
+    fn not_from_within(&self) -> Result<()> {
         if self.place.held_here() {
             return Err(Error::Other(
                 "asked from within another call over the copy, which holds it: a callback \
@@ -308,8 +317,7 @@ impl GitStore {
                     .to_string(),
             ));
         }
-        let _held = self.place.enter();
-        self.what_is_here()
+        Ok(())
     }
 
     /// `copy_here`, with the copy's place held already. A copy set aside to

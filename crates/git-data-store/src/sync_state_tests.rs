@@ -7,12 +7,15 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use serde_json::json;
 use tempfile::tempdir;
 
-use crate::connect_tests::{on_device, started};
-use crate::testing::{fetched, keep, writes, Server, MAY_WRITE};
+use crate::connect_tests::{empty, on_device, started};
+use crate::testing::{fetched, git, keep, refresh, store, writes, Server, MAY_WRITE};
 use crate::{
     Error, Files, GitStore, Question, QuestionKind, Replay, Replayed, SyncState, SyncStateKind,
     REPLAY_ROUNDS,
@@ -51,7 +54,7 @@ fn state(store: &GitStore) -> (SyncStateKind, usize, usize) {
 /// repository's. Its times are null.
 fn without_a_repository(root: &Path, url: &str) -> SyncStateKind {
     let here = on_device(root).sync_state().unwrap();
-    assert_eq!(crate::testing::store(root, url).sync_state().unwrap(), here);
+    assert_eq!(store(root, url).sync_state().unwrap(), here);
     let SyncState {
         state,
         waiting,
@@ -171,6 +174,114 @@ fn a_disagreement_with_saves_waiting_is_a_disagreement_with_the_count() {
 
     let why = store.waiting().unwrap().disagreement.unwrap();
     assert_eq!(state(&store), (SyncStateKind::Disagreement { why }, 1, 0));
+}
+
+/// With no copy, `none` where nothing of a repository's is kept beside it,
+/// with the saves of the settings' repository counted where they are; and an
+/// error where `none` would hide saves that would be lost: a repository's
+/// kept with no address in the settings, another repository's, or a file of
+/// them that can't be read.
+#[test]
+fn with_no_copy_it_is_none_unless_saves_kept_would_be_hidden() {
+    let server = Server::start();
+    let url = server.url();
+    let (_, root) = fetched(&url);
+    fs::remove_dir_all(root.path().join("copy")).unwrap();
+    assert_eq!(
+        state(&store(root.path(), &url)),
+        (SyncStateKind::None, 0, 0)
+    );
+    let answer = on_device(root.path()).sync_state();
+    assert!(
+        matches!(&answer, Err(error) if error.why().contains("would be lost")),
+        "{answer:?}"
+    );
+
+    let (there, root) = fetched(&url);
+    kept_here(&there, "kept.json");
+    fs::remove_dir_all(root.path().join("copy")).unwrap();
+    assert_eq!(
+        state(&store(root.path(), &url)),
+        (SyncStateKind::None, 1, 0)
+    );
+    let elsewhere = url.replace("data.git", "elsewhere.git");
+    let answer = store(root.path(), &elsewhere).sync_state();
+    assert!(answer.is_err(), "{answer:?}");
+
+    fs::write(root.path().join("waiting.json"), "{ not json").unwrap();
+    let answer = store(root.path(), &url).sync_state();
+    assert!(answer.is_err(), "{answer:?}");
+}
+
+/// A repository's copy whose branch can't be read (`HEAD` on a branch that
+/// is not there, or the branch lost while the server's ref has a commit) is
+/// `damaged`, and never `synced`; with a save waiting over it, that it can't
+/// be read is the disagreement, with the count. One fetched from a
+/// repository with no commit yet can be read: `synced`.
+#[test]
+fn a_repositorys_copy_that_cant_be_read_is_damaged() {
+    let server = Server::start();
+    let breaks: [fn(&Path); 2] = [
+        |copy| fs::write(copy.join("HEAD"), "ref: refs/heads/gone\n").unwrap(),
+        |copy| {
+            git(copy, &["update-ref", "-d", "refs/heads/main"]);
+        },
+    ];
+    for broken in breaks {
+        let (there, root) = fetched(&server.url());
+        broken(&root.path().join("copy"));
+        assert_eq!(state(&there), (SyncStateKind::Damaged, 0, 0));
+
+        let (there, root) = fetched(&server.url());
+        kept_here(&there, "kept.json");
+        broken(&root.path().join("copy"));
+        let (state, waiting, in_question) = state(&there);
+        assert!(
+            matches!(&state, SyncStateKind::Disagreement { why } if why.contains("can't be read")),
+            "{state:?}"
+        );
+        assert_eq!((waiting, in_question), (1, 0));
+    }
+
+    let (url, _) = empty(&server);
+    let root = tempdir().unwrap();
+    let there = store(root.path(), &url);
+    refresh(&there).unwrap();
+    assert!(!there.exists());
+    assert_eq!(state(&there), (SyncStateKind::Synced, 0, 0));
+}
+
+/// Asked from a refresh's `Progress`, which is called while the refresh holds
+/// the copy (as a host drawing its icon might), it is an error, and does not
+/// wait for the refresh for ever.
+#[test]
+fn asked_from_within_a_refresh_it_is_an_error_and_does_not_wait() {
+    let server = Server::start();
+    let url = server.url();
+    let root = tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        let there = store(&path, &url);
+        let within = store(&path, &url);
+        let mut answers = Vec::new();
+        let refreshed = there.refresh(MAY_WRITE, &mut |_| answers.push(within.sync_state()));
+        let _ = done.send((refreshed, answers));
+    });
+    let (refreshed, answers) = finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("it waited for the refresh");
+    refreshed.unwrap();
+    assert!(!answers.is_empty());
+    for answer in answers {
+        assert!(
+            matches!(&answer, Err(Error::Other(why)) if why.contains("callback")),
+            "{answer:?}"
+        );
+    }
+    // Once the refresh is done, it answers.
+    let there = store(root.path(), &server.url());
+    assert_eq!(state(&there), (SyncStateKind::Synced, 0, 0));
 }
 
 /// Where the disk won't say whether a file is there (a link that leads to

@@ -164,8 +164,17 @@ git-data-store#3:
   and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
   damaged or started here has no `waiting.json` (with one it would be a repository's), so
   nothing waits there and its branch is not read for it; with no copy or a repository's,
-  what waits is `waiting`'s, refusals included. A disk that won't say is the error, never a
-  state. Not in it, as the store holds none of them between calls: that a send or fetch is
+  what waits is `waiting`'s, **refusals included**: with no copy it is `none` where nothing
+  of a repository's is kept, with the settings' repository's saves counted where they are,
+  and an error where `none` would hide saves that would be lost (a repository's with no
+  address in the settings, another repository's, or a file of them that can't be read)
+  (`with_no_copy_it_is_none_unless_saves_kept_would_be_hidden`). **A repository's copy that
+  can't be read is `damaged` too** (`can_be_read`: its branch at no commit, or `HEAD` on one
+  not there, while it holds a ref of a server's branch, or at a commit whose files can't be
+  read), never `synced`; but after a disagreement, which `waiting` says where saves wait over
+  it, so that what is at stake leads. One fetched from a repository with no commit yet can be
+  read (`a_repositorys_copy_that_cant_be_read_is_damaged`). A disk that won't say is the
+  error, never a state. Not in it, as the store holds none of them between calls: that a send or fetch is
   under way, why the last send failed, and that the server's branch has moved since the last
   fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
   "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
@@ -175,7 +184,8 @@ git-data-store#3:
   `Progress`, `in_place_of`'s `intent`), it answers an error rather than wait for ever on the
   lock, which is not re-entrant: `Place::enter` notes, per thread, the places held
   (`Place::held_here`) (`asked_from_within_a_refresh_it_is_an_error_and_does_not_wait`). Only
-  `copy_here` checks it. A callback asks nothing of the store, as `Replay::replay` does not, on
+  `copy_here` and `sync_state` check it (`GitStore::not_from_within`), as the calls a host
+  draws from; every other call waits on the lock. A callback asks nothing of the store, as `Replay::replay` does not, on
   any thread: one it waits on can't be told. **A copy set aside by a refresh** (`replaced`)
   that `Place::enter` could not put back is an error, not none, so that nothing is started or
   fetched in its place and the old copy is never removed for it
