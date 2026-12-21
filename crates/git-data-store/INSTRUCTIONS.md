@@ -184,7 +184,7 @@ git-data-store#3:
   commits, no server's ref, and `HEAD` on a branch that is not there reads as that fetch, and
   is `synced`, as only the server's ref tells the two apart; once saves are kept, a server's
   ref that is gone is a disagreement already. A disk that won't say is the
-  error, never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
+  error (`Error::Disk`), never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
   system's failure (the error) as every read of the copy does, by `Error::Damaged` against
   the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,
   and a server's ref that is not there is none, while one the system won't read is the error
@@ -340,25 +340,42 @@ made before saves were kept lacks it). It is read and saved to through a store w
 address, and `connect` connects it again: the server's branch is then at a commit of the
 copy's history, and what was saved since, the saves that waited among it, is sent.
 
-**Refused, with nothing changed** (`what_a_disconnect_would_lose_is_refused_and_nothing_changes`):
+**Refused, with nothing changed, each refusal a kind of `Error` of its own**
+(git-data-store#54), so that an application words each by its kind and never by the
+store's words (`what_a_disconnect_would_lose_is_refused_and_nothing_changes`):
 
 - while a save waiting has no commit, in question or to be tried: it is not in the history,
-  and would be lost. **`Error::SavesNotInHistory`**, a kind of its own, names how many
-  (`saves`), so that the application has the person answer or drop them first, or replays
-  them; a save whose commit is not here (after a `replace`) is refused too, until a refresh
-  says whether the server has it;
-- under a disagreement, and while a push is in doubt, each with its own reason, as
-  `start_again`'s: the person settles those first;
-- while the copy's history is not on where the server's branch was last fetched: saves
-  waiting on what it has moved past (they would be sent nowhere once disconnected, and
-  `connect` would then find the server's branch outside the copy's history), or, with
-  nothing waiting, the branch behind it (a save `apply` pushed and could not show, which
-  disconnecting would lose). The person refreshes, and replays any saves waiting, first.
-  Moving the branch is left to a refresh, as nothing else but the writes "One step shows a
-  change" lists moves it;
-- over another repository's copy, a damaged one or one a save found damaged (refresh first),
-  and with no copy. With no address in the settings it is `NoRepository`; over a copy
+  and would be lost. **`Error::SavesNotInHistory`** names how many (`saves`), so that the
+  application has the person answer or drop them first, or replays them; a save whose
+  commit is not here (after a `replace`) is **`Error::CommitNotHere`**, until a refresh says
+  whether the server has it;
+- under a disagreement (**`Error::Disagreement`**, where the server's branch was last
+  fetched not being known among them, as `saves` makes that one), and while a push is in
+  doubt (**`Error::InDoubt`**), as `start_again`'s and the replay's refusals for each are:
+  the person settles those first;
+- while the copy's history is not on where the server's branch was last fetched
+  (**`Error::NotOnServersBranch`**): saves waiting on what it has moved past (they would be
+  sent nowhere once disconnected, and `connect` would then find the server's branch outside
+  the copy's history), or, with nothing waiting, the branch behind it (a save `apply` pushed
+  and could not show, which disconnecting would lose). The person refreshes, and replays any
+  saves waiting, first. Moving the branch is left to a refresh, as nothing else but the
+  writes "One step shows a change" lists moves it;
+- over another repository's copy (**`Error::OtherRepository`**), a damaged one or one a
+  save found damaged (`Error::Damaged`: refresh first), and with no copy
+  (**`Error::NoCopy`**). With no address in the settings it is `NoRepository`; over a copy
   started here it is done already.
+
+**Told ahead, with nothing changed: `may_disconnect`** (git-data-store#54) answers the error
+`disconnect` would answer, or none where it would disconnect the copy, finish one stopped
+part-way, or find it done already. It takes the place's lock, and runs the very checks
+`disconnect` makes, in `to_disconnect`, which answers what `disconnect` is to do and writes
+nothing; `disconnect` then writes the journal (`begin_disconnecting`). So the two cannot
+come to differ, and an application refuses before it asks the person wherever it can know,
+the `damaged` note, a history off the server's branch and a save whose commit is not here
+included, which nothing else a host reads says
+(`a_copy_that_may_be_disconnected_is_told_so`). Only what the disk does when the journal is
+written can't be told ahead (`a_disconnect_the_disk_wont_write_is_the_disks_error`). It is
+an error asked from within another call over the copy, as `copy_here` is.
 
 A journal a write stopped part-way left is finished first, as by every call: so **a
 `connect` stopped once its journal was written is finished, then disconnected**, rather than
@@ -435,10 +452,18 @@ that was replaced or was being fetched is removed, and so are git's `.lock` file
 
 Damage is met by fetching the repository again beside the copy and putting it in its place,
 which `refresh` does when git fails at what is here (`Error::Damaged`), and not at something
-of the system's, such as a full disk: `error.rs` tells them by the kind of the `io::Error`
+of the system's, such as a full disk, which is **`Error::Disk`** wherever it is met, never
+`Other` (git-data-store#54): `error.rs` tells them by the kind of the `io::Error`
 gitoxide hands on. A pack that it can't open it passes over, and then finds its objects
-missing: `Repository::missing` opens each, so that the system's reason is the one given. A
-repository with no commit never takes the place of files that are here. Everything read is
+missing: `Repository::missing` opens each, so that the system's reason is the one given.
+**Known, and left**: where the system won't open the index of a pack holding the commit
+shown, a read is `Error::Disk`, but `apply`, and any call through `GitStore::saves`, answers
+`Error::Disagreement`: the commit is then not found, `reached` passes over a commit that is
+not here, and the server's branch is read as not reaching the tip. Where only the pack's data
+can't be opened, the index has the commit, and each is `Error::Disk`. The disagreement was
+`Other` before 0.9.0 (git-data-store#54, `a_pack_the_system_will_not_open_is_not_damage`).
+Telling it apart in `saves` was tried in #56 and taken out after two reviews each found a case
+it got wrong. A repository with no commit never takes the place of files that are here. Everything read is
 checked against its id (`Repository::read`), as gitoxide does not do so itself. A save that
 meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
 history behind the last commit. Until then what could be read still can.
@@ -909,7 +934,7 @@ the server has it. Until then `waiting` lists it as committed, `send` sends the 
 
 **Where the disk will not let a journal be finished**, what is answered is as it would leave
 it, with a warning, and it is tried again at each use. Until it is finished every write but
-`start_again` is refused with the disk's error. Reads are refused only while the branch shows
+`start_again` is refused with the disk's error (`Error::Disk`). Reads are refused only while the branch shows
 what `start_again` dropped. `start_again` writes its own journal over it, and works.
 
 The tests stop each write at each point between its steps (`step`, and `testing::stopped_at`),

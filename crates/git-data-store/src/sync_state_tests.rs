@@ -350,8 +350,8 @@ fn a_copy_the_disk_wont_say_is_there_is_an_error() {
     fs::rename(&copy, root.path().join("moved")).unwrap();
     std::os::unix::fs::symlink(&copy, &copy).unwrap();
     let (waiting, answer) = (there.waiting(), there.sync_state());
-    assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
-    assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+    assert!(matches!(waiting, Err(Error::Disk(_))), "{waiting:?}");
+    assert!(matches!(answer, Err(Error::Disk(_))), "{answer:?}");
 }
 
 /// Asked from a refresh's `Progress`, which is called while the refresh holds
@@ -445,9 +445,9 @@ fn a_copy_the_system_wont_read_is_an_error_and_not_damaged() {
         mode(&directory, 0o000).unwrap();
         let (answer, waiting) = (there.sync_state(), there.waiting());
         mode(&directory, 0o755).unwrap();
-        assert!(matches!(answer, Err(Error::Other(_))), "{answer:?}");
+        assert!(matches!(answer, Err(Error::Disk(_))), "{answer:?}");
         if directory.ends_with("objects") {
-            assert!(matches!(waiting, Err(Error::Other(_))), "{waiting:?}");
+            assert!(matches!(waiting, Err(Error::Disk(_))), "{waiting:?}");
         }
     }
 }
@@ -500,4 +500,45 @@ fn the_answer_is_spelled_for_a_host() {
             })
         );
     }
+}
+
+/// A journal the disk would not let move the branch to a commit that is not
+/// here leaves that commit unshown: it is a disagreement, not damage nor the
+/// disk's error, and `start_again` is still the way out (git-data-store#54).
+#[test]
+fn a_journal_to_a_commit_not_here_unfinished_is_a_disagreement() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start();
+    let (there, root) = fetched(&server.url());
+    let copy = root.path().join("copy");
+    let origin = git(&copy, &["rev-parse", "refs/remotes/origin/main"]);
+    let file = root.path().join("waiting.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["journal"] = json!({
+        "write": "start_again",
+        "branch": "1".repeat(origin.len()),
+        "origin": origin,
+    });
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let heads = copy.join("refs/heads");
+    let mode = |mode| fs::set_permissions(&heads, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    if fs::write(heads.join("probe"), "").is_ok() {
+        mode(0o755);
+        eprintln!("skipped: run as root, which writes any directory");
+        return;
+    }
+    let waiting = there.waiting();
+    let answer = there.sync_state();
+    let started_again = there.start_again();
+    mode(0o755);
+    assert!(waiting.unwrap().disagreement.is_some());
+    let answer = answer.unwrap().state;
+    assert!(
+        matches!(answer, SyncStateKind::Disagreement { .. }),
+        "{answer:?}"
+    );
+    assert!(started_again.unwrap().is_empty());
+    assert_eq!(git(&copy, &["rev-parse", "main"]), origin);
+    assert_eq!(state(&there).0, SyncStateKind::Synced);
 }

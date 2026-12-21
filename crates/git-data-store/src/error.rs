@@ -39,19 +39,13 @@ pub enum Error {
     /// `connect` again with that address in the settings, before anything
     /// else: it finishes the connect, and the copy is then read through that
     /// store (git-data-store#38, #40).
-    Connecting {
-        url: String,
-        why: String,
-    },
+    Connecting { url: String, why: String },
     /// A `GitStore::disconnect` was stopped part-way over the copy here, from
     /// the repository at `url`: the copy is still that repository's, and
     /// nothing else reads or writes it. Call `disconnect` again, with that
     /// address in the settings, before anything else: it finishes, and the
     /// copy is then one started on the device (git-data-store#39).
-    Disconnecting {
-        url: String,
-        why: String,
-    },
+    Disconnecting { url: String, why: String },
     /// The application could not replay a save (`Replayed::Failed`), with its
     /// why: the records as they are could not be read, say, or the save's
     /// intent is of a version it does not read (git-data-store#26). `save` is
@@ -61,19 +55,50 @@ pub enum Error {
     /// no save was kept, dropped, put in question or sent by it, and the next
     /// replay tries them all again. What an earlier round of `replay_apart`
     /// wrote stands, and `waiting` says what it was.
-    ReplayFailed {
-        save: Option<String>,
-        why: String,
-    },
+    ReplayFailed { save: Option<String>, why: String },
     /// A repository's copy was not disconnected (`GitStore::disconnect`), as
     /// `saves` saves waiting here have no commit: in question, or to be tried.
     /// They are not in the history, and would be lost. The person answers or
     /// drops them first (`in_place_of`, `drop_save`), or they are tried at a
     /// replay. Nothing changed (git-data-store#39).
-    SavesNotInHistory {
-        saves: usize,
-        why: String,
-    },
+    SavesNotInHistory { saves: usize, why: String },
+    /// The copy here is another repository's than the settings' name, so it
+    /// was not disconnected (`GitStore::disconnect`). Nothing changed: the
+    /// person names that repository again, or signs out (git-data-store#54).
+    OtherRepository(String),
+    /// There is no copy here to disconnect (`GitStore::disconnect`). Nothing
+    /// changed (git-data-store#54).
+    NoCopy(String),
+    /// The saves waiting here and the copy disagree (`Waiting::disagreement`
+    /// says how), so nothing is kept, sent, applied, replayed or disconnected
+    /// until the person decides, through `start_again`. Where the server's
+    /// branch was last fetched not being known is one. Nothing changed
+    /// (git-data-store#54).
+    Disagreement(String),
+    /// A push from here may have reached the server, or may still
+    /// (`Waiting::in_doubt`), so the saves are not started again, replayed
+    /// or disconnected: a refresh says which, or they are sent again. Nothing
+    /// changed (git-data-store#54).
+    InDoubt(String),
+    /// The copy's history is not where the server's branch was last fetched,
+    /// so it was not disconnected (`GitStore::disconnect`): saves wait on what
+    /// the branch has moved past, which would be sent nowhere, or the branch
+    /// here is behind it, after a save pushed and not shown, which would be
+    /// lost. The person refreshes, and replays any saves waiting, first.
+    /// Nothing changed (git-data-store#54).
+    NotOnServersBranch(String),
+    /// A save waiting here has a commit that is not here, as after a copy was
+    /// replaced, so the copy was not disconnected (`GitStore::disconnect`): a
+    /// refresh says whether the server has it. Nothing changed
+    /// (git-data-store#54).
+    CommitNotHere(String),
+    /// The system failed at the copy here, or at what is kept beside it: a
+    /// full disk, a file or directory that can't be written or read, as
+    /// `is_the_systems` tells it by the kind of `io::Error`. Not damage, which
+    /// is `Damaged`: a refresh does not fetch another copy for it, and the
+    /// call may work once the device lets it (git-data-store#54).
+    Disk(String),
+    /// None of the kinds above.
     Other(String),
 }
 
@@ -93,6 +118,13 @@ impl Error {
             | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
             | Error::SavesNotInHistory { why, .. }
+            | Error::OtherRepository(why)
+            | Error::NoCopy(why)
+            | Error::Disagreement(why)
+            | Error::InDoubt(why)
+            | Error::NotOnServersBranch(why)
+            | Error::CommitNotHere(why)
+            | Error::Disk(why)
             | Error::Other(why) => why,
         }
     }
@@ -100,7 +132,7 @@ impl Error {
     /// Of an `io::Error` met in the copy: damage, or the system's.
     pub(crate) fn over_the_copy(error: io::Error) -> Error {
         match is_the_systems(&error) {
-            true => Error::Other(error.to_string()),
+            true => Error::Disk(error.to_string()),
             false => Error::Damaged(error.to_string()),
         }
     }
@@ -120,6 +152,13 @@ impl Error {
             | Error::Disconnecting { why, .. }
             | Error::ReplayFailed { why, .. }
             | Error::SavesNotInHistory { why, .. }
+            | Error::OtherRepository(why)
+            | Error::NoCopy(why)
+            | Error::Disagreement(why)
+            | Error::InDoubt(why)
+            | Error::NotOnServersBranch(why)
+            | Error::CommitNotHere(why)
+            | Error::Disk(why)
             | Error::Other(why) => *why = without_token(why, token),
         }
         self
@@ -151,9 +190,14 @@ impl From<Error> for io::Error {
     }
 }
 
+/// An `io::Error` of the system's is the disk's (`is_the_systems`), and any
+/// other is none of the kinds.
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
-        raised(&error).unwrap_or_else(|| Error::Other(error.to_string()))
+        raised(&error).unwrap_or_else(|| match is_the_systems(&error) {
+            true => Error::Disk(error.to_string()),
+            false => Error::Other(error.to_string()),
+        })
     }
 }
 
@@ -169,7 +213,7 @@ impl From<gix_error::Error> for Error {
             .collect::<Vec<_>>()
             .join(": ");
         match error.iter_errors().any(is_the_systems) {
-            true => Error::Other(why),
+            true => Error::Disk(why),
             false => Error::Damaged(why),
         }
     }

@@ -156,6 +156,8 @@ fn on_device_files(held: &str) -> usize {
     held.lines().filter(|line| line.contains(" blob ")).count()
 }
 
+/// Each refusal is a kind of `Error` of its own, which `may_disconnect` tells
+/// ahead, and neither changes anything (git-data-store#54).
 #[test]
 fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
     let cases = [
@@ -165,6 +167,10 @@ fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
         "in doubt",
         "moved on",
         "behind",
+        "commit not here",
+        "found damaged",
+        "another repository's",
+        "no copy",
     ];
     for case in cases {
         let server = Server::start();
@@ -173,6 +179,7 @@ fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
         let kept = |path: &str, token: Option<&str>| {
             keep(&store, token, &writes(&[(path, "{}")]), path, path, None).unwrap()
         };
+        let mut asked = None;
         match case {
             "to be tried" => {
                 kept("a.json", None);
@@ -208,40 +215,119 @@ fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
                 );
                 assert!(store.waiting().unwrap().disagreement.is_none());
             }
-            _ => {
+            "in doubt" => {
                 server.before_next_push(|| false);
                 let kept = kept("a.json", Some(MAY_WRITE));
                 assert!(matches!(kept.not_sent, Some(Error::Unreachable(_))));
                 assert!(store.waiting().unwrap().in_doubt);
             }
+            // A save whose commit went with a copy that was replaced: the
+            // branch is not on it, and the file names one that is not here.
+            "commit not here" => {
+                let before = git(&root.join("copy"), &["rev-parse", "main"]);
+                let commit = kept("a.json", None).commit;
+                git(
+                    &root.join("copy"),
+                    &["update-ref", "refs/heads/main", &before],
+                );
+                let file = fs::read_to_string(root.join("waiting.json")).unwrap();
+                let gone = "1".repeat(commit.len());
+                fs::write(root.join("waiting.json"), file.replace(&commit, &gone)).unwrap();
+                let waiting = store.waiting().unwrap();
+                assert!(waiting.disagreement.is_none() && waiting.saves.len() == 1);
+            }
+            // The note a save leaves, which nothing a host reads says.
+            "found damaged" => {
+                kept("a.json", None);
+                fs::write(root.join("copy/damaged"), "").unwrap();
+            }
+            "another repository's" => asked = Some(store_of_another(root, &server)),
+            _ => {
+                for entry in fs::read_dir(root).unwrap() {
+                    let path = entry.unwrap().path();
+                    match path.is_dir() {
+                        true => fs::remove_dir_all(path).unwrap(),
+                        false => fs::remove_file(path).unwrap(),
+                    }
+                }
+            }
         }
-        let (before, waiting) = (snapshot(root), store.waiting().unwrap());
-        let refused = store.disconnect();
-        match case {
-            "to be tried" => assert!(
-                matches!(refused, Err(Error::SavesNotInHistory { saves: 2, .. })),
-                "{refused:?}"
-            ),
-            "in question" => assert!(
-                matches!(refused, Err(Error::SavesNotInHistory { saves: 1, .. })),
-                "{refused:?}"
-            ),
-            "disagreement" => assert!(
-                matches!(&refused, Err(Error::Other(why)) if why.contains("start again")),
-                "{refused:?}"
-            ),
-            "in doubt" => assert!(
-                matches!(&refused, Err(Error::Other(why)) if why.contains("may still")),
-                "{refused:?}"
-            ),
-            _ => assert!(
-                matches!(&refused, Err(Error::Other(why)) if why.contains("refresh, and replay")),
-                "{case}: {refused:?}"
-            ),
-        }
+        let asked = asked.as_ref().unwrap_or(&store);
+        let (before, waiting) = (snapshot(root), store.waiting());
+        let told = asked.may_disconnect();
         assert_eq!(snapshot(root), before, "{case}");
-        assert_eq!(store.waiting().unwrap(), waiting, "{case}");
+        let refused = asked.disconnect();
+        assert_eq!(told, refused, "{case}");
+        let kind = match &refused {
+            Err(Error::SavesNotInHistory { saves, .. }) => format!("{saves} not in history"),
+            Err(Error::Disagreement(_)) => "disagreement".to_string(),
+            Err(Error::InDoubt(_)) => "in doubt".to_string(),
+            Err(Error::NotOnServersBranch(_)) => "not on the server's branch".to_string(),
+            Err(Error::CommitNotHere(_)) => "commit not here".to_string(),
+            Err(Error::Damaged(_)) => "damaged".to_string(),
+            Err(Error::OtherRepository(_)) => "another repository's".to_string(),
+            Err(Error::NoCopy(_)) => "no copy".to_string(),
+            refused => panic!("{case}: {refused:?}"),
+        };
+        let expected = match case {
+            "to be tried" => "2 not in history",
+            "in question" => "1 not in history",
+            "moved on" | "behind" => "not on the server's branch",
+            "found damaged" => "damaged",
+            case => case,
+        };
+        assert_eq!(kind, expected, "{refused:?}");
+        assert_eq!(snapshot(root), before, "{case}");
+        assert_eq!(store.waiting(), waiting, "{case}");
     }
+}
+
+/// A copy that may be disconnected is told so, and so is one where it would
+/// be done already, or finished: nothing is changed by asking.
+#[test]
+fn a_copy_that_may_be_disconnected_is_told_so() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let root = root.path();
+    keep(&store, None, &writes(&[("a.json", "{}")]), "", "", None).unwrap();
+    let before = snapshot(root);
+    store.may_disconnect().unwrap();
+    assert_eq!(snapshot(root), before);
+    assert!(matches!(
+        on_device(root).may_disconnect(),
+        Err(Error::NoRepository(_))
+    ));
+
+    stopped_at("disconnect: journal written", || store.disconnect());
+    store.may_disconnect().unwrap();
+    store.disconnect().unwrap();
+    store.may_disconnect().unwrap();
+}
+
+/// Where the disk won't let the journal be written, a disconnect is the
+/// disk's error, and nothing changes: `may_disconnect` can't know it ahead.
+#[test]
+fn a_disconnect_the_disk_wont_write_is_the_disks_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let root = root.path();
+    keep(&store, None, &writes(&[("a.json", "{}")]), "", "", None).unwrap();
+    let mode = |mode| fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    if fs::write(root.join("probe"), "").is_ok() {
+        mode(0o755);
+        eprintln!("skipped: run as root, which writes any directory");
+        return;
+    }
+    let before = snapshot(root);
+    let told = store.may_disconnect();
+    let refused = store.disconnect();
+    mode(0o755);
+    told.unwrap();
+    assert!(matches!(refused, Err(Error::Disk(_))), "{refused:?}");
+    assert_eq!(snapshot(root), before);
+    store.disconnect().unwrap();
 }
 
 #[test]
