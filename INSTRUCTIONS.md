@@ -219,6 +219,12 @@ page's release was tested with, so that cargo has one choice for each crate
   {total}` after each part, as well as `0 of {total}` as the push starts, so a host that shows
   progress sees more than one line for a connect, the last `{total} of {total}`. Nothing a host
   calls changed, and nothing it stores.
+- **0.8.0** (not released yet). **New**: `GitStore::sync_state`, answering `SyncState`: the
+  one state a host shows (`damaged`, `none`, `on_this_device`, `disagreement` with `why`,
+  `in_doubt`, `in_question`, `waiting` or `synced`, the first that holds), with the counts of
+  saves waiting and in question and the times last fetched and backed up beside it, read
+  under the place's lock in one go (git-data-store#50, for pilot-logbook#520). Nothing that
+  was there changed: `copy_here` and `waiting` answer as before, and nothing stored changed.
 
 ## Releasing
 

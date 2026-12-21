@@ -24,6 +24,7 @@ mod pattern;
 mod protocol;
 mod repository;
 mod save;
+mod sync_state;
 mod three_way;
 mod transport;
 mod waiting;
@@ -40,6 +41,8 @@ mod disconnect_tests;
 mod driver_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod sync_state_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -59,6 +62,7 @@ pub use driver::{
 pub use error::Error;
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
+pub use sync_state::{SyncState, SyncStateKind};
 pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
@@ -1111,6 +1115,11 @@ impl GitStore {
     /// With no repository in the settings, refused where one's saves are kept.
     pub fn waiting(&self) -> Result<Waiting> {
         let _held = self.place.enter();
+        self.waiting_here()
+    }
+
+    /// `waiting`, with the copy's place held already (`sync_state`).
+    fn waiting_here(&self) -> Result<Waiting> {
         self.own_files()?;
         let Some(url) = self.settings.repo_url.as_deref() else {
             // A copy started here: its commits are its history. With no copy,

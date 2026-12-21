@@ -12,7 +12,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   the file of saves kept here and not yet sent. `src/copies.rs`: where the copy is, the lock,
   and what a kill leaves. `src/repository.rs`: git's storage, through gitoxide. `src/protocol.rs`: what is
   said to the server. `src/pack.rs`: the pack a save is sent in, and one of the copy's own.
-  `src/packing.rs`: packing what saves leave loose. `src/driver.rs`: replaying the saves
+  `src/packing.rs`: packing what saves leave loose. `src/sync_state.rs`: the one sync state a
+  host shows. `src/driver.rs`: replaying the saves
   waiting apart, and moving the branch once, and putting a save on the tip as it arrives or
   as an answer (ADR 0001). `src/transport.rs`: how that reaches the
   server.
@@ -151,6 +152,24 @@ git-data-store#3:
   (until its last step) is a repository's, by the same rule; the store's calls then answer
   `Error::Connecting` or `Error::Disconnecting`, each with the repository's address as a value
   (`url`), to connect or disconnect again with (below).
+
+  **A host asks `sync_state` for what to show** (git-data-store#50, for pilot-logbook#520),
+  and `copy_here` and `waiting` for the detail: one `SyncState`, read under the place's lock
+  in one go, so that it never mixes a copy from before a call with what waits after it. It
+  names the first state that holds, in this order (`SyncStateKind`): `damaged`, `none` and
+  `on_this_device` (`copy_here`'s `Damaged`, `None` and `Started`, whatever the settings
+  name), then, for a repository's copy, `disagreement` (with `why`), `in_doubt`,
+  `in_question` (a save in question, or to be tried), `waiting` (saves that are commits here)
+  and `synced`. Beside it, whichever it is: `waiting` and `in_question`, the counts of each,
+  and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
+  damaged or started here has no `waiting.json` (with one it would be a repository's), so
+  nothing waits there and its branch is not read for it; with no copy or a repository's,
+  what waits is `waiting`'s, refusals included. A disk that won't say is the error, never a
+  state. Not in it, as the store holds none of them between calls: that a send or fetch is
+  under way, why the last send failed, and that the server's branch has moved since the last
+  fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
+  "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
+  alone (`the_answer_is_spelled_for_a_host`).
 
   **Asked from within another call over the copy**, on that call's thread (a refresh's
   `Progress`, `in_place_of`'s `intent`), it answers an error rather than wait for ever on the
