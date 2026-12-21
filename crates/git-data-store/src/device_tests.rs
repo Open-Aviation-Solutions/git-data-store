@@ -677,7 +677,12 @@ fn a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here() {
     let writable = |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode));
     writable(0o555).unwrap();
     // As root, the directory is written all the same, and the copy put back.
-    let as_root = fs::write(root.path().join("probe"), "").is_ok();
+    // Asked before either take, as root's would put the copy back and fetch.
+    if fs::write(root.path().join("probe"), "").is_ok() {
+        writable(0o755).unwrap();
+        eprintln!("skipped: run as root, which can write any directory");
+        return;
+    }
     let there = store(root.path(), &server.url());
     let refused = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
     let replacing = there.refresh_if_replacing_started::<Error>(
@@ -687,10 +692,6 @@ fn a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here() {
     );
     let after = snapshot(root.path());
     writable(0o755).unwrap();
-    if as_root {
-        eprintln!("skipped: run as root, which can write any directory");
-        return;
-    }
     let (refused, replacing) = (refused.unwrap_err(), replacing.unwrap_err());
     assert!(refused.why().contains("set aside"), "{refused:?}");
     assert_eq!(replacing.why(), refused.why());
