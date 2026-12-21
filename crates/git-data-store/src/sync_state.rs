@@ -5,8 +5,9 @@
 //! One sync state for a host to show: what the copy here is and what waits,
 //! put together (git-data-store#50, for pilot-logbook#520).
 
+use crate::files::Reading;
 use crate::repository;
-use crate::{CopyHere, Error, GitStore, Result, Waiting};
+use crate::{CopyHere, GitStore, Result, Waiting};
 
 /// What a host shows of the copy here and its saves (`GitStore::sync_state`):
 /// one state, and beside it, whichever it is, the counts and times. Spelled so
@@ -133,16 +134,14 @@ impl GitStore {
     /// files can be read, or at none where it has no ref of a server's branch,
     /// as when it was fetched from a repository with no commit yet. A branch
     /// at none, or `HEAD` on one that is not there, where the server had a
-    /// commit, was lost. Damage is `false`; where the system fails to say, it
-    /// is the error (`Error::over_the_copy`).
+    /// commit, was lost; and a branch at a commit, or files, that can't be
+    /// read is damage, with a server's ref or none. Damage is `false`; where
+    /// the system fails to say, it is the error (`Error::over_the_copy`).
     fn can_be_read(&self) -> Result<bool> {
-        let read = self
-            .files()
-            .usable()
-            .and_then(|usable| Ok(usable || !repository::holds_a_servers_ref(&self.place.copy)?));
-        match read {
-            Err(Error::Damaged(_)) => Ok(false),
-            read => read,
-        }
+        Ok(match self.files().reading()? {
+            Reading::Usable => true,
+            Reading::AtNone => !repository::holds_a_servers_ref(&self.place.copy)?,
+            Reading::Damaged => false,
+        })
     }
 }

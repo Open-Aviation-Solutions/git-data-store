@@ -171,9 +171,15 @@ git-data-store#3:
   (`with_no_copy_it_is_none_unless_saves_kept_would_be_hidden`). **A repository's copy that
   can't be read is `damaged` too** (`can_be_read`: its branch at no commit, or `HEAD` on one
   not there, while it holds a ref of a server's branch, or at a commit whose files can't be
-  read), never `synced`; but after a disagreement, which `waiting` says where saves wait over
-  it, so that what is at stake leads. One fetched from a repository with no commit yet can be
-  read (`a_repositorys_copy_that_cant_be_read_is_damaged`). A disk that won't say is the
+  read, with a server's ref or none), never `synced`; but after a disagreement, which
+  `waiting` says where saves wait over it, so that what is at stake leads. One fetched from a
+  repository with no commit yet can be read: a branch at no commit with no server's ref is the
+  only copy read so without a commit (`Files::reading` tells a usable copy, one at no commit
+  and a damaged one apart) (`a_repositorys_copy_that_cant_be_read_is_damaged`,
+  `a_damaged_commit_with_no_servers_ref_is_damaged`). **Known, and left**: a copy with
+  commits, no server's ref, and `HEAD` on a branch that is not there reads as that fetch, and
+  is `synced`, as only the server's ref tells the two apart; once saves are kept, a server's
+  ref that is gone is a disagreement already. A disk that won't say is the
   error, never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
   system's failure (the error) as every read of the copy does, by `Error::Damaged` against
   the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,

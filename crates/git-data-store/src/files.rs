@@ -86,15 +86,21 @@ impl Files {
     /// not where there is no copy, its branch is at none, or it is damaged
     /// (`Error::Damaged`).
     pub(crate) fn usable(&self) -> Result<bool> {
+        Ok(self.reading()? == Reading::Usable)
+    }
+
+    /// Whether this copy can be read, is at no commit, or is damaged; an error
+    /// where the system fails to say (`Error::Other`).
+    pub(crate) fn reading(&self) -> Result<Reading> {
         let read = self.open().and_then(|opened| {
             let Some((repo, commit)) = opened else {
-                return Ok(false);
+                return Ok(Reading::AtNone);
             };
             let (tree, ..) = repo.commit(commit)?;
-            repo.tree(tree).map(|_| true)
+            repo.tree(tree).map(|_| Reading::Usable)
         });
         match read {
-            Err(Error::Damaged(_)) => Ok(false),
+            Err(Error::Damaged(_)) => Ok(Reading::Damaged),
             read => read,
         }
     }
@@ -112,6 +118,18 @@ impl Files {
         };
         Ok(commit.map(|commit| (repo, commit)))
     }
+}
+
+/// What a read of a copy's branch finds (`Files::reading`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// On a branch at a commit whose files can be read.
+    Usable,
+    /// No copy, or its branch at no commit: none there, or `HEAD` on a branch
+    /// that is not there.
+    AtNone,
+    /// Damaged: `HEAD` on no branch, or the commit or its files can't be read.
+    Damaged,
 }
 
 /// A commit's files matching a pattern, with their text, by path.

@@ -251,6 +251,51 @@ fn a_repositorys_copy_that_cant_be_read_is_damaged() {
     assert_eq!(state(&there), (SyncStateKind::Synced, 0, 0));
 }
 
+/// With no ref of a server's branch, a branch at a commit that is missing, or
+/// whose tree is, is `damaged` too: only a branch at no commit reads as an
+/// empty repository's fetch.
+#[test]
+fn a_damaged_commit_with_no_servers_ref_is_damaged() {
+    let server = Server::start();
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let breaks: [fn(&Path, &str) -> String; 2] = [
+        |_, missing| missing.to_string(),
+        |copy, missing| {
+            let commit =
+                format!("tree {missing}\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\nx\n");
+            let arguments = [
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--literally",
+                "--stdin",
+            ];
+            crate::testing::feed_git(copy, &arguments, commit.as_bytes())
+                .trim()
+                .to_string()
+        },
+    ];
+    for broken in breaks {
+        let (there, root) = fetched(&server.url());
+        let copy = root.path().join("copy");
+        for name in git(
+            &copy,
+            &["for-each-ref", "--format=%(refname)", "refs/remotes/origin"],
+        )
+        .lines()
+        {
+            git(&copy, &["update-ref", "-d", "--no-deref", name]);
+        }
+        assert!(!crate::repository::holds_a_servers_ref(&copy).unwrap());
+        let commit = broken(&copy, missing);
+        git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+        fs::create_dir_all(copy.join("refs/heads")).unwrap();
+        fs::write(copy.join("refs/heads/main"), format!("{commit}\n")).unwrap();
+        assert_eq!(state(&there), (SyncStateKind::Damaged, 0, 0));
+    }
+}
+
 /// Asked from a refresh's `Progress`, which is called while the refresh holds
 /// the copy (as a host drawing its icon might), it is an error, and does not
 /// wait for the refresh for ever.
