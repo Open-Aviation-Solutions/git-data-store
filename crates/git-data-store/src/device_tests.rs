@@ -661,3 +661,43 @@ fn a_take_over_a_copy_started_here_killed_once_it_is_replaced_leaves_the_reposit
     assert!(waiting.saves.is_empty() && waiting.disagreement.is_none());
     assert_eq!(beside(root.path()), ["copy"]);
 }
+
+/// A copy set aside part-way through a refresh, which could not be put back,
+/// stops a take allowed to replace a copy started here as it stops
+/// `refresh_if`, before anything is fetched: it is not taken for no copy, and
+/// is not removed by the copy fetched taking its place.
+#[test]
+fn a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start();
+    let root = tempdir().unwrap();
+    started_with_saves(root.path());
+    fs::rename(root.path().join("copy"), root.path().join("replaced")).unwrap();
+    let before = snapshot(root.path());
+    let writable = |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode));
+    writable(0o555).unwrap();
+    // As root, the directory is written all the same, and the copy put back.
+    let as_root = fs::write(root.path().join("probe"), "").is_ok();
+    let there = store(root.path(), &server.url());
+    let refused = there.refresh_if::<Error>(MAY_WRITE, |_| panic!("not asked"), &mut |_| {});
+    let replacing = there.refresh_if_replacing_started::<Error>(
+        MAY_WRITE,
+        |_| panic!("nothing was fetched to accept"),
+        &mut |_| {},
+    );
+    let after = snapshot(root.path());
+    writable(0o755).unwrap();
+    if as_root {
+        eprintln!("skipped: run as root, which can write any directory");
+        return;
+    }
+    let (refused, replacing) = (refused.unwrap_err(), replacing.unwrap_err());
+    assert!(refused.why().contains("set aside"), "{refused:?}");
+    assert_eq!(replacing.why(), refused.why());
+    assert_eq!(after, before);
+    // Once it can be put back, it is, as it was.
+    assert_eq!(
+        on_device(root.path()).copy_here().unwrap(),
+        CopyHere::Started
+    );
+}

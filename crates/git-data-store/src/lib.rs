@@ -918,8 +918,11 @@ impl GitStore {
     ) -> std::result::Result<(), E> {
         self.url()?;
         let _held = self.place.enter();
-        if !over_started {
-            self.not_started_here()?;
+        // What is here is asked either way: a copy set aside and not put
+        // back, or a disk that won't say, stops this as it does `refresh_if`.
+        match over_started {
+            true => drop(self.what_is_here()?),
+            false => self.not_started_here()?,
         }
         self.not_disconnecting()?;
         if self.is_usable() && self.update(token, on_progress)? {

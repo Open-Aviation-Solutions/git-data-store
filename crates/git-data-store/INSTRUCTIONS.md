@@ -359,9 +359,12 @@ Over a copy started here, it is called on a store whose settings name the reposi
 store has no settings of its own on the disk, so the host takes the repository's address
 into its settings in the same step, and reads the copy through a store with it from then on.
 
-- It skips `not_started_here`, and the copy is fetched apart (`clone_apart`), as another
-  repository's is: a copy started here has no address, so it is never the settings'
-  repository's to be brought up to date in place.
+- It skips `not_started_here`'s refusal, but still asks what is here first: a copy set aside
+  by a refresh and not put back, or a disk that won't say, stops it as it stops `refresh_if`,
+  before anything is fetched, so the copy set aside is never removed for the one fetched
+  (`a_copy_set_aside_and_not_put_back_stops_a_take_over_one_started_here`). The copy is fetched
+  apart (`clone_apart`), as another repository's is: a copy started here has no address, so it
+  is never the settings' repository's to be brought up to date in place.
 - `accept` is given the files fetched. **Only once it takes them** is the copy replaced
   (`replace`). A refusal (its error is the one answered), a repository with no commit, or a
   fetch that fails drops what was fetched (`drop_apart`), and **leaves the copy started here
