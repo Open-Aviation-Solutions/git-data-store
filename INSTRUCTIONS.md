@@ -219,12 +219,16 @@ page's release was tested with, so that cargo has one choice for each crate
   {total}` after each part, as well as `0 of {total}` as the push starts, so a host that shows
   progress sees more than one line for a connect, the last `{total} of {total}`. Nothing a host
   calls changed, and nothing it stores.
-- **0.8.0** (not released yet). **New**: `GitStore::sync_state`, answering `SyncState`: the
-  one state a host shows (`damaged`, `none`, `on_this_device`, `disagreement` with `why`,
-  `in_doubt`, `in_question`, `waiting` or `synced`, the first that holds), with the counts of
-  saves waiting and in question and the times last fetched and backed up beside it, read
-  under the place's lock in one go (git-data-store#50, for pilot-logbook#520). Nothing that
-  was there changed: `copy_here` and `waiting` answer as before, and nothing stored changed.
+- **0.8.0** (not released yet). **New**: `GitStore::refresh_if_replacing_started`, a take the
+  caller allows to replace a copy started on the device, only once `accept` has taken the
+  repository's copy fetched apart; a refusal or a failed fetch leaves the copy started here as
+  it was (git-data-store#49, for pilot-logbook#512). And `GitStore::sync_state`, answering
+  `SyncState`: the one state a host shows (`damaged`, `none`, `on_this_device`, `disagreement`
+  with `why`, `in_doubt`, `in_question`, `waiting` or `synced`, the first that holds), with the
+  counts of saves waiting and in question and the times last fetched and backed up beside it,
+  read under the place's lock in one go (git-data-store#50, for pilot-logbook#520). Nothing
+  that was there changed: `refresh` and `refresh_if` still refuse a copy started here,
+  `copy_here` and `waiting` answer as before, and nothing stored changed.
 
 ## Releasing
 

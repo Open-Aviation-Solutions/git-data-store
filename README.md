@@ -55,7 +55,10 @@ with a history of its own is refused (`Error::HasOtherHistory`), with nothing se
 disconnects a repository's copy (`GitStore::disconnect`), keeping its records and history as
 a copy started on the device, with nothing fetched or sent. A host asks what the copy here is
 (`GitStore::copy_here`: none, a repository's, one started on the device, or damaged), and not
-`holds_repository` with `exists`, to know what to open on. `0.8.0` answers the one sync
+`holds_repository` with `exists`, to know what to open on. `0.8.0` lets a person who started
+on the device use a repository's copy instead
+(`GitStore::refresh_if_replacing_started`): the copy started here is replaced only once the
+repository's is fetched and accepted, and kept as it was if not. It also answers the one sync
 state a host shows (`GitStore::sync_state`): what the copy here is and what waits, put
 together, with the counts and times beside it; `copy_here` and `waiting` give the detail.
 

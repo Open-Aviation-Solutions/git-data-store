@@ -883,15 +883,59 @@ impl GitStore {
     ///
     /// Everything else asked of this directory waits until `accept` answers,
     /// so it must ask nothing of a store itself.
+    ///
+    /// Refused where the copy here was started on the device: its history
+    /// would be lost. `refresh_if_replacing_started` is the take that the
+    /// caller allows to replace it.
     pub fn refresh_if<E: From<Error>>(
         &self,
         token: &str,
         accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
         on_progress: Progress,
     ) -> std::result::Result<(), E> {
+        self.take_if(token, accept, on_progress, false)
+    }
+
+    /// `refresh_if`, allowed to replace a copy started on the device
+    /// (git-data-store#49): the person chose to use the repository's on this
+    /// device instead. Over any other copy, or none, it is `refresh_if`.
+    ///
+    /// Over a copy started here, the repository's is fetched apart, as for
+    /// another repository's copy, and put in its place only once `accept`
+    /// takes it. A refusal, a repository with no commit, or a fetch that
+    /// fails drops what was fetched, and leaves the copy started here as it
+    /// was, its saves and history with it. Once it is replaced, its history is
+    /// gone: nothing of it is sent, and nothing waits. The settings name the
+    /// repository taken; from then on the copy is that repository's, read
+    /// through a store whose settings name it.
+    pub fn refresh_if_replacing_started<E: From<Error>>(
+        &self,
+        token: &str,
+        accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
+        on_progress: Progress,
+    ) -> std::result::Result<(), E> {
+        self.take_if(token, accept, on_progress, true)
+    }
+
+    /// `refresh_if`, and with `over_started`, over a copy started here too.
+    /// Such a copy is never of the settings' repository (it has no address),
+    /// so it is fetched apart; and it keeps no `waiting.json`, so `replace`
+    /// starts from none waiting.
+    fn take_if<E: From<Error>>(
+        &self,
+        token: &str,
+        accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
+        on_progress: Progress,
+        over_started: bool,
+    ) -> std::result::Result<(), E> {
         self.url()?;
         let _held = self.place.enter();
-        self.not_started_here()?;
+        // What is here is asked either way: a copy set aside and not put
+        // back, or a disk that won't say, stops this as it does `refresh_if`.
+        match over_started {
+            true => drop(self.what_is_here()?),
+            false => self.not_started_here()?,
+        }
         self.not_disconnecting()?;
         if self.is_usable() && self.update(token, on_progress)? {
             return accept(&self.files());
