@@ -29,6 +29,7 @@ pub mod sign_in;
 mod sync_state;
 mod three_way;
 mod transport;
+mod undoes;
 mod waiting;
 
 #[cfg(test)]
@@ -49,6 +50,8 @@ mod sync_state_tests;
 mod testing;
 #[cfg(test)]
 mod transport_tests;
+#[cfg(test)]
+mod undoes_tests;
 
 use std::collections::BTreeSet;
 use std::fs;

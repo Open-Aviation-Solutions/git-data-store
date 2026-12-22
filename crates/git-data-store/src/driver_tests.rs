@@ -825,9 +825,12 @@ fn a_save_read_before_a_change_is_asked_about_on_arrival_with_nothing_kept() {
 /// Two logs put in question and a correction of the first: the correction
 /// depends on the log that wrote its record, not on the nearest before it.
 /// Answered in its place, the log is kept, made from the intent it replaces,
-/// and the correction that depended on it is released and kept after it. The
-/// saves stay in the order they were tried, the tip's: those on the branch,
-/// the answer, then each tried after it.
+/// and the correction that depended on it is released, and tried after it: as
+/// it would change what the answer wrote, it is asked about over it, and
+/// depends on none (git-data-store#69; until then it was kept). The other log,
+/// which changes nothing the answer wrote, is kept, once its own caution is
+/// gone. The saves stay in the order they were tried, the tip's: those on the
+/// branch, the answer, then each tried after it.
 #[test]
 fn a_save_in_question_answered_releases_the_one_that_depended_on_it() {
     let server = Server::start();
@@ -856,23 +859,35 @@ fn a_save_in_question_answered_releases_the_one_that_depended_on_it() {
         intent["confirmed"] = json!(true);
         intent.to_string()
     };
+    let app = Logbook {
+        cautions: BTreeSet::from(["f1"]),
+        ..Default::default()
+    };
     let put = store.in_place_of(None, &logged, Some(&shown), confirmed, &app);
     let put = put.unwrap();
     assert_eq!(replaced.into_inner(), log("f1", 1).to_string());
     let Saved::Kept { save: answer, .. } = put.saved.clone() else {
         panic!("{put:?}");
     };
-    let [InQuestion { save, .. }] = &put.in_question[..] else {
+    let [InQuestion { save, question }] = &put.in_question[..] else {
         panic!("{put:?}");
     };
-    assert_eq!(save, &other);
-    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+    assert_eq!((save, question.kind), (&corrected, QuestionKind::Clash));
+    let [field] = &question.fields[..] else {
+        panic!("{question:?}");
+    };
+    assert_eq!(
+        (&field.asked, &field.now),
+        (&Some(json!(2)), &Some(json!(1)))
+    );
+    assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
+    assert_eq!(landings(&store, "f2"), Some(json!({ "landings": 5 })));
     assert_eq!(
         waiting(&store),
         [
             (answer, true, false, None),
-            (other, false, true, None),
-            (corrected, true, false, None),
+            (other, true, false, None),
+            (corrected, false, true, None),
         ]
     );
 }
@@ -1822,13 +1837,18 @@ fn an_answer_stopped_at_each_step_leaves_it_whole() {
         let server = Server::start();
         let (store, _root) = fetched(&server.url());
         let logged = kept(&store, log("f1", 1));
-        let corrected = kept(&store, correct("f1", 2));
+        let other = kept(&store, log("f2", 2));
         Server::move_on(&server.repo());
+        let app = Logbook {
+            cautions: BTreeSet::from(["f1", "f2"]),
+            ..Default::default()
+        };
+        store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
+        // Released by the answer, so that it makes two commits.
         let app = Logbook {
             cautions: BTreeSet::from(["f1"]),
             ..Default::default()
         };
-        store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &app).unwrap();
         let shown = store.commit().unwrap();
         let confirm = |intent: &str| {
             let mut intent: Value = serde_json::from_str(intent).unwrap();
@@ -1853,9 +1873,10 @@ fn an_answer_stopped_at_each_step_leaves_it_whole() {
             let put = store.in_place_of(None, &logged, Some(&shown), confirm, &app);
             assert!(matches!(put.unwrap().saved, Saved::Kept { .. }), "{point}");
         }
-        assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 2 })));
+        assert_eq!(landings(&store, "f1"), Some(json!({ "landings": 1 })));
+        assert_eq!(landings(&store, "f2"), Some(json!({ "landings": 2 })));
         let last = waiting(&store).pop().unwrap();
-        assert_eq!(last, (corrected, true, false, None), "{point}");
+        assert_eq!(last, (other, true, false, None), "{point}");
     }
 }
 

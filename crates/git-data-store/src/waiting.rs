@@ -163,6 +163,55 @@ pub(crate) struct Entry {
     /// answers. False where it is not there.
     #[serde(default)]
     pub not_all_noted: bool,
+    /// The answers given while it waited, oldest first: what they wrote, it
+    /// is not to change unasked (`undoes`, git-data-store#69). None of a save
+    /// made since, and none noted by 0.9.0.
+    #[serde(default)]
+    pub answers: Vec<Answer>,
+}
+
+/// An answer given in another's place while a save waited, as noted on that
+/// save.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Answer {
+    /// The commits whose changes the answer settled: those that carried the
+    /// save it answered, oldest first, as what it asks may be there already,
+    /// and its own, if it made one.
+    pub wrote: Vec<String>,
+    /// The commit the branch was at once it was given: the answer's own, if
+    /// it made one.
+    pub at: String,
+    /// For a save that was on the branch when it was given, the saves that
+    /// put there after it what the answer settled, by their ids: the answer
+    /// itself among them, if it made a commit. While all of those are still to
+    /// be tried after the save, it comes before the answer, which was given
+    /// over it.
+    pub after: Vec<String>,
+}
+
+impl Entry {
+    /// Every commit that has carried it, or the save it answered, oldest
+    /// first.
+    pub fn carried(&self) -> Vec<String> {
+        [self.answered.as_slice(), &self.commits].concat()
+    }
+
+    /// The answers that would be written over by this save where it is tried
+    /// before the saves `to_come`.
+    pub fn standing(&self, to_come: &[String]) -> Vec<&Answer> {
+        let before = |answer: &Answer| {
+            !answer.after.is_empty() && answer.after.iter().all(|save| to_come.contains(save))
+        };
+        let answers = self.answers.iter();
+        answers.filter(|answer| !before(answer)).collect()
+    }
+
+    /// Take out the answers that one of these commits carried, or the save
+    /// answered: dropped, or answered again.
+    pub fn forget(&mut self, commits: &[String]) {
+        self.answers
+            .retain(|answer| !answer.wrote.iter().any(|commit| commits.contains(commit)));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
