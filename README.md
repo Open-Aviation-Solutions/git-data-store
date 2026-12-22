@@ -33,7 +33,7 @@ With the optional feature `sign-in`, which is off by default and brings no
 dependency, the crate also signs a person in to the server that holds the
 repository, by the device flow (`sign_in::SignIn`), and asks GitHub what the
 sign-in reaches: the account, and the repositories its GitHub App is installed
-on (`sign_in::github`). Not released yet.
+on (`sign_in::github`).
 
 Until `1.0` a breaking release is a minor version, so take it by a caret
 range, as
@@ -68,7 +68,7 @@ repository's is fetched and accepted, and kept as it was if not. It also answers
 state a host shows (`GitStore::sync_state`): what the copy here is and what waits, put
 together, with the counts and times beside it; `copy_here` and `waiting` give the detail.
 
-Not released yet (the next minor version, as it is breaking): each refusal of
+In `0.9.0`, which is breaking, each refusal of
 `GitStore::disconnect` is a kind of `Error` of its own, so that an application words each
 without the store's words: `SavesNotInHistory` and `Damaged` as before, and
 `CommitNotHere`, `Disagreement`, `InDoubt`, `NotOnServersBranch`, `OtherRepository` and
@@ -77,6 +77,8 @@ changed, the error `disconnect` would answer, or none, by the same checks. A fai
 system's over the copy (a full disk, a directory that can't be written) is `Error::Disk`
 wherever it is met, not `Other`, which stays for what is none of the kinds. A disagreement
 and a push in doubt are `Disagreement` and `InDoubt` wherever a call is refused for them.
+
+`0.10.0` adds the optional feature `sign-in`, and changes nothing without it.
 
 ## Reporting a problem, and contributing
 
