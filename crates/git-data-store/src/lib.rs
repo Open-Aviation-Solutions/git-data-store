@@ -499,7 +499,13 @@ impl GitStore {
             }
             step("connect: pushed");
         }
-        // The server has the history. The journal is the step that shows:
+        // The server has the history. Whose the copy is is noted first, over
+        // any note left of another repository (0.9's `disconnect` leaves it):
+        // in a copy started here it says nothing, so this can stop anywhere.
+        self.note_keeps_saves(&self.place.copy)?;
+        fs::File::open(self.place.copy.join(KEEPS_SAVES))?.sync_all()?;
+        step("connect: whose it is noted");
+        // The journal is the step that shows:
         // from it on, the copy is the repository's (`copy_here`).
         let mut record = Record::read(&self.place.waiting, url)?;
         record.fetched = Some(waiting::now());
@@ -929,6 +935,9 @@ impl GitStore {
     /// Over any other copy, or none, it is `refresh`: a sound copy is brought
     /// up to date where it is, and one started on the device is refused.
     ///
+    /// It also reads what the saves waiting need, which `refresh` does not, so
+    /// that it replaces a copy whose damage only `replay_apart` met.
+    ///
     /// The saves waiting are kept. A copy that is replaced takes their commits
     /// with it: those the server has were sent, and the others are then to be
     /// tried, so replay them at once (`replay_apart`). Any other commit that
@@ -1073,6 +1082,9 @@ impl GitStore {
         self.not_disconnecting()?;
         let in_place = self.look_over(self.url()?).and_then(|usable| {
             if usable {
+                if may == May::Damaged {
+                    self.read_for_the_saves()?;
+                }
                 self.update(token, on_progress)?;
             }
             Ok(usable)
@@ -1084,6 +1096,28 @@ impl GitStore {
             }
             told => told,
         }
+    }
+
+    /// Read what the saves waiting need of the copy here: what a send takes of
+    /// their commits, and what a replay gives the application, the files each
+    /// was read at and those shown. A replay is stopped by damage in any of
+    /// them, which a refresh reads only where the server's commit has it too.
+    /// So it is looked for where a replacement is allowed, or the refresh would
+    /// find the copy sound, and the replay be stopped again, for ever.
+    fn read_for_the_saves(&self) -> Result<()> {
+        let repo = Repository::open(&self.place.copy)?;
+        let saves = self.saves(&repo)?;
+        save::sent_with(&repo, &saves.chain)?;
+        let read_at = saves.record.saves.iter();
+        let read_at = read_at.filter_map(|save| commit_id(save.read_at.as_deref()?));
+        let commits: BTreeSet<_> = read_at.chain(saves.chain.last().copied()).collect();
+        for commit in commits {
+            // One not here went with a copy replaced.
+            if repo.has_commit(commit)? {
+                files::read(&repo, commit, "**")?;
+            }
+        }
+        Ok(())
     }
 
     /// Look over the copy here, as far as can be with nothing fetched, for
@@ -1639,8 +1673,8 @@ impl GitStore {
 
     /// Which repository the copy here was noted to be of when it was made,
     /// beside what its configuration says: in the copy itself, or for one made
-    /// by a store that noted it nowhere there (before 0.10.0, or by a
-    /// `connect`), in `waiting.json`. None where neither says.
+    /// by a store that noted it nowhere there (before 0.10.0), in
+    /// `waiting.json`. None where neither says.
     fn noted_repository(&self) -> Option<String> {
         let noted = fs::read_to_string(self.place.copy.join(KEEPS_SAVES)).ok();
         noted

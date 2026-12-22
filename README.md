@@ -87,7 +87,10 @@ it was.
   where the note of them is lost too: say so, and never that nothing waits), then call
   `refresh_replacing_damaged`, or `refresh_if_replacing_damaged` where you called
   `refresh_if`. Then `replay_apart`, as after any copy replaced: the saves waiting are to be
-  tried.
+  tried. Allowed once is enough, whether a refresh or a replay met the damage. A replay can
+  meet damage that `refresh` and `sync_state` don't tell, in what the saves waiting need, so
+  handle its refusal too; and where your `Replay` answers `Failed` because a read of the files it
+  was given was `Error::Damaged`, the way out of that `ReplayFailed` is the same.
 - **`Error::Damaged(why)` is `Error::Damaged { readable, why }`.** `readable` is
   `Some` in those refusals and in `disconnect`'s and `may_disconnect`'s, with a `Readable`:
   `All` of the files, `Part` of them, or `Nothing`. It is `None` from any other call.

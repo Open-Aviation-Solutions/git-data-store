@@ -287,7 +287,8 @@ request is not held besides.
 `copy_here` says so: a push refused, cut off part-way, or in doubt, of any part, changes
 nothing here, and connecting again asks the refs and ends in one of the cases above (a push
 that landed is the second, with what comes after it to send, or nothing). **Once it is taken, the copy is made the repository's**, as a clone would
-have left it, in a journaled write (`Writer::Connect`):
+have left it. Whose it is is noted in `keeps-saves` first, which says nothing in a copy started
+here, so a stop there changes nothing; then a journaled write (`Writer::Connect`):
 
 1. `waiting.json`, with nothing waiting, `fetched` and `backed_up` now, and the journal. **This
    is the step that shows**: from it on, the copy is a repository's (`copy_here`), and before
@@ -473,7 +474,18 @@ does not say it.
   allowance is the other's (`May`). The repository is fetched again beside the copy and put in
   its place whole, so where the server is not reached, has no commit, or `accept` refuses, the
   damaged copy is there as it was. The saves waiting are kept, to be replayed at once. A copy
-  that is sound is brought up to date where it is.
+  that is sound is brought up to date where it is
+  (`a_sound_copy_with_saves_waiting_is_not_replaced_though_it_is_allowed`).
+- **Allowed, it also reads what the saves waiting need** (`read_for_the_saves`): what a send
+  takes of their commits, and the files each was read at and those shown, which a replay gives
+  the application. A replay can be stopped by damage there that a refresh doesn't read, as
+  where it settles a push in doubt (refused, with no note left), or where the application's read
+  fails (`ReplayFailed`). Without this, the refresh allowed would find the copy sound, and the
+  replay be stopped again, for ever. So one allowance ends it, whatever is damaged
+  (`a_replacement_allowed_once_mends_whatever_a_refresh_or_a_replay_refuses`: add any new kind
+  of damage there). **`refresh` and `sync_state` don't look for it**: where the server's branch
+  has moved on, a replay builds the save again without what is lost, and sends it with nothing
+  replaced, which a refresh that refused would stop; and `sync_state` reads no file.
 - **What is damaged, before a fetch** (`look_over`, which `sync_state` and `disconnect` ask
   too): the note a save left; a branch or `HEAD` that can't be read, or whose commit can't; a
   branch at no commit where anything shows that there was one, a ref, `packed-refs`, an object,
@@ -489,15 +501,20 @@ does not say it.
   note says otherwise. **The note is in the copy itself**, in `keeps-saves`, as its address on
   a line, written before the copy is put in place, so that it is never behind it, whatever a
   kill or the disk leaves of `waiting.json` (`a_copy_replaced_and_not_noted_is_not_damaged`). A
-  copy fetched before 0.10.0, or connected, has it empty, and `waiting.json` is asked instead;
-  `disconnect` empties it.
+  copy fetched before 0.10.0 has it empty, and `waiting.json` is asked instead. `connect`
+  writes it, over any there, before its journal, and `disconnect` empties it (0.9's leaves it:
+  `a_copy_connected_over_another_repositorys_note_is_not_damaged`).
 - **A connect or disconnect stopped part-way is not damage**, and keeps its own errors
   (`a_connect_or_disconnect_stopped_part_way_is_not_damage`).
 - **A history the server has only a part of** (a shallow repository) is no damage: it says
   where its history ends as it says its refs, and which of those commits are here without their
   parents is noted in the copy's `shallow`, as git does (`Repository::note_ends`).
   `Repository::commit` answers none behind them, and a commit missing anywhere else is still
-  damage (`a_copy_of_a_history_the_server_has_only_a_part_of_is_not_damaged`).
+  damage (`a_copy_of_a_history_the_server_has_only_a_part_of_is_not_damaged`). **Known, and
+  left**: a fetch doesn't tell the server where the copy's history ends. So a server that had
+  only a part of its history, then got the rest and was repacked with a bitmap, can leave out
+  objects it takes to be here, and a sound copy is refused as damaged; a replacement allowed
+  mends it. GitHub serves no such repository.
 - **A damaged copy is never answered as nothing waiting.** Where it can't be read, or can't be
   told whose it is, and `waiting.json` names no save or is gone, `waiting` answers the
   disagreement that it can't be told whether any was kept in it, and `sync_state` is `damaged`

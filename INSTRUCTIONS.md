@@ -252,8 +252,8 @@ page's release was tested with, so that cargo has one choice for each crate
   log. `Error::Damaged` is `{ readable, why }`: in such a refusal, and `disconnect`'s,
   `readable` is how much `read` still answers (`Readable`: `All`, `Part` or `Nothing`).
   **New**: `GitStore::refresh_replacing_damaged` and `GitStore::refresh_if_replacing_damaged`,
-  which allow it for one call. **Also damaged now**, where it was another repository's copy, or
-  an empty one's: a copy whose configuration is damaged and doesn't say whose it is, one that
+  which allow it for one call, and mend what a replay of the saves waiting met too. **Also
+  damaged now**, where it was another repository's copy, or an empty one's: a copy whose configuration is damaged and doesn't say whose it is, one that
   lost its branch and the server's ref while its objects are here, and another repository's
   copy that is itself damaged. `sync_state` answers `damaged` for the first two, and for a copy
   a save found damaged; `waiting` answers the saves waiting over one that doesn't say whose it
@@ -262,7 +262,9 @@ page's release was tested with, so that cargo has one choice for each crate
   `OtherRepository`. A copy the system won't read is `Error::Disk` from a refresh, and not
   replaced. `copy_here` is unchanged. Stored beside what was: `keeps-saves` holds the address
   of a copy fetched, and `shallow` in the copy says where the history of a server that has only
-  a part of it ends; nothing is migrated, and 0.9 reads the copy as before. **What a caller
+  a part of it ends; nothing is migrated, and 0.9 reads the copy as before. **Known**: a
+  server that had only a part of its history, got the rest and was repacked with a bitmap can
+  have a sound copy refused as damaged; a replacement allowed mends it. **What a caller
   moving from 0.9 does** is in the [README](README.md#moving-from-09-to-010).
 
 ## Releasing

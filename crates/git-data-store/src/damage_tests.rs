@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
 
 use tempfile::{tempdir, TempDir};
 
@@ -197,12 +198,18 @@ fn kept() -> crate::Changeset {
     writes(&[("kept.json", "{}")])
 }
 
-/// The use case of the save `prepared` keeps.
+/// The use case of the save `prepared` keeps, which reads every file it is
+/// given, as an application's does.
 struct Kept;
 
 impl Replay for Kept {
-    fn replay(&self, intent: &str, _: Option<&Files>, _: &Files) -> Replayed {
+    fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
         assert_eq!(intent, "kept");
+        for files in was.into_iter().chain([now]) {
+            if let Err(error) = files.read(EVERY) {
+                return Replayed::Failed(error.to_string());
+            }
+        }
         Replayed::Keep {
             changeset: kept(),
             message: "Kept".to_string(),
@@ -626,6 +633,149 @@ fn a_replay_in_doubt_that_meets_damage_leaves_the_copy_as_it_was() {
         "{refused:?}"
     );
     assert_eq!(snapshot(root.path()), before);
+
+    // As the README says: allowed, then replayed, and the save is sent.
+    store
+        .refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+        .unwrap();
+    assert_eq!(kept_here(&store), [false]);
+    let replayed = store.replay_apart(MAY_WRITE, 3, &Kept).unwrap();
+    assert_eq!(replayed.not_sent, None);
+    assert_eq!(git(&server.repo(), &["show", "main:kept.json"]), "{}");
+    assert_eq!(store.sync_state().unwrap().state, SyncStateKind::Synced);
+}
+
+/// Whether each save waiting is a commit here.
+fn kept_here(store: &GitStore) -> Vec<bool> {
+    let saves = store.waiting().unwrap().saves;
+    saves.iter().map(|save| save.committed).collect()
+}
+
+/// A sound copy is not replaced where it is allowed: its saves are commits
+/// here still.
+#[test]
+fn a_sound_copy_with_saves_waiting_is_not_replaced_though_it_is_allowed() {
+    for in_doubt in [false, true] {
+        let server = Server::start();
+        let (store, _root) = waiting_and(in_doubt, &server);
+        Server::change(&server.repo(), &[("sent.json", "third")]);
+        store
+            .refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+            .unwrap();
+        assert_eq!(kept_here(&store), [true], "{in_doubt}");
+    }
+}
+
+type Damage = fn(&Path);
+
+/// What a push of the save waiting came to, before the copy was damaged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pushed {
+    Not,
+    CutOff,
+    /// Taken by the server, which hung up before it said so.
+    Unanswered,
+}
+
+/// Damage to what the save waiting needs, which nothing else may read.
+const OF_THE_SAVE: [(&str, Damage); 7] = [
+    ("the save's record gone", |root| {
+        remove(root, &of_the_copy(root, "main:kept.json"))
+    }),
+    ("the save's record emptied", |root| {
+        fs::remove_file(root.join(of_the_copy(root, "main:kept.json"))).unwrap();
+        fs::write(root.join(of_the_copy(root, "main:kept.json")), "").unwrap();
+    }),
+    ("the save's directory gone", |root| {
+        remove(root, &of_the_copy(root, "main^{tree}"))
+    }),
+    ("the save's commit gone", |root| {
+        remove(root, &of_the_copy(root, "main"))
+    }),
+    ("the directory it was made on gone", |root| {
+        remove(root, &of_the_copy(root, "main^^{tree}"))
+    }),
+    ("the commit it was made on gone", |root| {
+        remove(root, &of_the_copy(root, "main^"))
+    }),
+    ("the server's ref emptied", |root| {
+        fs::write(root.join("copy/refs/remotes/origin/main"), "").unwrap()
+    }),
+];
+
+fn of_the_copy(root: &Path, name: &str) -> String {
+    object(&git(&root.join("copy"), &["rev-parse", name]))
+}
+
+/// What an application does, whatever is damaged: refresh and replay, and
+/// where either is refused, or a replay fails at what it reads, allow a
+/// replacement, once. Then neither is refused again, the save is on the
+/// server once, and the copy is synced. Every way that does not end so is
+/// told.
+#[test]
+fn a_replacement_allowed_once_mends_whatever_a_refresh_or_a_replay_refuses() {
+    let damages = CASES.iter().map(|case| (case.what, case.damage));
+    let mut refused_again = Vec::new();
+    for (what, damage) in damages.chain(OF_THE_SAVE) {
+        thread::scope(|scope| {
+            let mut ways = Vec::new();
+            for pushed in [Pushed::Not, Pushed::CutOff, Pushed::Unanswered] {
+                // The server's branch where it was, or moved on by a change
+                // to the record that was there when the save was made.
+                for moved in [false, true] {
+                    let named = format!("{what}, {pushed:?}, {moved}");
+                    ways.push(scope.spawn(move || mended_once(damage, pushed, moved, &named)));
+                }
+            }
+            for way in ways {
+                refused_again.extend(way.join().unwrap().err());
+            }
+        });
+    }
+    assert!(refused_again.is_empty(), "{refused_again:#?}");
+}
+
+fn mended_once(damage: fn(&Path), pushed: Pushed, moved: bool, named: &str) -> Result<(), String> {
+    let server = Server::start();
+    let (store, root) = prepared(&server, true);
+    match pushed {
+        Pushed::Not => {}
+        Pushed::CutOff => server.before_next_push(|| false),
+        Pushed::Unanswered => server.take_next_push_unanswered(),
+    }
+    if pushed != Pushed::Not {
+        store.send(MAY_WRITE).unwrap_err();
+        assert!(store.waiting().unwrap().in_doubt, "{named}");
+    }
+    damage(root.path());
+    // With the note of it gone, a save not sent is lost.
+    let noted = root.path().join("waiting.json").exists();
+    if moved {
+        Server::change(&server.repo(), &[("sent.json", "third")]);
+    }
+    let gone_on = || {
+        refresh(&store)?;
+        let replayed = store.replay_apart(MAY_WRITE, 3, &Kept)?;
+        replayed.not_sent.map_or(Ok(()), Err)
+    };
+    if let Err(refused) = gone_on() {
+        assert!(
+            matches!(refused, Error::Damaged { .. } | Error::ReplayFailed { .. }),
+            "{named}: {refused:?}"
+        );
+        store
+            .refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+            .unwrap();
+        gone_on().map_err(|again| format!("{named}: {again:?}"))?;
+    }
+    let sent = git(&server.repo(), &["log", "--format=%s", "main"]);
+    let sent = sent.lines().filter(|line| *line == "Kept").count();
+    let expected = usize::from(noted || pushed == Pushed::Unanswered);
+    assert_eq!(sent, expected, "{named}");
+    let state = store.sync_state().unwrap().state;
+    assert_eq!(state, SyncStateKind::Synced, "{named}");
+    assert_eq!(store.commit().unwrap(), server.head(), "{named}");
+    Ok(())
 }
 
 /// Replace the copy here by a refresh, with `waiting.json` left as it is just
@@ -656,6 +806,50 @@ fn a_copy_replaced_and_not_noted_is_not_damaged() {
             let there = store(root, &next.url());
             refresh(&there).unwrap();
             assert_eq!(there.commit().unwrap(), next.head());
+            assert_eq!(there.sync_state().unwrap().state, SyncStateKind::Synced);
+        }
+    }
+}
+
+/// A copy connected notes whose it is in place of what was there, as 0.9's
+/// disconnect leaves the note of the repository it was of: so it is sound
+/// whichever repository is asked for next, wherever the connect was stopped.
+#[test]
+fn a_copy_connected_over_another_repositorys_note_is_not_damaged() {
+    let points = [
+        None,
+        Some("connect: pushed"),
+        Some("connect: whose it is noted"),
+        Some("connect: journal written"),
+        Some("connect: address written"),
+        Some("connect: origin moved"),
+    ];
+    for point in points {
+        for next in 0..3 {
+            let (first, second, third) = (Server::start(), Server::start(), Server::start());
+            let (there, root) = fetched(&first.url());
+            let note = root.path().join("copy").join(crate::KEEPS_SAVES);
+            let noted = fs::read(&note).unwrap();
+            there.disconnect().unwrap();
+            fs::write(&note, noted).unwrap();
+
+            let (url, repo) = empty(&second);
+            let there = store(root.path(), &url);
+            let connect = || there.connect(MAY_WRITE, &mut |_| {});
+            if let Some(point) = point {
+                stopped_at(point, connect);
+            }
+            connect().unwrap();
+            let next = [
+                (first.url(), first.repo()),
+                (url.clone(), repo),
+                (third.url(), third.repo()),
+            ][next]
+                .clone();
+            let there = store(root.path(), &next.0);
+            refresh(&there).unwrap();
+            let head = git(&next.1, &["rev-parse", "main"]);
+            assert_eq!(there.commit().unwrap(), head, "{point:?}");
             assert_eq!(there.sync_state().unwrap().state, SyncStateKind::Synced);
         }
     }
