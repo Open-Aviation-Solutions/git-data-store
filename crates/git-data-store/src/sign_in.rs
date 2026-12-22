@@ -184,7 +184,8 @@ pub struct SignedIn {
 pub struct DeviceCode {
     /// What the person enters.
     pub user_code: String,
-    /// Where they enter it.
+    /// Where they enter it: `https://`, but on this machine itself. It may hold
+    /// the code too.
     pub verification_uri: String,
     /// When the code stops working, in milliseconds since 1970.
     pub expires_at: i64,
@@ -226,7 +227,6 @@ impl DeviceCode {
 impl fmt::Debug for DeviceCode {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("DeviceCode")
-            .field("verification_uri", &self.verification_uri)
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }

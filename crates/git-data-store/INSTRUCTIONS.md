@@ -971,7 +971,9 @@ is kept.
   tested with a secret wherever the answer has room for one (`failures_that_repeat_a_secret`),
   with all that is logged listened to: put a new kind of failure there.
 - **No redirect is followed**, not even within the server, and `http://` goes to this machine
-  alone (`transport.rs`, `checked` and `post_form`).
+  alone (`transport.rs`, `checked` and `post_form`). The address the server says to enter the
+  code at is held to the same, as a page may open it, and no `Debug` shows it, as it may hold
+  the code.
 - **A wait is made of steps.** `step` asks the server at most once in its interval, so a page
   can ask in turns; `wait` is steps with pauses. Once `DeviceCode::stop` answers, nobody is
   signed in by that code, even by a poll under way: the sign-in is kept, and the stop made,

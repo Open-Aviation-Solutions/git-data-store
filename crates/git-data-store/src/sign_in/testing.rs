@@ -22,6 +22,8 @@ use super::*;
 pub const SECRET: &str = "hush-";
 pub const HOUR: i64 = 60 * 60 * 1000;
 pub const REPOSITORY: &str = "https://example.test/amelia/logbook.git";
+/// Where the code is entered, which a server may give with the code in it.
+pub const WHERE: &str = "https://example.test/device?user_code=hush-WDJB-MJHT";
 
 /// What the server does with one request: `first`, and then answers, or hangs
 /// up without a word.
@@ -77,7 +79,7 @@ pub fn code_every(interval: Value) -> Answer {
     says(json!({
         "device_code": "hush-device",
         "user_code": "hush-WDJB-MJHT",
-        "verification_uri": "https://example.test/device",
+        "verification_uri": WHERE,
         "expires_in": 900,
         "interval": interval,
     }))

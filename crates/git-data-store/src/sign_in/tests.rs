@@ -39,7 +39,7 @@ fn signing_in_polls_until_the_code_is_entered_slowing_down_when_told_to() {
 
     let code = sign_in.begin().unwrap();
     assert_eq!(code.user_code, "hush-WDJB-MJHT");
-    assert_eq!(code.verification_uri, "https://example.test/device");
+    assert_eq!(code.verification_uri, WHERE);
     assert_eq!(code.expires_at, clock.now() + 900_000);
     let mut told = Vec::new();
     sign_in
@@ -351,16 +351,48 @@ fn a_sign_out_the_keep_would_not_make_is_said_and_is_one_here() {
     assert_eq!(keep.inner.load(), Ok(None));
 }
 
-/// Neither to another server nor within this one.
+/// A page may open it as it is.
+#[test]
+fn a_code_is_entered_over_https_or_on_this_machine_and_nowhere_else() {
+    let begun = |address: &str| {
+        let answer = says(json!({
+            "device_code": "hush-device",
+            "user_code": "hush-WDJB-MJHT",
+            "verification_uri": address,
+            "expires_in": 900,
+        }));
+        Fake::start([answer])
+            .sign_in(KeptInMemory::default(), &clock())
+            .begin()
+    };
+    for address in [WHERE, "http://localhost:8080/device", "http://127.0.0.1/a"] {
+        assert_eq!(begun(address).unwrap().verification_uri, address);
+    }
+    for address in [
+        "javascript:alert('hush-')",
+        "http://example.test/hush-device",
+        "file:///hush-device",
+        "https://user:hush-password@example.test/device",
+        "hush-not an address",
+    ] {
+        let error = begun(address).unwrap_err();
+        assert!(matches!(error, SignInError::Other(_)), "{error:?}");
+        shows_no_secret(address, &error);
+    }
+}
+
+/// Neither to another server nor within this one: one request is sent each time.
 #[test]
 fn no_redirect_is_followed() {
     let (port, heard) = thief();
     for code_is in [301, 302, 303, 307, 308] {
         let fake = Fake::start([]);
-        for to in [port, fake.port] {
+        let elsewhere = format!("http://localhost:{port}");
+        let within = format!("http://127.0.0.1:{}", fake.port);
+        for to in [elsewhere, within, String::new()] {
             let redirect = || {
                 raw(&format!(
-                    "HTTP/1.1 {code_is} Moved\r\nLocation: http://localhost:{to}/token\r\n\
+                    "HTTP/1.1 {code_is} Moved\r\nLocation: {to}/token\r\n\
                      Content-Length: 0\r\nConnection: close\r\n\r\n"
                 ))
             };
