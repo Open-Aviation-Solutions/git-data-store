@@ -63,11 +63,33 @@ fn installed(account: &str, names: &[&str]) -> Installation {
     }
 }
 
-/// A 403 with one more header.
+/// A 403 of GitHub's with one more header.
 fn forbidden(header: &str) -> Answer {
+    let body = "{\"message\": \"Forbidden\"}";
+    let length = body.len();
     raw(&format!(
-        "HTTP/1.1 403 Forbidden\r\n{header}\r\nContent-Length: 2\r\n\r\n{{}}"
+        "HTTP/1.1 403 Forbidden\r\n{header}\r\nContent-Length: {length}\r\n\r\n{body}"
     ))
+}
+
+/// Every way GitHub says that it was asked too often, of those it documents or
+/// did.
+fn limits() -> Vec<Answer> {
+    let mut limits = vec![
+        status(429, ""),
+        forbidden("X-RateLimit-Remaining: 0"),
+        forbidden("Retry-After: 60"),
+    ];
+    let guide = "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api";
+    for said in [
+        json!({ "message": "You have exceeded a secondary rate limit" }),
+        json!({ "message": "Secondary Rate Limit exceeded" }),
+        json!({ "message": "You have triggered an abuse detection mechanism" }),
+        json!({ "message": "Slow down", "documentation_url": guide }),
+    ] {
+        limits.push(status(403, &said.to_string()));
+    }
+    limits
 }
 
 fn paths(fake: &Fake) -> Vec<String> {
@@ -198,7 +220,9 @@ fn an_installation_github_refuses_to_list_hides_no_other() {
             unreadable("part"),
             installed("amelia", &["amelia/my-flying"]),
         ];
-        assert_eq!(api(&fake).installations(&token()), Ok(expected), "{n}");
+        let found = api(&fake).installations(&token());
+        assert!(!format!("{found:?}").contains(SECRET), "{found:?}");
+        assert_eq!(found, Ok(expected), "{n}");
 
         // Of the installations themselves, it leaves nothing to answer.
         let error = api(&Fake::start([refusal()])).installations(&token());
@@ -210,18 +234,42 @@ fn an_installation_github_refuses_to_list_hides_no_other() {
 /// installation's.
 #[test]
 fn a_limit_as_an_installation_is_read_fails_the_call() {
-    for limit in [
-        status(429, ""),
-        forbidden("X-RateLimit-Remaining: 0"),
-        forbidden("Retry-After: 60"),
-        status(
-            403,
-            "{\"message\": \"You have exceeded a secondary rate limit\"}",
-        ),
-    ] {
+    for (n, limit) in limits().into_iter().enumerate() {
         let fake = Fake::start([installations(1, &[on(7, "amelia")]), limit]);
         let found = api(&fake).installations(&token());
-        assert!(matches!(found, Err(Error::Unreachable(_))), "{found:?}");
+        assert!(
+            matches!(found, Err(Error::Unreachable(_))),
+            "{n}: {found:?}"
+        );
+    }
+}
+
+/// A proxy's page, say. It would be answered for the next installation too.
+#[test]
+fn a_refusal_that_is_not_githubs_fails_the_call() {
+    for body in [
+        "",
+        "<html>Blocked</html>",
+        "{\"message\": \"Not Fou",
+        "[\"message\"]",
+        "{}",
+        "{\"message\": null}",
+        &format!("{{\"message\": \"{}\"}}", "x".repeat(5 * 1024 * 1024)),
+    ] {
+        for code in [403, 404] {
+            let refusal = || status(code, body);
+            let fake = Fake::start([installations(1, &[on(7, "amelia")]), refusal()]);
+            let start = &body[..body.len().min(30)];
+            for error in [
+                api(&fake).installations(&token()).map(|_| ()),
+                api(&Fake::start([refusal()])).account(&token()).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(error, Err(Error::Unreachable(_))),
+                    "{code} {start:?}: {error:?}"
+                );
+            }
+        }
     }
 }
 
@@ -391,18 +439,12 @@ fn a_token_renewed_part_way_is_refused_and_the_next_one_finds_it_all() {
 fn a_refusal_is_told_from_a_limit_and_from_a_failure() {
     let asks = |answer| api(&Fake::start([answer])).account(&token()).unwrap_err();
     assert!(matches!(asks(status(401, "")), Error::TokenRefused(_)));
-    for again_later in [
-        forbidden("X-RateLimit-Remaining: 0"),
-        forbidden("Retry-After: 60"),
-        status(
-            403,
-            "{\"message\": \"You have exceeded a secondary rate limit\"}",
-        ),
-        status(429, ""),
+    let failures = [
         status(503, "<html>Unicorn!</html>"),
         status(200, "<html>Sign in to this network</html>"),
         hangs_up(),
-    ] {
+    ];
+    for again_later in limits().into_iter().chain(failures) {
         let error = asks(again_later);
         assert!(matches!(error, Error::Unreachable(_)), "{error:?}");
     }
@@ -470,18 +512,12 @@ fn no_failure_shows_the_token() {
             failure(),
         ]);
         let api = api(&fake);
-        let mut errors = vec![
+        // None is a refusal in GitHub's shape, so the third fails too.
+        for error in [
             api.account(&token()).unwrap_err(),
             api.installations(&token()).unwrap_err(),
-        ];
-        match api.installations(&token()) {
-            Ok(found) => {
-                assert!(found[0].unreadable, "answer {n}: {found:?}");
-                assert!(!format!("{found:?}").contains(SECRET), "{found:?}");
-            }
-            Err(error) => errors.push(error),
-        }
-        for error in errors {
+            api.installations(&token()).unwrap_err(),
+        ] {
             shows_no_secret(&format!("answer {n}"), &SignInError::OutOfReach(error));
         }
         assert_eq!(fake.sent().len(), 4);

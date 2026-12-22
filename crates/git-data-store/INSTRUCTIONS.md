@@ -1051,11 +1051,21 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   removed and one added between two pages leave the number as it was, so a list of several pages is
   read again but for its last, and must have the same ids on each. That costs a list of up to a
   hundred nothing. Only what changed and changed back meanwhile is missed.
+- **A list is what GitHub lists, which may lack an organisation that uses single sign-on**, with
+  nothing to say so. GitHub's "SAML and GitHub Apps": "When you sign in to an app, a credential
+  authorization is created for each organization that you have an SSO session for", and without one
+  "you may not see repositories owned by your organization". So the host tells the person to start a
+  session (`https://github.com/orgs/ORGANIZATION-NAME/sso`), revoke the App's authorisation and sign
+  in again. GitHub documents `X-GitHub-SSO: partial-results` for classic personal tokens, and doesn't
+  say whether an App's user token gets it, so it is not looked for.
 - **A 403 is not always about the token.** GitHub answers one for asking too often, which is
-  `Unreachable`: renewing the token would not help. Any other is `Other`, with its status, but as
-  one installation's repositories are read.
+  `Unreachable`: renewing the token would not help. GitHub documents no exact words for a secondary
+  limit, so it is told broadly (`asked_too_often`), and in doubt is a limit. Any other is `Other`,
+  with its status, but as one installation's repositories are read.
 - **An installation GitHub refuses to list hides no other**: a 403 that is no limit, or a 404, for
-  its repositories makes it `unreadable`. GitHub documents both statuses for that request and not
+  its repositories makes it `unreadable`, if it is GitHub's own (a JSON object with a `message`). One
+  that isn't, as a proxy's page or a body cut off, says nothing of the installation, and is
+  `Unreachable`. GitHub documents both statuses for that request and not
   what they mean there; as the same token was good for the installations just before, they are taken
   to be about that installation (a list of allowed networks, single sign-on, an App removed since).
   `X-GitHub-SSO` marks only one of the causes, so it is not looked for, and its address is not
