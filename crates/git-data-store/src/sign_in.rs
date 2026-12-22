@@ -8,7 +8,9 @@
 //!
 //! It is for the host, and no page needs a token from it: what a page shows is
 //! the code to enter ([`DeviceCode`]), whether it is still waited for
-//! ([`Step`]), and who is signed in ([`SignedIn`]).
+//! ([`Step`]), and who is signed in ([`SignedIn`]). Before each call of the
+//! store's that takes a token, the host asks for one good now
+//! ([`SignIn::token_for`]).
 //!
 //! Where the sign-in is kept is the host's ([`Keep`]); nothing is written
 //! here. No token or code is in an error, a log or a `Debug`, and neither are
@@ -19,6 +21,8 @@
 
 mod flow;
 #[cfg(test)]
+mod renewal_tests;
+#[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;
@@ -28,6 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Error;
+
+use flow::Tokens;
 
 pub use flow::SignInServer;
 
@@ -124,6 +130,14 @@ pub enum SignInError {
     /// The server refused the application or its request, by the standard's
     /// error code (or GitHub's), where it is one known here.
     Refused(&'static str),
+    /// There is no sign-in here to give a token: none was made, or it is over,
+    /// and the person signs in again.
+    Ended(Ended),
+    /// No sign-in kept here is for the repository a token was asked for.
+    NotForRepository,
+    /// The sign-in kept is no longer the one asked with: another was made
+    /// meanwhile, or it was renewed. Ask again with `SignIn::token`'s.
+    Changed,
     /// The host's keep failed. Where that was in keeping or forgetting, nobody
     /// is signed in as far as this `SignIn` goes, whatever the keep holds; a
     /// host whose keep may still hold a sign-in notes that beside it, so as
@@ -136,6 +150,21 @@ pub enum SignInError {
     /// None of the kinds above: an address that can't be used, or an answer
     /// that is not a sign-in's.
     Other(String),
+}
+
+/// Why there is no sign-in here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// Nobody is signed in: none was made, or it was signed out of.
+    NotSignedIn,
+    /// Its token ran out, and the server gave nothing to renew it with.
+    Expired,
+    /// It went unused for as long as its refresh token lasts.
+    Unused,
+    /// The server would not renew it, by its error code as in
+    /// `SignInError::Refused`: its access was revoked there, or the answer to
+    /// an earlier renewal was lost, among others.
+    Refused(&'static str),
 }
 
 impl SignInError {
@@ -154,6 +183,16 @@ impl fmt::Display for SignInError {
             SignInError::CodeExpired => f.write_str("the code ran out before it was entered"),
             SignInError::Stopped => f.write_str("the sign-in was stopped"),
             SignInError::Refused(code) => write!(f, "the server refused the sign-in: {code}"),
+            SignInError::Ended(Ended::NotSignedIn) => f.write_str("nobody is signed in"),
+            SignInError::Ended(Ended::Expired) => f.write_str("the sign-in has expired"),
+            SignInError::Ended(Ended::Unused) => f.write_str("the sign-in ended, unused"),
+            SignInError::Ended(Ended::Refused(code)) => {
+                write!(f, "the server would not renew the sign-in: {code}")
+            }
+            SignInError::NotForRepository => {
+                f.write_str("no sign-in kept here is for that repository")
+            }
+            SignInError::Changed => f.write_str("the sign-in kept here has changed"),
             SignInError::NotKept => f.write_str("the sign-in could not be kept here"),
             SignInError::OutOfReach(why) => why.fmt(f),
             SignInError::Other(why) => f.write_str(why),
@@ -269,11 +308,18 @@ impl Clock for SystemClock {
 /// RFC 8628, section 3.5: each `slow_down` adds this to the interval.
 const SLOW_DOWN: i64 = 5_000;
 
+/// A token is renewed this long before it ends, in milliseconds, so that one
+/// handed out outlasts the call it is for.
+const EARLY: i64 = 5 * 60 * 1000;
+
 /// The sign-in of one application to one server. A host makes one for each
 /// keep, and shares it: what it does in turn is in turn within it alone.
 pub struct SignIn {
     server: SignInServer,
     keep: Box<dyn Keep>,
+    /// Held over a whole renewal, the server's answer and all: a refresh token
+    /// is good once, so all who ask share one renewal. Taken before `keeping`.
+    renewing: Mutex<()>,
     /// Held over each use of the keep, and never while a server is asked.
     keeping: Mutex<Keeping>,
     clock: Box<dyn Clock>,
@@ -298,6 +344,7 @@ impl SignIn {
         SignIn {
             server,
             keep: Box::new(keep),
+            renewing: Mutex::default(),
             keeping: Mutex::default(),
             clock: Box::new(SystemClock),
         }
@@ -409,8 +456,118 @@ impl SignIn {
         }))
     }
 
-    /// Forget the sign-in here. The server is told nothing: the token lasts
-    /// until it ends.
+    /// A token that is good now, renewed first if it is about to end, for
+    /// asking the server what the sign-in reaches. For the repository once
+    /// found, ask `token_for`.
+    ///
+    /// `Ended` and `NotKept` are for the person to sign in again. With
+    /// `OutOfReach`, or a request the server turned down (`Other`), the
+    /// sign-in stands, and the next to ask tries again.
+    pub fn token(&self) -> Result<Token> {
+        Ok(self.good()?.access_token)
+    }
+
+    /// A token that is good now, as `token` answers one, for `repository`
+    /// alone: `NotForRepository` where the sign-in kept is for another, or for
+    /// none yet, or there is none. That is asked before anything is renewed,
+    /// so that no refresh token is spent for a repository it is not for.
+    pub fn token_for(&self, repository: &str) -> Result<Token> {
+        let is_for_it = |kept: &Kept| kept.repository.as_deref() == Some(repository);
+        let kept = self.load(&lock(&self.keeping))?;
+        if !kept.as_ref().is_some_and(is_for_it) {
+            return Err(SignInError::NotForRepository);
+        }
+        // Another may have signed in while it was renewed.
+        let kept = Some(self.good()?).filter(is_for_it);
+        Ok(kept.ok_or(SignInError::NotForRepository)?.access_token)
+    }
+
+    /// Note the repository the sign-in is for, found by asking the server with
+    /// `token`: `token_for` then answers for that one. `Changed` where another
+    /// sign-in is kept by now, which never found it.
+    pub fn reaches(&self, token: &Token, repository: &str) -> Result<()> {
+        self.note(token, |kept| kept.repository = Some(repository.to_string()))
+    }
+
+    /// Note whose sign-in it is, as the server names the account when asked
+    /// with `token`, and as `reaches` does.
+    pub fn signed_in_as(&self, token: &Token, account: &str) -> Result<()> {
+        self.note(token, |kept| kept.account = Some(account.to_string()))
+    }
+
+    fn note(&self, token: &Token, found: impl FnOnce(&mut Kept)) -> Result<()> {
+        let mut keeping = lock(&self.keeping);
+        let kept = self.load(&keeping)?;
+        let mut kept = kept.ok_or(SignInError::Ended(Ended::NotSignedIn))?;
+        if kept.access_token != *token {
+            return Err(SignInError::Changed);
+        }
+        found(&mut kept);
+        self.save(&mut keeping, &kept)
+    }
+
+    /// The sign-in kept, renewed first if its token is about to end. What is
+    /// kept is read again once the server has answered, and decides: someone
+    /// may have signed out meanwhile, or signed in again, or another process
+    /// may have renewed it first.
+    fn good(&self) -> Result<Kept> {
+        let _alone = lock(&self.renewing);
+        let mut asked: Option<(Token, Result<Tokens>)> = None;
+        loop {
+            let mut keeping = lock(&self.keeping);
+            let kept = self.load(&keeping)?;
+            let kept = kept.ok_or(SignInError::Ended(Ended::NotSignedIn))?;
+            if let Some((with, answer)) = asked.take() {
+                if kept.refresh_token.as_ref() == Some(&with) {
+                    return self.settle(&mut keeping, kept, answer);
+                }
+                // Not the one asked for any more: what came back is dropped.
+            }
+            let now = self.clock.now();
+            let ends_by = |end: Option<i64>, time| end.is_some_and(|end| end <= time);
+            if !ends_by(kept.expires_at, now.saturating_add(EARLY)) {
+                return Ok(kept);
+            }
+            let Some(refresh_token) = kept.refresh_token else {
+                return self.end(&mut keeping, Ended::Expired);
+            };
+            if ends_by(kept.refresh_expires_at, now) {
+                return self.end(&mut keeping, Ended::Unused);
+            }
+            // Not held while the server is asked: signing out does not wait for it.
+            drop(keeping);
+            let answer = self.server.renew(&refresh_token, now);
+            asked = Some((refresh_token, answer));
+        }
+    }
+
+    /// What the server answered to renewing `kept`, which is still what is
+    /// kept. The new tokens are kept before any is handed out: the old refresh
+    /// token is spent, so a new one used and not kept could never be renewed.
+    fn settle(&self, keeping: &mut Keeping, kept: Kept, answer: Result<Tokens>) -> Result<Kept> {
+        let tokens = match answer {
+            Ok(tokens) => tokens,
+            Err(SignInError::Refused(code)) => return self.end(keeping, Ended::Refused(code)),
+            Err(error) => return Err(error),
+        };
+        let mut renewed = tokens.kept(kept.repository, kept.account);
+        if renewed.refresh_token.is_none() {
+            // RFC 6749, section 6: the server may give no new one, and the old
+            // one is then still good.
+            renewed.refresh_token = kept.refresh_token;
+            renewed.refresh_expires_at = kept.refresh_expires_at;
+        }
+        self.save(keeping, &renewed)?;
+        Ok(renewed)
+    }
+
+    fn end(&self, keeping: &mut Keeping, why: Ended) -> Result<Kept> {
+        self.clear(keeping)?;
+        Err(SignInError::Ended(why))
+    }
+
+    /// Forget the sign-in here, and what a renewal under way brings back. The
+    /// server is told nothing: the token lasts until it ends.
     pub fn sign_out(&self) -> Result<()> {
         self.clear(&mut lock(&self.keeping))
     }

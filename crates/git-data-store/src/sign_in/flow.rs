@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What is said to the server that signs a person in: the device flow's two
-//! requests (RFC 8628). Nothing here is any one server's, and nothing the
+//! requests (RFC 8628), and the one that renews a token (RFC 6749, section 6).
+//! Nothing here is any one server's, and nothing the
 //! server says is passed on in its own words: it could repeat what it was sent.
 
 use reqwest::{StatusCode, Url};
@@ -123,6 +124,16 @@ impl SignInServer {
         let form = [
             ("device_code", device_code.secret()),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ];
+        tokens(&self.ask(&self.token_url, &form)?, now)
+    }
+
+    /// Renew a token with its refresh token, which this may use up, whether or
+    /// not the answer arrives.
+    pub(super) fn renew(&self, refresh_token: &Token, now: i64) -> Result<Tokens, SignInError> {
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.secret()),
         ];
         tokens(&self.ask(&self.token_url, &form)?, now)
     }

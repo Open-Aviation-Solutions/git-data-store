@@ -961,7 +961,7 @@ git's smart HTTP is carried by `reqwest`, with the version and TLS of Tauri's HT
 The feature `sign-in`, off by default: without it nothing of this is built, and it brings no
 dependency. It is a port of pilot-logbook's `web/src/device-flow.ts` and `web/src/git/sign-in.ts`,
 so until pilot-logbook moves to it a fix to one goes to the other. `src/sign_in/flow.rs` is what
-is said to the server (RFC 8628), any server's; `src/sign_in.rs` is what a host calls, and what
+is said to the server (RFC 8628, and RFC 6749's section 6), any server's; `src/sign_in.rs` is what a host calls, and what
 is kept.
 
 - **No token or code is shown**: not in an error, a log, a panic or a `Debug`. The server's own
@@ -980,6 +980,18 @@ is kept.
   pilot-logbook's existing entries are read as they are. A keep that fails to save or clear is a
   sign-out: what it may still hold is not used until it keeps another. That is known in memory
   alone, so a host whose keep would not clear notes it beside the keep, as pilot-logbook does.
+- **A refresh token is good once** (GitHub's are), so a new pair that is lost signs the person
+  out. `SignIn::good` holds three rules, and each has its tests in `sign_in/renewal_tests.rs`:
+  one renewal at a time (`renewing`); what is kept is read again once the server has answered,
+  and decides, so that a sign-out or another sign-in made meanwhile stands; and the new tokens
+  are kept before any is handed out. `keeping` is held over each reading and writing of the
+  keep, and never while the server is asked, so that a sign-out waits for no server. An answer
+  lost on the way, or an app killed before it was kept, ends the sign-in at the next renewal:
+  nothing here can prevent that. One `SignIn` to a keep, and one process: two processes that
+  renew at once are not kept apart, though the one that is refused uses what the other kept.
+- **A token is given for the repository it is for** (`token_for`), and that is asked before
+  anything is renewed. What was found with one sign-in's token is not noted on another's
+  (`Changed`).
 - **The time is handed in** (`Clock`), so that no test waits for it.
 
 ## gitoxide, and what is ours
