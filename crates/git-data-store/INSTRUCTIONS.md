@@ -1009,14 +1009,19 @@ is kept.
   another sign-in made meanwhile stands; and the new tokens are kept before any is handed out.
   Where the keep can't be read or written just then, they are held in memory (`unsettled`), and
   the next use of the keep tries again: every use loads through `SignIn::load`, which keeps them
-  first, so that none goes by the spent pair or saves it back. An answer lost on the
+  first, so that none goes by the spent pair or saves it back. A keep that failed may have the
+  new pair in place all the same: that is ours, and is saved again before it is used, as it might
+  not outlast a kill. An answer lost on the
   way, or an app killed before it was kept, ends the sign-in at the next renewal: nothing here can prevent that. One `SignIn` to a keep, and one
   process: two processes that renew at once are not kept apart, though the one that is refused
   uses what the other kept.
 - **A renewal may end the token before it** (GitHub's does at once), while another caller uses
   it. That is not counted or prevented: that caller's way on is `refused`, and to ask again.
   A host knows to by `Error::TokenRefused`. A save answers a refused token as `NotTaken`, as it
-  does a hook, so a save alone can't tell.
+  does a hook, so a save alone can't tell. With no refresh token the same token is given again,
+  and a second refusal may be about the repository, or be a sign-in ended at the server: the
+  store can't tell, so it ends nothing, and the host offers to sign in again beside what it says
+  of the repository.
 - **A token is given for the repository it is for** (`token_for`, by the store's
   `same_repository`), and that is asked before anything is renewed. What was found with one
   sign-in's token is not noted on another's (`Changed`): the tokens a sign-in has had here tell

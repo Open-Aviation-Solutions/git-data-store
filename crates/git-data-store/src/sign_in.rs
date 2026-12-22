@@ -96,7 +96,7 @@ pub trait Keep: Send + Sync {
     /// Keep this in place of what is kept, whole or not at all, and answer
     /// once it would outlast the application being killed. Renewed tokens that
     /// it fails to keep are held in memory, and it is asked again at the next
-    /// use of the sign-in.
+    /// use of the sign-in, even where it has them in place by then.
     fn save(&self, kept: &Kept) -> std::result::Result<(), NotKept>;
     /// Forget what is kept. Done already where nothing is.
     fn clear(&self) -> std::result::Result<(), NotKept>;
@@ -373,9 +373,9 @@ struct Keeping {
     renewals: u64,
     /// The last of them, for those who waited for it.
     last: Option<Renewal>,
-    /// What the server gave for a refresh token, and is not kept yet: only
-    /// until the keep can next be read and written (`SignIn::load`).
-    unsettled: Option<(Token, Tokens)>,
+    /// The sign-in asked with, and what the server gave to renew it, not kept
+    /// yet: only until the keep can next be read and written (`SignIn::load`).
+    unsettled: Option<(Kept, Tokens)>,
     /// The token the server refused, as the host said.
     refused: Option<Token>,
     /// Every token the sign-in has had here, oldest first, once it was
@@ -539,7 +539,8 @@ impl SignIn {
     /// Ask for one just before each call. A renewal may end the token given
     /// before it at once (GitHub's does), so one that another caller is still
     /// using can be refused in the middle of its call. The way on from any
-    /// refusal is `refused`, and then to ask here again.
+    /// refusal is `refused`, and then to ask here again. Where that gives the
+    /// same token, the person may have to sign in again (`refused` says when).
     ///
     /// `Ended` and `NotKept` are for the person to sign in again. With
     /// `NotNow`, `OutOfReach`, `Refused` or `Other` the sign-in stands, and
@@ -572,15 +573,20 @@ impl SignIn {
     /// renewed it, or the clock here was wrong. The next `token` or
     /// `token_for` renews the sign-in first, if that token is still the one
     /// kept. The host then makes its call once more, and takes a second
-    /// refusal as being about something else: the repository, say.
+    /// refusal as being about something else (the repository, say), unless
+    /// there was nothing to renew with, as below.
     ///
     /// A host calls this on `Error::TokenRefused`, which `GitStore::refresh`
     /// and all else that only asks the server answer. A save alone can't tell:
     /// it answers a refused token as `Error::NotTaken`, as it does a hook or a
     /// protected branch. The next refresh with that token tells.
     ///
-    /// It ends nothing. Where there is nothing to renew with, the same token
-    /// is given again. With `NotNow` it is not noted.
+    /// It ends nothing. Where there is nothing to renew with
+    /// (`Kept::refresh_token` is none), the same token is given again, and a
+    /// second refusal may also mean that the sign-in was ended at the server,
+    /// which can't be told from here. So the host then offers to sign in again,
+    /// beside what it says of the repository: nothing else will, where the
+    /// token has no end. With `NotNow` it is not noted.
     pub fn refused(&self, token: &Token) -> Result<()> {
         let mut keeping = lock(&self.keeping);
         let kept = self.load(&mut keeping)?;
@@ -652,7 +658,7 @@ impl SignIn {
             let outcome = match answer {
                 Ok(tokens) => {
                     let token = tokens.access_token.clone();
-                    keeping.unsettled = Some((with.clone(), tokens));
+                    keeping.unsettled = Some((kept, tokens));
                     Ok(token)
                 }
                 Err(error) => Err(self.not_renewed(&mut keeping, &with, now, error)),
@@ -718,19 +724,24 @@ impl SignIn {
     /// is kept now, if it is not yet: before any of it is handed out, as the
     /// old refresh token is spent, so that a new one used and not kept could
     /// never be renewed. Where the keep fails (or panics) it is still held, and
-    /// the next use tries again.
+    /// the next use tries again, though the keep may have it in place already:
+    /// it did not say that it would outlast a kill.
     fn load(&self, keeping: &mut Keeping) -> Result<Option<Kept>> {
         let mut kept = match keeping.failed {
             true => None,
             false => self.keep.load().map_err(not_now)?,
         };
-        if let Some((with, tokens)) = keeping.unsettled.clone() {
-            // If it is not the one asked for any more, what came back is dropped.
-            if let Some(old) = kept.take_if(|kept| kept.refresh_token.as_ref() == Some(&with)) {
-                let was = old.access_token.clone();
+        if let Some((asked, tokens)) = keeping.unsettled.clone() {
+            // If it is neither the one asked with nor what came back, that is
+            // dropped.
+            let is_ours = |kept: &mut Kept| {
+                kept.refresh_token == asked.refresh_token
+                    || kept.access_token == tokens.access_token
+            };
+            if let Some(old) = kept.take_if(is_ours) {
                 let new = renewed(old, tokens);
                 self.keep.save(&new).map_err(not_now)?;
-                keeping.was_renewed(was, new.access_token.clone());
+                keeping.was_renewed(asked.access_token, new.access_token.clone());
                 kept = Some(new);
             }
             keeping.unsettled = None;

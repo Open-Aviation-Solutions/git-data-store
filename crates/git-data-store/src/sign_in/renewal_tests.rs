@@ -519,6 +519,87 @@ fn a_keep_that_panics_over_a_renewal_loses_nothing() {
     assert_eq!(fake.sent().len(), 1);
 }
 
+/// A keep that puts what it is asked to keep in place and, while told to,
+/// only then fails (it could not sync the directory, say) or panics.
+#[derive(Clone)]
+struct InPlace {
+    inner: KeptInMemory,
+    fails: Arc<AtomicBool>,
+    panics: bool,
+}
+
+impl Keep for InPlace {
+    fn load(&self) -> std::result::Result<Option<Kept>, NotKept> {
+        self.inner.load()
+    }
+    fn save(&self, kept: &Kept) -> std::result::Result<(), NotKept> {
+        self.inner.save(kept)?;
+        match self.fails.load(Ordering::SeqCst) {
+            true if self.panics => panic!("the keep's own"),
+            true => Err(NotKept),
+            false => Ok(()),
+        }
+    }
+    fn clear(&self) -> std::result::Result<(), NotKept> {
+        self.inner.clear()
+    }
+}
+
+/// What is kept may not outlast a kill, as the keep said it had not kept it:
+/// it is kept again before the token is handed out, and is no other sign-in's.
+#[test]
+fn renewed_tokens_in_place_that_the_keep_said_it_had_not_kept_are_kept_again() {
+    let alone = || says(json!({ "access_token": "hush-access-2", "expires_in": 28800 }));
+    let cases = [(false, true), (false, false), (true, true), (true, false)];
+    for (panics, renews_both) in cases {
+        let held = || {
+            let clock = clock();
+            let keep = InPlace {
+                inner: stale(&clock),
+                fails: Arc::new(AtomicBool::new(true)),
+                panics,
+            };
+            let fake = Fake::start([if renews_both { grant(2) } else { alone() }]);
+            let sign_in = fake.sign_in(keep.clone(), &clock);
+            for _ in 0..3 {
+                let asked = catch_unwind(AssertUnwindSafe(|| sign_in.token()));
+                let given = asked.unwrap_or(Err(SignInError::NotNow));
+                assert_eq!(given, Err(SignInError::NotNow), "panics: {panics}");
+                let in_place = keep.load().unwrap().unwrap();
+                assert_eq!(in_place.access_token, Token::new("hush-access-2"));
+            }
+            set(&keep.fails, false);
+            (fake, sign_in, keep, clock)
+        };
+
+        // With what was noted meanwhile, as another process may.
+        let (fake, sign_in, keep, _) = held();
+        let mut noted = keep.load().unwrap().unwrap();
+        noted.account = Some("amelia".to_string());
+        keep.save(&noted).unwrap();
+        assert_eq!(sign_in.token(), answered("hush-access-2"));
+        assert_eq!(keep.load(), Ok(Some(noted)));
+        // Found with the token before the renewal.
+        let first = Token::new("hush-access-1");
+        assert_eq!(sign_in.reaches(&first, REPOSITORY), Ok(()));
+        assert_eq!(sign_in.token_for(REPOSITORY), answered("hush-access-2"));
+        assert_eq!(fake.sent().len(), 1);
+
+        // Signed out, or renewed again, in another process: they are dropped.
+        let (_fake, sign_in, keep, _) = held();
+        keep.clear().unwrap();
+        assert_eq!(sign_in.token(), ended(Ended::NotSignedIn));
+        assert_eq!(keep.load(), Ok(None));
+        let (_fake, sign_in, keep, clock) = held();
+        let mut elsewhere = kept(&clock, HOUR);
+        elsewhere.access_token = Token::new("hush-access-3");
+        elsewhere.refresh_token = Some(Token::new("hush-refresh-3"));
+        keep.save(&elsewhere).unwrap();
+        assert_eq!(sign_in.token(), answered("hush-access-3"));
+        assert_eq!(keep.load(), Ok(Some(elsewhere)));
+    }
+}
+
 /// No token changed, so nothing is lost by what is kept staying.
 #[test]
 fn a_repository_or_account_that_could_not_be_noted_signs_nobody_out() {
