@@ -27,7 +27,8 @@
 //! }
 //! let repositories: Vec<_> = found?.into_iter().flat_map(|on| on.repositories).collect();
 //! // Where an application wants the only one, say. Before it says that there is
-//! // none, it looks for an installation that is `suspended` or `unreadable`.
+//! // none, it looks for an installation that is `suspended` or `unreadable`, and
+//! // says what `installations` does of single sign-on.
 //! if let [repository] = &repositories[..] {
 //!     sign_in.reaches(&token, &repository.url)?;
 //! }
@@ -147,8 +148,8 @@ struct RepositoryAnswer {
 
 /// Why nothing was read.
 enum Unread {
-    /// GitHub refused what was asked for (403), or has no such thing for this
-    /// person (404), with the status. It is not the token (401) or a limit.
+    /// GitHub itself refused what was asked for (403), or has no such thing for
+    /// this person (404), with the status. It is not the token (401) or a limit.
     Refused(StatusCode),
     Failed(Error),
 }
@@ -197,9 +198,16 @@ impl Api {
     }
 
     /// Everywhere the App is installed that the person signed in can reach,
-    /// with its repositories: all of it, or an error. None where it is
-    /// installed nowhere they can. One whose repositories GitHub refuses to
-    /// list is `unreadable`, and hides no other.
+    /// with its repositories: all that GitHub lists, or an error. None where it
+    /// lists none. One whose repositories GitHub refuses to list is
+    /// `unreadable`, and hides no other.
+    ///
+    /// **An organisation that uses single sign-on may be missing, with nothing
+    /// to say so**: GitHub lets a sign-in reach it only if the person had a
+    /// session with it in the browser as they authorised the App. So a host that
+    /// doesn't find what it wants tells the person to start one, at
+    /// `https://github.com/orgs/ORGANIZATION-NAME/sso`, then to revoke the App's
+    /// authorisation and sign in again (GitHub's "SAML and GitHub Apps").
     ///
     /// It is a request for the installations, and one for each of them, one
     /// after another. A list of more than a hundred is a request for each
@@ -314,31 +322,46 @@ impl Api {
         if status.is_server_error() {
             return Err(unreachable(&format!("GitHub could not answer {status_is}")).into());
         }
+        // As a network's own sign-in page is, or one cut short for its length.
+        let unread = || {
+            unreachable("something other than GitHub answered, or gave no answer that can be read")
+        };
         if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
-            return Err(Unread::Refused(status));
+            // GitHub's own says why. A proxy's is about no installation.
+            return Err(match said(answer.as_ref(), "message") {
+                Some(_) => Unread::Refused(status),
+                None => unread().into(),
+            });
         }
         if !status.is_success() {
             // A redirect among them, which is not followed.
             return Err(turned_down(status).into());
         }
-        // As a network's own sign-in page is, or one cut short for its length.
-        answer.ok_or_else(|| {
-            unreachable("something other than GitHub answered, or gave no answer that can be read")
-                .into()
-        })
+        answer.ok_or_else(|| unread().into())
     }
 }
 
 /// Whether a 403 is for asking too often, and nothing of the token's: GitHub's
 /// "Rate limits for the REST API". Of the second kind of limit only the words
-/// may say so.
+/// may say so, and it documents no exact ones: "abuse detection" is what it
+/// said once. In doubt it is a limit, as the call then fails, and no
+/// organisation is named as refusing.
 fn asked_too_often(headers: &HeaderMap, answer: Option<&Map<String, Value>>) -> bool {
-    let words = answer.and_then(|answer| answer.get("message")?.as_str());
+    let names = |field, limits: &[&str]| {
+        let words = said(answer, field).unwrap_or_default().to_lowercase();
+        limits.iter().any(|limit| words.contains(limit))
+    };
     headers.contains_key(RETRY_AFTER)
         || headers
             .get("x-ratelimit-remaining")
             .is_some_and(|left| left == "0")
-        || words.is_some_and(|words| words.contains("rate limit"))
+        || names("message", &["rate limit", "abuse detection"])
+        || names("documentation_url", &["rate-limit"])
+}
+
+/// The text GitHub gave as a field of its answer, if it did.
+fn said<'a>(answer: Option<&'a Map<String, Value>>, field: &str) -> Option<&'a str> {
+    answer?.get(field)?.as_str()
 }
 
 fn repository(found: RepositoryAnswer) -> Result<Repository> {
