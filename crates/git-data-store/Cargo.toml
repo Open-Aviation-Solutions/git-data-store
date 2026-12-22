@@ -14,6 +14,15 @@ repository.workspace = true
 readme = "../../README.md"
 include = ["/src", "/tests", "/LICENSE"]
 
+[features]
+# Signing in to the server that holds the repository (`src/sign_in.rs`,
+# git-data-store#61). It is made of what the store has already, so it brings no
+# dependency: keep it so, or make the dependency optional.
+sign-in = []
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 # gitoxide's smaller crates and not `gix` itself, which brings those that start
 # programs (credential helpers, filters, ssh) and that read the machine's

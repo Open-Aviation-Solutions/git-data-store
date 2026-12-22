@@ -84,25 +84,9 @@ impl Service {
 
 impl Connection {
     pub fn new(url: &str, token: &str) -> Result<Connection> {
-        let refuse = |why: &str| Err(Error::Other(why.to_string()));
-        let Ok(address) = Url::parse(url) else {
-            return refuse("the repository's address is not one");
-        };
-        // Over http the token can be read on the way, so it must not leave this
-        // machine.
-        if address.scheme() != "https" && !(address.scheme() == "http" && is_this_machine(&address))
-        {
-            return refuse("the repository's address must begin with https://");
-        }
-        // It would be written to the disk with the rest of the address, and
-        // sent as well as the token.
-        if has_user(&address) {
-            return refuse(
-                "the repository's address holds a user name, a password or a token: leave it out",
-            );
-        }
+        let address = checked(url, "the repository's address")?;
         Ok(Connection {
-            client: client(address.scheme() == "https").map_err(raise_from)?,
+            client: client(&address, same_server()).map_err(raise_from)?,
             repository: url.trim_end_matches('/').to_string(),
             token: token.to_string(),
         })
@@ -169,6 +153,57 @@ impl Connection {
             held: Bytes::new(),
         }
     }
+}
+
+/// An address a token may be sent to; `what` names it when it is refused.
+pub(crate) fn checked(url: &str, what: &str) -> Result<Url> {
+    let refuse = |why: &str| Err(Error::Other(format!("{what} {why}")));
+    let Ok(address) = Url::parse(url) else {
+        return refuse("is not one");
+    };
+    // Over http the token can be read on the way, so it must not leave this
+    // machine.
+    if address.scheme() != "https" && !(address.scheme() == "http" && is_this_machine(&address)) {
+        return refuse("must begin with https://");
+    }
+    // It would be written to the disk with the rest of the address, and
+    // sent as well as the token.
+    if has_user(&address) {
+        return refuse("holds a user name, a password or a token: leave it out");
+    }
+    Ok(address)
+}
+
+/// The most that is read of an answer to `post_form`.
+#[cfg(feature = "sign-in")]
+const FORM_ANSWER: usize = 64 * 1024;
+
+/// POST a form to an address that was `checked`, for the sign-in, and answer
+/// the status with the body. No redirect is followed, not even within the
+/// server: the form holds a code or a token, and one that is good once may be
+/// spent by then. Each has a connection of its own, so that none is sent over
+/// one that was lost since the last.
+#[cfg(feature = "sign-in")]
+pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode, Vec<u8>)> {
+    let request = client(url, Policy::none())
+        .map_err(raise_from)?
+        .post(url.clone())
+        .header(ACCEPT, "application/json")
+        .form(form);
+    wait_for(async move {
+        let mut answer = request.send().await?;
+        let mut body = Vec::new();
+        while let Some(part) = answer.chunk().await? {
+            body.extend_from_slice(&part);
+            if body.len() > FORM_ANSWER {
+                // Longer than any answer to a sign-in: not one.
+                body.clear();
+                break;
+            }
+        }
+        Ok::<_, reqwest::Error>((answer.status(), body))
+    })?
+    .map_err(raise_from)
 }
 
 fn is_this_machine(url: &Url) -> bool {
@@ -281,14 +316,15 @@ fn wait_up_to<T: Send + 'static>(
     }
 }
 
-fn client(https: bool) -> reqwest::Result<Client> {
+/// The redirects git's requests follow.
+fn same_server() -> Policy {
     // git follows the first request's redirect, to anywhere. Here it must be
     // to the same scheme, host and port, whatever the request: the token goes
     // with it. A request to a service itself (its POST) is not followed, as
     // git's is not: it may have been sent whole, and a request after it that
     // could not connect would not say so (git-data-store#31). Its redirect is
     // then an answer that is not git's, which leaves a push in doubt.
-    let same_server = Policy::custom(|attempt| {
+    Policy::custom(|attempt| {
         let first = &attempt.previous()[0];
         if [Service::Fetch, Service::Push]
             .iter()
@@ -302,16 +338,20 @@ fn client(https: bool) -> reqwest::Result<Client> {
         } else {
             attempt.follow()
         }
-    });
+    })
+}
+
+/// What asks the server at `address`, following the redirects `redirect` does.
+fn client(address: &Url, redirect: Policy) -> reqwest::Result<Client> {
     let mut client = Client::builder()
         // Servers look for git's name in it.
         .user_agent("git/2.0 (git-data-store)")
-        .redirect(same_server)
+        .redirect(redirect)
         .referer(false)
         // What the tests' server speaks. Tauri's HTTP plugin turns HTTP/2 on
         // for the `reqwest` they share, and no test here would show its ways.
         .http1_only();
-    if !https {
+    if address.scheme() != "https" {
         // A proxy would be handed the token. Over https it sees only the host.
         client = client.no_proxy();
     }

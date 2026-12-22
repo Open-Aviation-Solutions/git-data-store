@@ -24,6 +24,8 @@ mod pattern;
 mod protocol;
 mod repository;
 mod save;
+#[cfg(feature = "sign-in")]
+pub mod sign_in;
 mod sync_state;
 mod three_way;
 mod transport;
