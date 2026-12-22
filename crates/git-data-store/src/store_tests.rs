@@ -1932,19 +1932,23 @@ fn saves_kept_by_a_later_version_are_refused_and_left() {
 /// Killed wherever it has come to in keeping, sending, starting again and
 /// replaying:
 /// every save that has a commit has it waiting on the branch, and all can be
-/// sent after.
+/// sent after. Each save is replayed after to a path of its own (its intent),
+/// as an application's new records are: with one path for all, the first to be
+/// replayed would make it under the rest, read before it was there, and the
+/// safety net would ask about them.
 #[test]
 fn a_kill_while_saves_wait_is_recovered_from() {
     if let Some(store) = to_be_killed() {
         for n in 0..1000 {
             let path = format!("many/{}.json", n % 7);
+            let intent = format!("again/{}-{n}.json", std::process::id());
             let token = if n % 3 == 0 { MAY_WRITE } else { "unknown" };
             let _ = keep(
                 &store,
                 Some(token),
                 &writes(&[(&path, &n.to_string())]),
                 "Kept",
-                "act",
+                &intent,
                 None,
             );
             if n % 5 == 4 {
@@ -1973,8 +1977,7 @@ fn a_kill_while_saves_wait_is_recovered_from() {
         }
 
         let sent = (0..10).any(|_| {
-            let again = Again(Some("again.json"));
-            let replayed = store.replay_apart(MAY_WRITE, 1, &again).unwrap();
+            let replayed = store.replay_apart(MAY_WRITE, 1, &Again(None)).unwrap();
             assert!(replayed.in_question.is_empty(), "{replayed:?}");
             replayed.not_sent.is_none()
         });
