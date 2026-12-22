@@ -38,15 +38,16 @@ struct Change {
 /// answer's commit is not here, as after a `replace`, what it wrote can't be
 /// told, and each field changed is one.
 ///
-/// None for a changeset that writes nothing: a deletion held behind the save
-/// that made its record is carried out (git-data-store#29).
+/// None in a record it deletes where the save answered was the one that made
+/// it (`made`): a deletion that waits behind the save that made its record is
+/// carried out (git-data-store#29).
 pub(crate) fn undoes(
     repo: &Repository,
     answers: &[&Answer],
     changeset: &Changeset,
     tip: ObjectId,
 ) -> Result<Vec<Undone>> {
-    if answers.is_empty() || changeset.writes.is_empty() {
+    if answers.is_empty() {
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
@@ -77,8 +78,12 @@ pub(crate) fn undoes(
             }
         };
         let wrote = settled_by(repo, &answer.wrote)?;
+        let made = made(repo, answer)?;
         let mut by_this = Vec::new();
         for (n, change) in asked.iter().enumerate() {
+            if change.now.is_none() && made.contains(&change.paths[0]) {
+                continue;
+            }
             for written in &wrote {
                 if !same_record(repo, change, written, left_at, tip)? {
                     continue;
@@ -120,6 +125,16 @@ pub(crate) fn settles(repo: &Repository, commit: &String, wrote: &[String]) -> R
     Ok(pairs.any(|(a, b)| {
         a.paths.iter().any(|path| b.paths.contains(path)) && !overlap(a, b).is_empty()
     }))
+}
+
+/// The files of the records that the save answered had made, by its first
+/// commit, or that of the first save where answers were answered in turn.
+/// None where that commit is not here.
+fn made(repo: &Repository, answer: &Answer) -> Result<Vec<String>> {
+    let first = answer.wrote.first().filter(|first| **first != answer.at);
+    let first = settled_by(repo, first.map_or(&[], std::slice::from_ref))?;
+    let made = first.iter().filter(|change| change.was.is_none());
+    Ok(made.map(|change| change.left().to_string()).collect())
 }
 
 /// What these commits changed, but for those not here.

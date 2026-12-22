@@ -275,8 +275,8 @@ impl GitStore {
     /// tip, in order: those that fit are kept after it. But the answer is the
     /// person's last word (git-data-store#69): a save that waited when it was
     /// given, and would change a field it wrote, is put in question, as a
-    /// `QuestionKind::Clash`, now and at every later replay, unless all it
-    /// does is delete files. One on the branch then, which the answer was
+    /// `QuestionKind::Clash`, now and at every later replay, but for a
+    /// deletion of a record the save answered had made. One on the branch then, which the answer was
     /// given over, is so only where it would come after the answer. If it is asked about,
     /// nothing is kept or tried, and the save in question stays as it was.
     /// Nothing is fetched: the saves kept are sent as far as they can be.

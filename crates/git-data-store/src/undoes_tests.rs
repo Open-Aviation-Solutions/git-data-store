@@ -321,9 +321,10 @@ fn a_held_save_of_another_field_is_carried_out() {
 
 /// A deletion held behind the save that made its record is carried out once
 /// that one is kept, with nothing asked (git-data-store#29): what the person
-/// deleted was their own, new.
+/// deleted was their own, new. One of a record that was there before is asked
+/// about, where the answer to a correction makes the record again.
 #[test]
-fn a_held_deletion_is_carried_out() {
+fn a_held_deletion_is_carried_out_only_of_a_record_the_save_answered_made() {
     let two = Two::new();
     two.save(None, &record_of("r3", "Mine", 1));
     two.save(None, &deletion("r3"));
@@ -350,6 +351,12 @@ fn a_held_deletion_is_carried_out() {
     assert!(put.in_question.is_empty(), "{put:?}");
     assert!(read(&two.store().files(), "r3").is_none());
     assert_eq!(two.waiting(), 0);
+
+    let (two, first, held) = Two::held(&deletion("r1"), &deletion("r1"));
+    let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+    assert_eq!(one(put.in_question), held);
+    assert_eq!(one(two.send()), held);
+    assert_eq!(two.on_the_server(), record("Mine", 1));
 }
 
 /// The same application, with a caution for every new record.
@@ -728,6 +735,6 @@ fn a_change_is_compared_by_field_and_by_record() {
         found(&answer, &[("t.txt", "1\n2")], &[]),
         Some("t.txt".to_string())
     );
-    assert_eq!(found(&answer, &[], &["a.json"]), None);
+    assert_eq!(found(&answer, &[], &["a.json"]), a);
     assert_eq!(found(&"0".repeat(40), &[("a.json", other_field)], &[]), a);
 }
