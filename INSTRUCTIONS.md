@@ -256,9 +256,12 @@ page's release was tested with, so that cargo has one choice for each crate
   feature alone: `sign_in::SignIn`, the device flow for any server that has it, with a token
   good now, renewed once and kept by the host's own `Keep` before it is handed out
   (git-data-store#61, designed there); and `sign_in::github`, GitHub's addresses, and what a
-  sign-in reaches there (the account, and each installation of the application's App with its
-  repositories, or that it is suspended or could not be read), as data (git-data-store#62). Nothing breaks: without the feature the crate is
-  0.9.0's, with the same dependencies, and nothing stored changed.
+  sign-in reaches there (the account, and each installation of the application's App that GitHub
+  lists, with its repositories, or that it is suspended or could not be read), as data
+  (git-data-store#62). **Known**: an organisation that uses single sign-on may be missing from
+  that list, with nothing to say so, where the person had no session with it as they authorised
+  the App. Nothing breaks: without the feature the crate is 0.9.0's, with the same dependencies,
+  and nothing stored changed.
 
 ## Releasing
 
