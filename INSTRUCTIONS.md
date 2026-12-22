@@ -262,6 +262,21 @@ page's release was tested with, so that cargo has one choice for each crate
   that list, with nothing to say so, where the person had no session with it as they authorised
   the App. Nothing breaks: without the feature the crate is 0.9.0's, with the same dependencies,
   and nothing stored changed.
+- **0.11.0**, breaking (git-data-store#69): an answer to a save in question stands.
+  **Breaking**, with no public item changed, as it changes which commits a save makes: a save
+  still waiting when an answer is given in another's place (`in_place_of`) is asked about, and
+  not kept, where it would change something the answer wrote, whether or not it was held;
+  before, it could replace the answer unasked. A deletion of such a record is carried out only
+  where the save answered had made it. A save already a commit then stays before the answer,
+  and one made after the answer is as before. **A consumer** that asks its own rules again
+  why a save is in question, where they would keep it, is to ask them with no base too, or
+  the question shows without its fields (pilot-training#149, pilot-logbook#580). Each save in
+  `waiting.json` gains `answers`, and the version stays 3: a file from 0.10.0 or 0.9.0 is read
+  with none noted, so an answer given on either is not known; and both read the new file,
+  drop the field when they next write it, and then replace an answer as before. **Known**: the
+  cases where a save still changes an answer unasked, or is asked about though it needn't be,
+  are listed in the [crate's instructions](crates/git-data-store/INSTRUCTIONS.md), under
+  "Known, and left".
 
 ## Releasing
 

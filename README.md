@@ -80,6 +80,10 @@ and a push in doubt are `Disagreement` and `InDoubt` wherever a call is refused 
 
 `0.10.0` adds the optional feature `sign-in`, and changes nothing without it.
 
+In `0.11.0`, which is breaking, an answer to a save in question stands: a save that was
+waiting when it was given, and would change what it wrote, is asked about, where it could
+replace the answer unasked.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's
