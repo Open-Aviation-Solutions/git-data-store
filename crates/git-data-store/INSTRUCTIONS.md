@@ -953,6 +953,7 @@ git's smart HTTP is carried by `reqwest`, with the version and TLS of Tauri's HT
   network thread of its own.
 - What is limited is each wait, not the whole, and a wait is longer while a push may still be
   in buffers. A request given up is cut off, so that the server can't take it for a whole one.
+  The one exception is the sign-in's `post_form`, whose answers are at most 64 KB: one wait for all.
 - **On iOS the TLS is the system's**, and its errors are told apart by the codes in
   pilot-logbook-tauri#56. That code is tested on those codes as text; it has not run on iOS.
 
@@ -1046,9 +1047,19 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   is one sign-in's, to note with that token (`reaches`, `signed_in_as`).
 - **A list is whole or an error**, never a part (`Api::list`). The pages are asked for by number,
   so no address GitHub gives is followed with the token, and each says how many there are in all:
-  they must agree, and that many must come. An item that can't be read fails the call too.
+  they must agree, and that many must come. An item that can't be read fails the call too. One
+  removed and one added between two pages leave the number as it was, so a list of several pages is
+  read again but for its last, and must have the same ids on each. That costs a list of up to a
+  hundred nothing. Only what changed and changed back meanwhile is missed.
 - **A 403 is not always about the token.** GitHub answers one for asking too often, which is
-  `Unreachable`: renewing the token would not help. Any other is `Other`, with its status.
+  `Unreachable`: renewing the token would not help. Any other is `Other`, with its status, but as
+  one installation's repositories are read.
+- **An installation GitHub refuses to list hides no other**: a 403 that is no limit, or a 404, for
+  its repositories makes it `unreadable`. GitHub documents both statuses for that request and not
+  what they mean there; as the same token was good for the installations just before, they are taken
+  to be about that installation (a list of allowed networks, single sign-on, an App removed since).
+  `X-GitHub-SSO` marks only one of the causes, so it is not looked for, and its address is not
+  passed on. Any other failure fails the call.
 - **A suspended installation is said to be** (`suspended`), and its repositories are not asked for:
   what GitHub answers then is not documented, and a refusal would hide the other installations.
 
