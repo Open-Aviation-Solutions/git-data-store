@@ -1112,6 +1112,12 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
 - **It decides nothing.** It answers the account, and each installation with its repositories:
   none and several are answers, not errors. Which one is wanted, whose name a commit has, and the
   words are the application's.
+- **GitHub's API refuses git's name.** `transport::get` sends `User-Agent: git-data-store`, and
+  git's requests and the sign-in's form posts keep `git/2.0 (git-data-store)`. Seen on
+  22 December 2026, `GET https://api.github.com/user` with a made-up token
+  (git-data-store#74): named `git/2.0 (git-data-store)`, a 403 and a web page (`text/html`);
+  named `git-data-store`, a 401 in JSON, "Bad credentials". The tests' API server (`Fake`)
+  refuses a GET named as git, or not at all, the same way.
 - **It takes a token, and fails with the store's `Error`**, as the store's calls do, so a host
   does the same for either: on `TokenRefused` (a 401 alone here) it calls `SignIn::refused`, takes
   the next token and asks once more. All of a call is asked with the one token, so what it answers

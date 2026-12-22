@@ -16,7 +16,7 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use futures_util::stream;
 #[cfg(feature = "sign-in")]
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, USER_AGENT};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use reqwest::{Body, Client, Method, RequestBuilder, Response, StatusCode, Url};
@@ -213,6 +213,12 @@ pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode,
     .map_err(raise_from)
 }
 
+/// What `get` names itself, in place of the name `client` gives git's
+/// requests: GitHub's API answers a name that begins with `git/` with a 403 and
+/// a web page (git-data-store#74).
+#[cfg(feature = "sign-in")]
+const API_AGENT: &str = "git-data-store";
+
 /// GET what a server's own API has at an address that was `checked`, with a
 /// token, and answer the status, the headers and the body. No redirect is
 /// followed here either. As with git's answers, each wait for more of it is
@@ -225,7 +231,11 @@ pub(crate) fn get(
     headers: &[(&str, &str)],
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
     let client = client(url, Policy::none()).map_err(raise_from)?;
-    let request = client.get(url.clone()).bearer_auth(token);
+    // A request's own header is sent in place of the client's, not beside it.
+    let request = client
+        .get(url.clone())
+        .header(USER_AGENT, API_AGENT)
+        .bearer_auth(token);
     let with = |request: RequestBuilder, &(name, value): &(&str, &str)| request.header(name, value);
     let request = headers.iter().fold(request, with);
     let mut answer = wait_for(request.send())?.map_err(raise_from)?;
