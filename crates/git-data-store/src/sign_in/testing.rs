@@ -22,6 +22,8 @@ use super::*;
 pub const SECRET: &str = "hush-";
 pub const HOUR: i64 = 60 * 60 * 1000;
 pub const REPOSITORY: &str = "https://example.test/amelia/logbook.git";
+/// Where the code is entered, which a server may give with the code in it.
+pub const WHERE: &str = "https://example.test/device?user_code=hush-WDJB-MJHT";
 
 /// What the server does with one request: `first`, and then answers, or hangs
 /// up without a word.
@@ -77,7 +79,7 @@ pub fn code_every(interval: Value) -> Answer {
     says(json!({
         "device_code": "hush-device",
         "user_code": "hush-WDJB-MJHT",
-        "verification_uri": "https://example.test/device",
+        "verification_uri": WHERE,
         "expires_in": 900,
         "interval": interval,
     }))
@@ -218,19 +220,26 @@ fn read(stream: &TcpStream) -> (String, Form) {
 /// A clock that moves only when it is paused on or set, and notes each pause.
 #[derive(Clone)]
 pub struct TestClock {
-    pub at: Arc<AtomicI64>,
+    at: Arc<AtomicI64>,
+    elapsed: Arc<AtomicI64>,
     pub paused: Arc<Mutex<Vec<Duration>>>,
 }
 
 pub fn clock() -> TestClock {
     TestClock {
         at: Arc::new(AtomicI64::new(1_000_000_000)),
+        elapsed: Arc::default(),
         paused: Arc::default(),
     }
 }
 
 impl TestClock {
     pub fn moves(&self, milliseconds: i64) {
+        self.elapsed.fetch_add(milliseconds, Ordering::SeqCst);
+        self.is_changed_by(milliseconds);
+    }
+    /// Put forward or back, with no time gone by.
+    pub fn is_changed_by(&self, milliseconds: i64) {
         self.at.fetch_add(milliseconds, Ordering::SeqCst);
     }
 }
@@ -238,6 +247,9 @@ impl TestClock {
 impl Clock for TestClock {
     fn now(&self) -> i64 {
         self.at.load(Ordering::SeqCst)
+    }
+    fn elapsed(&self) -> i64 {
+        self.elapsed.load(Ordering::SeqCst)
     }
     fn pause(&self, _: &DeviceCode, wait: Duration) {
         self.paused.lock().unwrap().push(wait);
@@ -295,6 +307,22 @@ impl Keep for Failing {
     fn clear(&self) -> std::result::Result<(), NotKept> {
         unless(&self.clears)?;
         self.inner.clear()
+    }
+}
+
+/// A host's keep that does something as it is asked to save, and then saves.
+pub struct OnSave<F>(pub KeptInMemory, pub F);
+
+impl<F: Fn() + Send + Sync> Keep for OnSave<F> {
+    fn load(&self) -> std::result::Result<Option<Kept>, NotKept> {
+        self.0.load()
+    }
+    fn save(&self, kept: &Kept) -> std::result::Result<(), NotKept> {
+        (self.1)();
+        self.0.save(kept)
+    }
+    fn clear(&self) -> std::result::Result<(), NotKept> {
+        self.0.clear()
     }
 }
 

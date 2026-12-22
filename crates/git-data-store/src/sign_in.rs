@@ -29,7 +29,7 @@ mod tests;
 
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::Error;
 
@@ -82,7 +82,11 @@ pub struct Kept {
 /// Where a host keeps the sign-in: a phone's Keystore or Keychain, or a file
 /// only the user can read, outside the copy of the repository.
 ///
-/// It is called one call at a time by each `SignIn`, and must not call it back.
+/// It is called one call at a time by each `SignIn`, whose other calls wait for
+/// it: `step`, `signed_in` and `sign_out`, from any thread. So it must neither
+/// call that `SignIn` nor wait for a thread that does. A host whose keep needs
+/// one thread (the main one, say) makes none of those calls on it. Only
+/// `DeviceCode::stop` never waits for the keep.
 pub trait Keep: Send + Sync {
     /// What is kept, or none; none too for what can't be read as a sign-in.
     fn load(&self) -> std::result::Result<Option<Kept>, NotKept>;
@@ -125,7 +129,8 @@ pub enum SignInError {
     Denied,
     /// The code ran out before it was entered.
     CodeExpired,
-    /// The wait was stopped (`DeviceCode::stop`), and nobody was signed in.
+    /// The wait was stopped (`DeviceCode::stop`, or `SignIn::sign_out`), and
+    /// nobody was signed in by it.
     Stopped,
     /// The server refused the application or its request, by the standard's
     /// error code (or GitHub's), where it is one known here.
@@ -223,18 +228,26 @@ pub struct SignedIn {
 pub struct DeviceCode {
     /// What the person enters.
     pub user_code: String,
-    /// Where they enter it.
+    /// Where they enter it: `https://`, but on this machine itself. It may hold
+    /// the code too.
     pub verification_uri: String,
     /// When the code stops working, in milliseconds since 1970.
     pub expires_at: i64,
     device_code: Token,
-    /// Held while the server is asked: one poll at a time. Taken before `state`.
+    /// When the code runs out, by `Clock::elapsed`.
+    runs_out: i64,
+    /// `Keeping::sign_outs` as the code was asked for.
+    sign_outs: u64,
+    /// Held over a poll, and the keeping of what it brings: one at a time.
     polling: Mutex<Polling>,
-    /// Held while the sign-in is kept, so that a stop comes before it or after.
-    state: Mutex<State>,
-    stopped: Condvar,
+    /// How the wait ended, once it has. Held for a moment, with no lock taken
+    /// under it, and never over the server or the keep: a stop waits for
+    /// neither.
+    ended: Mutex<Option<Result<()>>>,
+    has_ended: Condvar,
 }
 
+/// Its times are by `Clock::elapsed`.
 struct Polling {
     interval: i64,
     next: i64,
@@ -242,30 +255,30 @@ struct Polling {
     unreached: Option<Error>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum State {
-    Waiting,
-    SignedIn,
-    Stopped,
-}
-
 impl DeviceCode {
-    /// Stop waiting for the code: once this answers, nobody is signed in by
-    /// it, even if the token came with a poll under way, unless they were
-    /// already. It waits for no server, and wakes a `SignIn::wait`.
+    /// Stop waiting for the code: nobody is then signed in by it, even if the
+    /// token comes with a poll under way. It waits for neither the server nor
+    /// the keep, so any thread may call it, and it wakes a `SignIn::wait`.
+    ///
+    /// A stop that comes once the sign-in is being kept is too late, as one
+    /// after it is: the step answers `SignedIn`, and so does
+    /// `SignIn::signed_in`, which waits for the keep. To be signed out
+    /// whichever came first, use `SignIn::sign_out`.
     pub fn stop(&self) {
-        let mut state = lock(&self.state);
-        if *state == State::Waiting {
-            *state = State::Stopped;
-        }
-        self.stopped.notify_all();
+        let _ = self.end(Err(SignInError::Stopped));
+    }
+
+    /// End the wait so, unless it ended before, and answer how it did.
+    fn end(&self, how: Result<()>) -> Result<Step> {
+        let how = lock(&self.ended).get_or_insert(how).clone();
+        self.has_ended.notify_all();
+        how.map(|()| Step::SignedIn)
     }
 }
 
 impl fmt::Debug for DeviceCode {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("DeviceCode")
-            .field("verification_uri", &self.verification_uri)
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
@@ -285,23 +298,31 @@ pub enum Step {
 
 /// The time, handed in so that the tests need not wait for it.
 trait Clock: Send + Sync {
-    /// In milliseconds since 1970.
+    /// In milliseconds since 1970, as the device has it: a person may change it.
     fn now(&self) -> i64;
-    /// Wait this long, or until the code is stopped.
+    /// Milliseconds gone by, from no time in particular: no change of the
+    /// clock moves it. It may stand still while the device sleeps.
+    fn elapsed(&self) -> i64;
+    /// Wait this long, or until the wait for the code has ended.
     fn pause(&self, code: &DeviceCode, wait: Duration);
 }
 
-struct SystemClock;
+struct SystemClock(Instant);
 
 impl Clock for SystemClock {
     fn now(&self) -> i64 {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);
         since.map_or(0, |since| since.as_millis() as i64)
     }
+    fn elapsed(&self) -> i64 {
+        self.0.elapsed().as_millis() as i64
+    }
     fn pause(&self, code: &DeviceCode, wait: Duration) {
-        let waiting = |state: &mut State| *state == State::Waiting;
-        let state = lock(&code.state);
-        drop(code.stopped.wait_timeout_while(state, wait, waiting));
+        let ended = lock(&code.ended);
+        drop(
+            code.has_ended
+                .wait_timeout_while(ended, wait, |ended| ended.is_none()),
+        );
     }
 }
 
@@ -320,7 +341,8 @@ pub struct SignIn {
     /// Held over a whole renewal, the server's answer and all: a refresh token
     /// is good once, so all who ask share one renewal. Taken before `keeping`.
     renewing: Mutex<()>,
-    /// Held over each use of the keep, and never while a server is asked.
+    /// Held over each use of the keep, and never while a server is asked. A
+    /// `DeviceCode`'s `polling` is taken before it, and its `ended` after.
     keeping: Mutex<Keeping>,
     clock: Box<dyn Clock>,
 }
@@ -330,6 +352,9 @@ struct Keeping {
     /// Whether the keep failed to keep or forget a sign-in: what it holds is
     /// not used until it keeps another.
     failed: bool,
+    /// How often the person has signed out: a wait begun before the last is
+    /// over.
+    sign_outs: u64,
 }
 
 impl fmt::Debug for SignIn {
@@ -346,25 +371,30 @@ impl SignIn {
             keep: Box::new(keep),
             renewing: Mutex::default(),
             keeping: Mutex::default(),
-            clock: Box::new(SystemClock),
+            clock: Box::new(SystemClock(Instant::now())),
         }
     }
 
     /// Begin signing in: ask for a code for the person to enter.
     pub fn begin(&self) -> Result<DeviceCode> {
-        let code = self.server.code(self.clock.now())?;
+        let sign_outs = lock(&self.keeping).sign_outs;
+        let (now, elapsed) = (self.clock.now(), self.clock.elapsed());
+        let code = self.server.code(now)?;
+        let lasts = code.expires_at.saturating_sub(now);
         Ok(DeviceCode {
             user_code: code.user_code,
             verification_uri: code.verification_uri,
             expires_at: code.expires_at,
             device_code: code.device_code,
+            runs_out: elapsed.saturating_add(lasts),
+            sign_outs,
             polling: Mutex::new(Polling {
                 interval: code.interval,
-                next: self.clock.now().saturating_add(code.interval),
+                next: self.clock.elapsed().saturating_add(code.interval),
                 unreached: None,
             }),
-            state: Mutex::new(State::Waiting),
-            stopped: Condvar::new(),
+            ended: Mutex::default(),
+            has_ended: Condvar::new(),
         })
     }
 
@@ -372,37 +402,28 @@ impl SignIn {
     /// its interval has passed, and keep the sign-in if it was, for no
     /// repository yet. Asked sooner, it answers as the last poll did. Not
     /// asking again is stopping, but for a poll under way
-    /// (`DeviceCode::stop`).
+    /// (`DeviceCode::stop`). Its `SignIn` is the one that began the code.
     ///
-    /// An error ends the wait: `Denied`, `CodeExpired`, `Stopped`, `NotKept`,
-    /// or a request the server turned down. `OutOfReach` as an error is a
-    /// code whose time ran out with the server not reached: whether it was
-    /// entered is not known.
+    /// An error ends the wait: `Denied`, `CodeExpired`, `Stopped` (by a
+    /// `sign_out` too), `NotKept`, or a request the server turned down.
+    /// `OutOfReach` as an error is a code whose time ran out with the server
+    /// not reached: whether it was entered is not known. However it ended,
+    /// each later step answers the same, and asks the server nothing.
     pub fn step(&self, code: &DeviceCode) -> Result<Step> {
         let mut polling = lock(&code.polling);
-        match *lock(&code.state) {
-            State::Waiting => {}
-            State::SignedIn => return Ok(Step::SignedIn),
-            State::Stopped => return Err(SignInError::Stopped),
+        if let Some(how) = lock(&code.ended).clone() {
+            return how.map(|()| Step::SignedIn);
         }
-        let now = self.clock.now();
-        let left = polling.next.saturating_sub(now);
-        // More is left than an interval only if the clock was put back.
-        if left > 0 && left <= polling.interval {
+        if lock(&self.keeping).sign_outs != code.sign_outs {
+            return code.end(Err(SignInError::Stopped));
+        }
+        let left = polling.next.saturating_sub(self.clock.elapsed());
+        if left > 0 {
             return Ok(polling.waiting(left));
         }
-        let answer = self.server.poll(&code.device_code, now);
-
-        let mut state = lock(&code.state);
-        if *state == State::Stopped {
-            return Err(SignInError::Stopped);
-        }
+        let answer = self.server.poll(&code.device_code, self.clock.now());
         let error = match answer {
-            Ok(tokens) => {
-                self.save(&mut lock(&self.keeping), &tokens.kept(None, None))?;
-                *state = State::SignedIn;
-                return Ok(Step::SignedIn);
-            }
+            Ok(tokens) => return self.signs_in(code, &tokens.kept(None, None)),
             Err(error) => error,
         };
         let (unreached, at_the_end) = match error {
@@ -412,19 +433,38 @@ impl SignIn {
                 (None, SignInError::CodeExpired)
             }
             SignInError::OutOfReach(ref why) => (Some(why.clone()), error),
-            SignInError::Refused("access_denied") => return Err(SignInError::Denied),
-            SignInError::Refused("expired_token") => return Err(SignInError::CodeExpired),
-            error => return Err(error),
+            SignInError::Refused("access_denied") => return code.end(Err(SignInError::Denied)),
+            SignInError::Refused("expired_token") => {
+                return code.end(Err(SignInError::CodeExpired));
+            }
+            error => return code.end(Err(error)),
         };
         // Asked first, and only then timed: a person back late from the server
         // may have approved in time, and the server is the one that knows.
-        let now = self.clock.now();
-        if now >= code.expires_at {
-            return Err(at_the_end);
+        let elapsed = self.clock.elapsed();
+        if elapsed >= code.runs_out {
+            return code.end(Err(at_the_end));
         }
         polling.unreached = unreached;
-        polling.next = now.saturating_add(polling.interval);
+        polling.next = elapsed.saturating_add(polling.interval);
         Ok(polling.waiting(polling.interval))
+    }
+
+    /// Keep the sign-in that `code` brought, unless the wait was stopped or
+    /// the person signed out since it began.
+    fn signs_in(&self, code: &DeviceCode, kept: &Kept) -> Result<Step> {
+        let mut keeping = lock(&self.keeping);
+        if keeping.sign_outs != code.sign_outs {
+            return code.end(Err(SignInError::Stopped));
+        }
+        // Not kept until it is, and a stop comes too late from here on.
+        let not_kept = code.end(Err(SignInError::NotKept));
+        if not_kept != Err(SignInError::NotKept) {
+            return not_kept;
+        }
+        self.save(&mut keeping, kept)?;
+        *lock(&code.ended) = Some(Ok(()));
+        Ok(Step::SignedIn)
     }
 
     /// Wait until the person has entered the code, a `step` at a time. It ends
@@ -566,10 +606,14 @@ impl SignIn {
         Err(SignInError::Ended(why))
     }
 
-    /// Forget the sign-in here, and what a renewal under way brings back. The
-    /// server is told nothing: the token lasts until it ends.
+    /// Forget the sign-in here, and stop every wait for a code begun before:
+    /// once this answers, none of them signs anybody in, and a renewal under
+    /// way keeps nothing it brings back. It waits for the keep, and for no
+    /// server. The server is told nothing: the token lasts until it ends.
     pub fn sign_out(&self) -> Result<()> {
-        self.clear(&mut lock(&self.keeping))
+        let mut keeping = lock(&self.keeping);
+        keeping.sign_outs += 1;
+        self.clear(&mut keeping)
     }
 
     fn load(&self, keeping: &Keeping) -> Result<Option<Kept>> {
@@ -582,6 +626,8 @@ impl SignIn {
     /// Keep a sign-in, or be signed out: what was kept before is not used in
     /// its place, as its refresh token may be spent.
     fn save(&self, keeping: &mut Keeping, kept: &Kept) -> Result<()> {
+        // Failed until it has not: a keep may panic.
+        keeping.failed = true;
         let saved = self.keep.save(kept);
         keeping.failed = saved.is_err();
         if saved.is_err() {
@@ -592,6 +638,7 @@ impl SignIn {
     }
 
     fn clear(&self, keeping: &mut Keeping) -> Result<()> {
+        keeping.failed = true;
         let cleared = self.keep.clear();
         keeping.failed = cleared.is_err();
         Ok(cleared?)
