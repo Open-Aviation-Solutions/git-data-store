@@ -573,10 +573,11 @@ the save, or a save it was kept in place of, was kept by version 2. An answer ta
 save it answers, so a save in question that carries on one kept before 0.6.0 holds as that one
 did. It is false where it is not there. **`answers`**
 (git-data-store#69, below) are those given while the save waited, oldest first. The version is
-still 3. **A file from 0.9.0** has none, and is read with none noted: an answer given from then on is
-noted on every save waiting, one that 0.9.0 held or had put in question among them, but one
-given on 0.9.0 is not known, and does not stand. **0.9.0 reads a file with them**, leaves them
-out when it next writes it, and then replaces an answer as it always did. A save is a
+still 3. **A file from 0.10.0 or 0.9.0** has none, and is read with none noted: an answer given
+from then on is noted on every save waiting, one that the earlier version held or had put in
+question among them, but one given on it is not known, and does not stand. **0.10.0 and 0.9.0
+read a file with them**, leave them out when they next write it, and then replace an answer as
+they always did. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
