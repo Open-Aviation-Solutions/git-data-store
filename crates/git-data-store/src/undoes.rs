@@ -2,16 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Whether a held save would change what an answer wrote (git-data-store#69):
-//! what the answer's commit changed, against what the save would, field by
-//! field as `three_way` compares, in the stored files. A file that is not
-//! JSON is one value, as a list is.
+//! Whether a save that waited when an answer was given would change what the
+//! answer wrote (git-data-store#69): what the answer's commit changed, against
+//! what the save would, field by field as `three_way` compares, in the stored
+//! files. A file that is not JSON is one value, as a list is.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::files::{file_at, find};
+use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
+use crate::waiting::Answer;
 use crate::{commit_id, Changeset, Result};
 
 use gix_hash::ObjectId;
@@ -29,20 +32,22 @@ struct Change {
     now: Option<Value>,
 }
 
-/// The first file, as it is at `tip`, where `changeset` would change a field
-/// that one of the commits `answers` changed. Where one of those is not here,
-/// as after a `replace`, what it changed can't be told, and any file is one.
+/// Each field that `changeset`, made on `tip`, would change from what these
+/// answers wrote, oldest first, as the last of them to write it left it, with
+/// the file it is in: none that it would leave as the answer did. Where an
+/// answer's commit is not here, as after a `replace`, what it wrote can't be
+/// told, and each field changed is one.
 ///
 /// None for a changeset that writes nothing: a deletion held behind the save
 /// that made its record is carried out (git-data-store#29).
 pub(crate) fn undoes(
     repo: &Repository,
-    answers: &[String],
+    answers: &[&Answer],
     changeset: &Changeset,
     tip: ObjectId,
-) -> Result<Option<String>> {
+) -> Result<Vec<Undone>> {
     if answers.is_empty() || changeset.writes.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let mut files = Vec::new();
     for file in &changeset.writes {
@@ -53,21 +58,79 @@ pub(crate) fn undoes(
         files.push((path.clone(), at(repo, tip, path)?, None));
     }
     let asked = changes(files);
-    for answer in answers {
-        let commit = match commit_id(answer) {
+    let mut undone = Vec::new();
+    // The fields of each change that a later answer wrote.
+    let mut settled: Vec<(usize, Vec<String>)> = Vec::new();
+    for answer in answers.iter().rev() {
+        let left_at = match commit_id(&answer.at) {
             Some(id) if repo.has_commit(id)? => id,
-            _ => return Ok(asked.first().map(|change| change.paths[0].clone())),
+            _ => {
+                for change in &asked {
+                    undone.extend(
+                        change
+                            .fields()
+                            .into_iter()
+                            .map(|field| change.undone(field)),
+                    );
+                }
+                return Ok(undone);
+            }
         };
-        let wrote = changes(changed_by(repo, commit)?);
-        for change in &asked {
+        let wrote = settled_by(repo, &answer.wrote)?;
+        let mut by_this = Vec::new();
+        for (n, change) in asked.iter().enumerate() {
             for written in &wrote {
-                if same_record(repo, change, written, commit, tip)? && overlap(change, written) {
-                    return Ok(Some(change.paths[0].clone()));
+                if !same_record(repo, change, written, left_at, tip)? {
+                    continue;
+                }
+                let left = at(repo, left_at, written.left())?;
+                for field in overlap(change, written) {
+                    if settled
+                        .iter()
+                        .any(|(m, by)| *m == n && field.starts_with(by))
+                    {
+                        continue;
+                    }
+                    if !alike_at(&change.now, &left, &field) {
+                        undone.push(change.undone(field.clone()));
+                    }
+                    by_this.push((n, field));
                 }
             }
         }
+        settled.extend(by_this);
     }
-    Ok(None)
+    Ok(undone)
+}
+
+/// A field of a record that a save would change from what an answer wrote.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Undone {
+    /// The file the record is in, or, moved to another, both.
+    pub paths: Vec<String>,
+    pub field: Vec<String>,
+}
+
+/// Whether a save's commit changed a field that one of the commits `wrote`
+/// did.
+pub(crate) fn settles(repo: &Repository, commit: &String, wrote: &[String]) -> Result<bool> {
+    let commit = std::slice::from_ref(commit);
+    let (one, other) = (settled_by(repo, commit)?, settled_by(repo, wrote)?);
+    let mut pairs = one.iter().flat_map(|a| other.iter().map(move |b| (a, b)));
+    Ok(pairs.any(|(a, b)| {
+        a.paths.iter().any(|path| b.paths.contains(path)) && !overlap(a, b).is_empty()
+    }))
+}
+
+/// What these commits changed, but for those not here.
+fn settled_by(repo: &Repository, commits: &[String]) -> Result<Vec<Change>> {
+    let mut all = Vec::new();
+    for commit in commits.iter().filter_map(|commit| commit_id(commit)) {
+        if repo.has_commit(commit)? {
+            all.extend(changes(changed_by(repo, commit)?));
+        }
+    }
+    Ok(all)
 }
 
 /// Whether a save's change and an answer's are of one record: they share a
@@ -83,18 +146,32 @@ fn same_record(
     if change.paths.iter().any(|path| written.paths.contains(path)) {
         return Ok(true);
     }
-    let left = &written.paths[written.paths.len() - 1];
     Ok(written.now.is_some()
         && change.was.is_some()
-        && file_at(repo, tip, left)?.is_none()
+        && file_at(repo, tip, written.left())?.is_none()
         && file_at(repo, commit, &change.paths[0])?.is_none())
 }
 
-/// Whether two changes are of one field, or of one within the other.
-fn overlap(one: &Change, other: &Change) -> bool {
+/// Each field both changes are of, or, where one is within the other, the one
+/// within.
+fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
     let (one, other) = (one.fields(), other.fields());
-    one.iter()
-        .any(|a| other.iter().any(|b| a.starts_with(b) || b.starts_with(a)))
+    let pairs = one.iter().flat_map(|a| other.iter().map(move |b| (a, b)));
+    let within = pairs.filter_map(|(a, b)| match (a.starts_with(b), b.starts_with(a)) {
+        (true, _) => Some(a.clone()),
+        (_, true) => Some(b.clone()),
+        _ => None,
+    });
+    within.collect()
+}
+
+/// Whether two records are there or not alike, and have the same at a field.
+fn alike_at(one: &Option<Value>, other: &Option<Value>, field: &[String]) -> bool {
+    fn at<'a>(record: &'a Option<Value>, field: &[String]) -> Option<&'a Value> {
+        let field = field.iter();
+        field.fold(record.as_ref(), |value, key| value?.get(key.as_str()))
+    }
+    one.is_some() == other.is_some() && at(one, field) == at(other, field)
 }
 
 impl Change {
@@ -107,6 +184,18 @@ impl Change {
             &mut fields,
         );
         fields.into_iter().map(|clash| clash.field).collect()
+    }
+
+    /// The file it left the record in, or deleted.
+    fn left(&self) -> &str {
+        &self.paths[self.paths.len() - 1]
+    }
+
+    fn undone(&self, field: Vec<String>) -> Undone {
+        Undone {
+            paths: self.paths.clone(),
+            field,
+        }
     }
 }
 
@@ -158,30 +247,59 @@ fn alike(one: &Option<Value>, other: &Option<Value>) -> usize {
 
 /// Each file a commit changed, as its parent had it and as it does.
 fn changed_by(repo: &Repository, commit: ObjectId) -> Result<Vec<File>> {
-    let after = find(repo, commit, "**")?;
-    let before = match repo.commit(commit)?.1.first() {
-        Some(parent) => find(repo, *parent, "**")?,
-        None => Vec::new(),
+    let (after, parents, _) = repo.commit(commit)?;
+    let before = match parents.first() {
+        Some(parent) => Some(repo.commit(*parent)?.0),
+        None => None,
     };
     let mut files = Vec::new();
-    for (path, id) in &after {
-        // Both are in order, by path.
-        let was = before.binary_search_by(|(other, _)| other.cmp(path));
-        let was = was.ok().map(|at| before[at].1);
-        if was != Some(*id) {
-            let was = was.map(|id| stored(repo, id)).transpose()?;
-            files.push((path.clone(), was, Some(stored(repo, *id)?)));
-        }
-    }
-    for (path, id) in &before {
-        if after
-            .binary_search_by(|(other, _)| other.cmp(path))
-            .is_err()
-        {
-            files.push((path.clone(), Some(stored(repo, *id)?), None));
-        }
-    }
+    changed_within(repo, "", before, Some(after), &mut files)?;
     Ok(files)
+}
+
+/// Each file that differs between two directories at `path`, either of which
+/// may not be there. What is the same in both is not read.
+fn changed_within(
+    repo: &Repository,
+    path: &str,
+    before: Option<ObjectId>,
+    after: Option<ObjectId>,
+    files: &mut Vec<File>,
+) -> Result<()> {
+    let mut entries = BTreeMap::new();
+    for (side, tree) in [before, after].into_iter().enumerate() {
+        for entry in tree
+            .map(|id| repo.tree(id))
+            .transpose()?
+            .into_iter()
+            .flatten()
+        {
+            let name = String::from_utf8_lossy(&entry.filename).into_owned();
+            let sides: &mut [Option<(ObjectId, bool)>; 2] = entries.entry(name).or_default();
+            if is_file(entry.mode) || entry.mode.is_tree() {
+                sides[side] = Some((entry.oid, entry.mode.is_tree()));
+            }
+        }
+    }
+    for (name, sides) in entries {
+        if sides[0] == sides[1] {
+            continue;
+        }
+        let path = format!("{path}{name}");
+        let [before, after] = sides.map(|side| side.filter(|(_, tree)| *tree).map(|(id, _)| id));
+        if before.is_some() || after.is_some() {
+            changed_within(repo, &format!("{path}/"), before, after, files)?;
+        }
+        let file = |side: Option<(ObjectId, bool)>| {
+            let id = side.filter(|(_, tree)| !tree).map(|(id, _)| id);
+            id.map(|id| stored(repo, id)).transpose()
+        };
+        let (was, now) = (file(sides[0])?, file(sides[1])?);
+        if was.is_some() || now.is_some() {
+            files.push((path, was, now));
+        }
+    }
+    Ok(())
 }
 
 fn at(repo: &Repository, commit: ObjectId, path: &str) -> Result<Option<Value>> {

@@ -163,16 +163,55 @@ pub(crate) struct Entry {
     /// answers. False where it is not there.
     #[serde(default)]
     pub not_all_noted: bool,
-    /// Whether it has come to nothing since it was kept, as it arrived or
-    /// tried later, and so was held if it still waits. Never unset. Not noted
-    /// before git-data-store#69 (`held_until_told`).
+    /// The answers given while it waited, oldest first: what they wrote, it
+    /// is not to change unasked (`undoes`, git-data-store#69). None of a save
+    /// made since, and none noted by 0.9.0.
     #[serde(default)]
-    pub came_to_nothing: bool,
-    /// The commits that say what the answers given while it was held wrote:
-    /// each answer's, and the first of the save it answered. What they
-    /// changed, it is not to change unasked (`undoes`, git-data-store#69).
-    #[serde(default)]
-    pub answers: Vec<String>,
+    pub answers: Vec<Answer>,
+}
+
+/// An answer given in another's place while a save waited, as noted on that
+/// save.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Answer {
+    /// The commits whose changes the answer settled: those that carried the
+    /// save it answered, oldest first, as what it asks may be there already,
+    /// and its own, if it made one.
+    pub wrote: Vec<String>,
+    /// The commit the branch was at once it was given: the answer's own, if
+    /// it made one.
+    pub at: String,
+    /// For a save that was on the branch when it was given, the saves that
+    /// put there after it what the answer settled, by their ids: the answer
+    /// itself among them, if it made a commit. While all of those are still to
+    /// be tried after the save, it comes before the answer, which was given
+    /// over it.
+    pub after: Vec<String>,
+}
+
+impl Entry {
+    /// Every commit that has carried it, or the save it answered, oldest
+    /// first.
+    pub fn carried(&self) -> Vec<String> {
+        [self.answered.as_slice(), &self.commits].concat()
+    }
+
+    /// The answers that would be written over by this save where it is tried
+    /// before the saves `to_come`.
+    pub fn standing(&self, to_come: &[String]) -> Vec<&Answer> {
+        let before = |answer: &Answer| {
+            !answer.after.is_empty() && answer.after.iter().all(|save| to_come.contains(save))
+        };
+        let answers = self.answers.iter();
+        answers.filter(|answer| !before(answer)).collect()
+    }
+
+    /// Take out the answers that one of these commits carried, or the save
+    /// answered: dropped, or answered again.
+    pub fn forget(&mut self, commits: &[String]) {
+        self.answers
+            .retain(|answer| !answer.wrote.iter().any(|commit| commits.contains(commit)));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -241,7 +280,6 @@ impl Record {
         if version < 3 {
             from_version_2(&mut record);
         }
-        held_until_told(&mut record);
         let record: Record = serde_json::from_value(record).map_err(unread)?;
         if same_repository(&record.repository, repository) {
             return Ok(Record {
@@ -367,18 +405,6 @@ fn from_version_2(record: &mut serde_json::Value) {
             Vec::<serde_json::Value>::new().into(),
         );
         save.insert("not_all_noted".to_string(), true.into());
-    });
-}
-
-/// A save kept before `came_to_nothing` was noted (git-data-store#69), in
-/// version 3 too, which did not change for it: one to be tried is taken to
-/// have come to nothing, as nearly every one has. One in question can't be
-/// told, and is taken not to.
-fn held_until_told(record: &mut serde_json::Value) {
-    each_save(record, &mut |save| {
-        let is = |field| save.get(field).is_some_and(|value| value == true);
-        let to_be_tried = save.get("commit").is_none_or(|c| c.is_null()) && !is("in_question");
-        save.entry("came_to_nothing").or_insert(to_be_tried.into());
     });
 }
 
