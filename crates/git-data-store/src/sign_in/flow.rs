@@ -35,6 +35,21 @@ const CODES: [&str; 15] = [
     "unsupported_grant_type",
 ];
 
+/// Those that say, of a renewal, that the refresh token itself is no good. Any
+/// other is about the request, the application or something on the way, and
+/// says nothing of the sign-in.
+pub(super) const RENEWS_NO_MORE: [&str; 3] = [
+    // GitHub's "Generating a user access token for a GitHub App": the refresh
+    // token is "invalid or expired".
+    "bad_refresh_token",
+    // RFC 6749, section 5.2: "invalid, expired, revoked" or another client's.
+    "invalid_grant",
+    // GitHub's answer to a refresh token used already, as pilot-logbook has it
+    // (`web/tests/sign-in.test.ts`). GitHub documents it for a wrong client id,
+    // for which the refresh token is no good either.
+    "incorrect_client_credentials",
+];
+
 /// The server signed in with: its two endpoints, and the client the
 /// application is to it.
 #[derive(Debug, Clone)]
