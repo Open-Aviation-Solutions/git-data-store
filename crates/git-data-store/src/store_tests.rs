@@ -1930,12 +1930,16 @@ fn saves_kept_by_a_later_version_are_refused_and_left() {
 }
 
 /// Killed wherever it has come to in keeping, sending, starting again and
-/// replaying:
-/// every save that has a commit has it waiting on the branch, and all can be
-/// sent after. Each save is replayed after to a path of its own (its intent),
-/// as an application's new records are: with one path for all, the first to be
+/// replaying: every save that has a commit has it waiting on the branch, the
+/// commit each was read at is noted and still in the copy, and all can be sent
+/// after.
+///
+/// Each save is replayed after to a path of its own (its intent), as an
+/// application's new records are: with one path for all, the first to be
 /// replayed would make it under the rest, read before it was there, and the
-/// safety net would ask about them.
+/// safety net would ask about them. A path of its own was never there before,
+/// so the replay would not show that what a save was read at was lost: that is
+/// checked by itself.
 #[test]
 fn a_kill_while_saves_wait_is_recovered_from() {
     if let Some(store) = to_be_killed() {
@@ -1971,6 +1975,9 @@ fn a_kill_while_saves_wait_is_recovered_from() {
         let record = crate::waiting::Record::read(&root.path().join("waiting.json"), &server.url());
         let waiting = git(&copy, &["rev-list", "refs/remotes/origin/main..main"]);
         for save in record.unwrap().saves {
+            let read_at = save.read_at.as_deref();
+            let was = read_at.and_then(|commit| store.files_at(commit).unwrap());
+            assert!(was.is_some(), "{read_at:?}, read at, is not here: {save:?}");
             if let Some(commit) = save.commit {
                 assert!(waiting.contains(&commit), "{commit} is not waiting");
             }
