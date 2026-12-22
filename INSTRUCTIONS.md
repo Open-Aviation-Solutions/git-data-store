@@ -19,6 +19,11 @@ is decided by the application and handed to the store as a changeset; what a
 save meant (its intent, kept beside the copy until it is sent, so that it can
 be replayed) is opaque text to the store, versioned by each application.
 
+The crate may also sign in to the server that holds the repository, as the
+optional feature `sign-in`, off by default (git-data-store#61): the device
+flow, for any server that has it. The client id is each application's, and so
+is where the sign-in is kept.
+
 Out of scope (do not add here): an application's stored format or layout, its
 rules, and any user interface.
 
@@ -293,5 +298,6 @@ done, GitHub creates the `release` environment with no rule on it.
 
 `make help` lists the targets; `make check` (lint with `cargo clippy
 --workspace --all-targets -- -D warnings`, format check, licence headers,
-tests) is what CI and the Release workflow run. CI runs on a pull request
+tests; the lint and the tests once without the crate's features and once with
+them all) is what CI and the Release workflow run. CI runs on a pull request
 that is not a draft.

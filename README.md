@@ -29,6 +29,10 @@ deletes (`StoredFile`, `Changeset`), and files are named by patterns
 what holds, is in
 [its `INSTRUCTIONS.md`](crates/git-data-store/INSTRUCTIONS.md).
 
+With the optional feature `sign-in`, which is off by default and brings no
+dependency, the crate also signs a person in to the server that holds the
+repository, by the device flow (`sign_in::SignIn`). Not released yet.
+
 Until `1.0` a breaking release is a minor version, so take it by a caret
 range, as
 [`INSTRUCTIONS.md`, "Consumers"](INSTRUCTIONS.md#consumers) sets out.

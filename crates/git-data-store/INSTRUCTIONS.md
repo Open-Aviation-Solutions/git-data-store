@@ -16,7 +16,7 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   host shows. `src/driver.rs`: replaying the saves
   waiting apart, and moving the branch once, and putting a save on the tip as it arrives or
   as an answer (ADR 0001). `src/transport.rs`: how that reaches the
-  server.
+  server. `src/sign_in.rs`: signing in, with the feature `sign-in` alone.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
   (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
   What the files mean, and what a save did, are the application's. Nor does the three-way
@@ -955,6 +955,25 @@ git's smart HTTP is carried by `reqwest`, with the version and TLS of Tauri's HT
   in buffers. A request given up is cut off, so that the server can't take it for a whole one.
 - **On iOS the TLS is the system's**, and its errors are told apart by the codes in
   pilot-logbook-tauri#56. That code is tested on those codes as text; it has not run on iOS.
+
+## Signing in (`sign_in.rs`, git-data-store#61)
+
+The feature `sign-in`, off by default: without it nothing of this is built, and it brings no
+dependency. It is a port of pilot-logbook's `web/src/device-flow.ts` and `web/src/git/sign-in.ts`,
+so until pilot-logbook moves to it a fix to one goes to the other. `src/sign_in/flow.rs` is what
+is said to the server (RFC 8628), any server's; `src/sign_in.rs` is what a host calls. So far
+it asks for a code; the wait for it, the keeping and the renewing follow.
+
+- **No token or code is shown**: not in an error, a log, a panic or a `Debug`. The server's own
+  words are never passed on, as it can repeat what it was sent: an error code is named only if
+  it is one of `CODES`, and as it is spelled there. Every way a request can fail is
+  tested with a secret wherever the answer has room for one (`failures_that_repeat_a_secret`),
+  with all that is logged listened to: put a new kind of failure there.
+- **No redirect is followed**, not even within the server, and `http://` goes to this machine
+  alone (`transport.rs`, `checked` and `post_form`). The address the server says to enter the
+  code at is held to the same, as a page may open it, and no `Debug` shows it, as it may hold
+  the code.
+- **The time is handed in** (`Clock`), so that no test waits for it.
 
 ## gitoxide, and what is ours
 

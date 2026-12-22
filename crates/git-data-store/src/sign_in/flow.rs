@@ -1,0 +1,158 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What is said to the server that signs a person in: the device flow's
+//! requests (RFC 8628). Nothing here is any one server's, and nothing the
+//! server says is passed on in its own words: it could repeat what it was sent.
+
+use reqwest::{StatusCode, Url};
+use serde_json::{Map, Value};
+
+use super::SignInError;
+use crate::transport::{checked, post_form};
+use crate::Error;
+
+/// The error codes a server answers with, of the standards' (RFC 6749, section
+/// 5.2, and RFC 8628, section 3.5) and GitHub's: the only ones named in an
+/// error, each as it is spelled here.
+const CODES: [&str; 15] = [
+    "access_denied",
+    "authorization_pending",
+    "bad_refresh_token",
+    "bad_verification_code",
+    "device_flow_disabled",
+    "expired_token",
+    "incorrect_client_credentials",
+    "incorrect_device_code",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_request",
+    "invalid_scope",
+    "slow_down",
+    "unauthorized_client",
+    "unsupported_grant_type",
+];
+
+/// The server signed in with: its two endpoints, and the client the
+/// application is to it.
+#[derive(Debug, Clone)]
+pub struct SignInServer {
+    client_id: String,
+    device_code_url: Url,
+    /// Checked with the other, and not asked yet: the wait for the code will.
+    #[expect(dead_code)]
+    token_url: Url,
+}
+
+/// A code just asked for.
+pub(super) struct Code {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_at: i64,
+}
+
+impl SignInServer {
+    /// `client_id` is the application's own, and public: the device flow has
+    /// no secret. The addresses are where a code is asked for, and where the
+    /// token is polled for and renewed. Each must be `https://`, but to this
+    /// machine itself, and hold no user name or password.
+    pub fn new(
+        client_id: &str,
+        device_code_url: &str,
+        token_url: &str,
+    ) -> Result<SignInServer, SignInError> {
+        Ok(SignInServer {
+            client_id: client_id.to_string(),
+            device_code_url: address(device_code_url, "the address a code is asked for at")?,
+            token_url: address(token_url, "the address a token is asked for at")?,
+        })
+    }
+
+    /// Ask for a code for the person to enter.
+    pub(super) fn code(&self, now: i64) -> Result<Code, SignInError> {
+        let answer = self.ask(&self.device_code_url, &[])?;
+        let (Some(_), Some(user_code), Some(verification_uri), Some(expires_at)) = (
+            text(&answer, "device_code"),
+            text(&answer, "user_code"),
+            text(&answer, "verification_uri"),
+            after(&answer, "expires_in", now),
+        ) else {
+            return Err(other("the server answered without a code"));
+        };
+        // A page may open it as it is.
+        let verification_uri = address(verification_uri, "the address the code is entered at")?;
+        Ok(Code {
+            user_code: user_code.to_string(),
+            verification_uri: verification_uri.to_string(),
+            expires_at,
+        })
+    }
+
+    /// POST a form and read the JSON answer. An `error` it names is `Refused`,
+    /// whatever the status (GitHub answers 200 with one), but one that is no
+    /// code known here with a status of the server's own failure: a gateway
+    /// may say `error` too, and has refused nothing.
+    fn ask(&self, url: &Url, form: &[(&str, &str)]) -> Result<Map<String, Value>, SignInError> {
+        let mut form = form.to_vec();
+        form.push(("client_id", &self.client_id));
+        let (status, body) = post_form(url, &form).map_err(SignInError::from_transport)?;
+        let answer = match serde_json::from_slice(&body) {
+            Ok(Value::Object(answer)) => Some(answer),
+            _ => None,
+        };
+        let error = answer.as_ref().and_then(|answer| text(answer, "error"));
+        if let Some(code) = CODES.iter().find(|code| Some(**code) == error) {
+            return Err(SignInError::Refused(code));
+        }
+        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(out_of_reach("the server could not answer", status));
+        }
+        if error.is_some() {
+            return Err(SignInError::Refused("an error code not known here"));
+        }
+        if !status.is_success() {
+            // A redirect among them, which is not followed.
+            let status = status.as_u16();
+            let why = format!("the server turned down the request (HTTP status {status})");
+            return Err(SignInError::Other(why));
+        }
+        // As a network's own sign-in page is.
+        answer.ok_or_else(|| {
+            out_of_reach(
+                "something other than the server answered, or it gave no answer that can be read",
+                status,
+            )
+        })
+    }
+}
+
+/// An address that is `https://`, or to this machine itself (`checked`).
+fn address(url: &str, what: &str) -> Result<Url, SignInError> {
+    checked(url, what).map_err(|error| SignInError::Other(error.why().to_string()))
+}
+
+fn other(why: &str) -> SignInError {
+    SignInError::Other(why.to_string())
+}
+
+fn out_of_reach(why: &str, status: StatusCode) -> SignInError {
+    let status = status.as_u16();
+    SignInError::OutOfReach(Error::Unreachable(format!("{why} (HTTP status {status})")))
+}
+
+/// A field's text, or none where it is empty.
+fn text<'a>(answer: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
+    let text = answer.get(field)?.as_str()?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// A number of seconds from now as a time.
+fn after(answer: &Map<String, Value>, field: &str, now: i64) -> Option<i64> {
+    let seconds = answer.get(field)?.as_f64()?;
+    Some(now.saturating_add(milliseconds(seconds)))
+}
+
+fn milliseconds(seconds: f64) -> i64 {
+    (seconds * 1000.0) as i64
+}

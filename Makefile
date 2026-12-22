@@ -26,14 +26,19 @@ help: ## List available targets
 
 # No `dev`: these are libraries, with nothing to run.
 
-build: ## Compile the crate
+# Each of the three is done without the crate's optional features and with them
+# all: what an application that signs in builds, and one that doesn't.
+build: ## Compile the crate, without its features and with them
 	cargo build --workspace
+	cargo build --workspace --all-features
 
-test: ## Run the tests
+test: ## Run the tests, without the features and with them
 	cargo test --workspace
+	cargo test --workspace --all-features
 
 lint: ## Lint with clippy, treating warnings as errors
 	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 fmt: ## Format the code
 	cargo fmt --all
