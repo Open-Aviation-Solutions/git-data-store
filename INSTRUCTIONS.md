@@ -22,7 +22,9 @@ be replayed) is opaque text to the store, versioned by each application.
 The crate may also sign in to the server that holds the repository, as the
 optional feature `sign-in`, off by default (git-data-store#61): the device
 flow, for any server that has it. The client id is each application's, and so
-is where the sign-in is kept.
+is where the sign-in is kept. GitHub's own part is apart from that: its
+addresses, and what a sign-in reaches there, as data
+(git-data-store#62).
 
 Out of scope (do not add here): an application's stored format or layout, its
 rules, and any user interface.

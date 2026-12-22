@@ -1,0 +1,295 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What is GitHub's own: where a GitHub App's sign-in is made ([`server`]),
+//! and what one reaches ([`Api`]): the account, and the repositories that App
+//! is installed on. It answers what GitHub says and decides nothing: which
+//! repository is wanted, and what to say where there is none or several, are
+//! the application's.
+//!
+//! As the store's calls do, each takes a token and never keeps it, and fails as
+//! they do, with an [`Error`]. It asks everything with that one token, so
+//! another caller's renewal may end the token part-way, and the call is then
+//! refused as a whole. A host asks again once:
+//!
+//! ```no_run
+//! # use git_data_store::sign_in::{github, SignIn};
+//! # use git_data_store::Error;
+//! # fn find(sign_in: &SignIn) -> Result<(), Box<dyn std::error::Error>> {
+//! let api = github::Api::default();
+//! let mut token = sign_in.token()?;
+//! let mut found = api.installations(&token);
+//! if let Err(Error::TokenRefused(_)) = found {
+//!     sign_in.refused(&token)?;
+//!     token = sign_in.token()?;
+//!     found = api.installations(&token);
+//! }
+//! let repositories: Vec<_> = found?.into_iter().flat_map(|on| on.repositories).collect();
+//! // Where an application wants the only one, say:
+//! if let [repository] = &repositories[..] {
+//!     sign_in.reaches(&token, &repository.url)?;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+use reqwest::header::{HeaderMap, RETRY_AFTER};
+use reqwest::{StatusCode, Url};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::{SignInServer, Token};
+use crate::transport::{checked, get};
+use crate::{Error, Result};
+
+/// The version of GitHub's API that is asked for, which it answers for at least
+/// two years after the next one is out, and then with 410 (its documentation,
+/// "API Versions").
+const VERSION: &str = "2026-03-10";
+
+/// How many of a list are asked for at a time: the most that GitHub gives.
+const PAGE: usize = 100;
+
+/// GitHub, to sign in to by the device flow. `client_id` is that of the
+/// application's own GitHub App, which has the device flow turned on.
+pub fn server(client_id: &str) -> SignInServer {
+    SignInServer::new(
+        client_id,
+        "https://github.com/login/device/code",
+        "https://github.com/login/oauth/access_token",
+    )
+    .expect("GitHub's addresses are https")
+}
+
+/// GitHub's API, asked with a token of a sign-in to it.
+#[derive(Debug, Clone)]
+pub struct Api(Url);
+
+/// The account signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// Its username, which can be changed.
+    pub login: String,
+    /// Its number, which can't. GitHub links a commit to the account by the
+    /// address `{id}+{login}@users.noreply.github.com`, whatever becomes of the
+    /// username.
+    pub id: u64,
+    /// The name on its profile, if there is one.
+    pub name: Option<String>,
+    /// The email shown to everybody on its profile. None where none is, which
+    /// is not an account without one.
+    pub email: Option<String>,
+}
+
+/// The App installed on one account, where the person signed in can reach a
+/// repository of it. That account may be another's: an organisation the person
+/// is in, or the owner of a repository they work on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installation {
+    /// The username of the account it is on (an enterprise's short name, if it
+    /// is on one); none where GitHub names none.
+    pub account: Option<String>,
+    /// Whether it is suspended, which keeps the App from that account. Its
+    /// repositories are then not asked for, and `repositories` is empty.
+    pub suspended: bool,
+    /// Those the App is installed on and the person can reach. It may be none.
+    pub repositories: Vec<Repository>,
+}
+
+/// A repository the App is installed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    /// `owner/name`, as a person knows it.
+    pub full_name: String,
+    /// Its address, for the store's settings and `SignIn::reaches`. It is the
+    /// one it has now: a repository that was renamed since is another here.
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct UserAnswer {
+    login: String,
+    id: u64,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InstallationAnswer {
+    id: u64,
+    account: Option<AccountAnswer>,
+    suspended_at: Option<String>,
+}
+
+/// An enterprise has a `slug`, and no `login`.
+#[derive(Deserialize)]
+struct AccountAnswer {
+    login: Option<String>,
+    slug: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryAnswer {
+    full_name: String,
+    clone_url: String,
+}
+
+impl Default for Api {
+    fn default() -> Api {
+        Api::at("https://api.github.com").expect("GitHub's address is https")
+    }
+}
+
+impl Api {
+    /// The API at another address, as a test's server has. It must be
+    /// `https://`, but to this machine itself, and hold no user name or
+    /// password.
+    pub fn at(url: &str) -> Result<Api> {
+        checked(url, "the address of GitHub's API").map(Api)
+    }
+
+    /// Whose sign-in it is. `SignIn::signed_in_as` notes its login.
+    pub fn account(&self, token: &Token) -> Result<Account> {
+        let user: UserAnswer = read(self.ask("/user", None, token)?)?;
+        let some = |text: Option<String>| text.filter(|text| !text.is_empty());
+        Ok(Account {
+            login: user.login,
+            id: user.id,
+            name: some(user.name),
+            email: some(user.email),
+        })
+    }
+
+    /// Everywhere the App is installed that the person signed in can reach,
+    /// with its repositories: all of it, or an error. None where it is
+    /// installed nowhere they can.
+    ///
+    /// It is a request for the installations, and one for each of them, or for
+    /// each hundred where there are more, one after another. So it takes a
+    /// while for an account that reaches thousands of repositories.
+    ///
+    /// `TokenRefused` is for `SignIn::refused`. With `Unreachable` the same may
+    /// be asked again later: GitHub was not reached or could not answer, it was
+    /// asked too often, or its list changed as it was read.
+    pub fn installations(&self, token: &Token) -> Result<Vec<Installation>> {
+        let found = self.list("/user/installations", "installations", token)?;
+        let installation = |found: InstallationAnswer| {
+            let suspended = found.suspended_at.is_some();
+            let path = format!("/user/installations/{}/repositories", found.id);
+            let repositories = match suspended {
+                true => Vec::new(),
+                false => self.list(&path, "repositories", token)?,
+            };
+            Ok(Installation {
+                account: found.account.and_then(|on| on.login.or(on.slug)),
+                suspended,
+                repositories: repositories
+                    .into_iter()
+                    .map(repository)
+                    .collect::<Result<_>>()?,
+            })
+        };
+        found.into_iter().map(installation).collect()
+    }
+
+    /// The whole of a list, a page at a time. Each page says how many there are
+    /// in all, so that a part is never taken for the whole: if that changes
+    /// between pages, or that many don't come, something may have been passed
+    /// over.
+    fn list<T: DeserializeOwned>(&self, path: &str, of: &str, token: &Token) -> Result<Vec<T>> {
+        let mut all: Vec<T> = Vec::new();
+        let mut total = None;
+        for page in 1.. {
+            let query = format!("per_page={PAGE}&page={page}");
+            let mut answer = self.ask(path, Some(&query), token)?;
+            let count = answer.get("total_count").and_then(Value::as_u64);
+            let count = count.ok_or_else(not_githubs)?;
+            let more: Vec<T> = read(answer.remove(of).unwrap_or_default())?;
+            let no_more = more.is_empty();
+            all.extend(more);
+            let have = all.len() as u64;
+            if *total.get_or_insert(count) != count || have > count || (no_more && have < count) {
+                return Err(unreachable("GitHub's list changed as it was read"));
+            }
+            if have == count {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// GET a path of the API's, and read the JSON answer. Nothing GitHub says is
+    /// passed on in its own words, which could repeat the token.
+    fn ask(&self, path: &str, query: Option<&str>, token: &Token) -> Result<Map<String, Value>> {
+        let mut url = self.0.clone();
+        url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
+        url.set_query(query);
+        let headers = [
+            ("accept", "application/vnd.github+json"),
+            ("x-github-api-version", VERSION),
+        ];
+        let (status, headers, body) = get(&url, token.secret(), &headers)?;
+        let answer = serde_json::from_slice(&body).ok();
+        if status == StatusCode::UNAUTHORIZED {
+            let why = "GitHub refused the sign-in (HTTP status 401)";
+            return Err(Error::TokenRefused(why.to_string()));
+        }
+        let status_is = format!("(HTTP status {})", status.as_u16());
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::FORBIDDEN && asked_too_often(&headers, answer.as_ref()))
+        {
+            return Err(unreachable(&format!(
+                "GitHub was asked too often {status_is}"
+            )));
+        }
+        if status.is_server_error() {
+            return Err(unreachable(&format!("GitHub could not answer {status_is}")));
+        }
+        if !status.is_success() {
+            // A redirect among them, which is not followed.
+            let why = format!("GitHub turned down the request {status_is}");
+            return Err(Error::Other(why));
+        }
+        // As a network's own sign-in page is, or one cut short for its length.
+        answer.ok_or_else(|| {
+            unreachable("something other than GitHub answered, or gave no answer that can be read")
+        })
+    }
+}
+
+/// Whether a 403 is for asking too often, and nothing of the token's: GitHub's
+/// "Rate limits for the REST API". Of the second kind of limit only the words
+/// may say so.
+fn asked_too_often(headers: &HeaderMap, answer: Option<&Map<String, Value>>) -> bool {
+    let words = answer.and_then(|answer| answer.get("message")?.as_str());
+    headers.contains_key(RETRY_AFTER)
+        || headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|left| left == "0")
+        || words.is_some_and(|words| words.contains("rate limit"))
+}
+
+fn repository(found: RepositoryAnswer) -> Result<Repository> {
+    // A token will be sent there.
+    checked(&found.clone_url, "the address GitHub gave of a repository")?;
+    Ok(Repository {
+        full_name: found.full_name,
+        url: found.clone_url,
+    })
+}
+
+/// Part of an answer, as `T`. Why it is not one is not said: that holds what it
+/// is instead.
+fn read<T: DeserializeOwned>(answer: impl Into<Value>) -> Result<T> {
+    serde_json::from_value(answer.into()).map_err(|_| not_githubs())
+}
+
+fn not_githubs() -> Error {
+    Error::Other("the answer is not one of GitHub's API".to_string())
+}
+
+fn unreachable(why: &str) -> Error {
+    Error::Unreachable(why.to_string())
+}

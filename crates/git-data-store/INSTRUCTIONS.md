@@ -1031,6 +1031,27 @@ is kept.
   gone by (`elapsed`), which no change of the device's clock moves; what is kept, and a code's
   `expires_at`, are by the clock (`now`).
 
+### GitHub's part (`sign_in/github.rs`, git-data-store#62)
+
+The one file that knows a server by name: where its sign-in is made (`server`), and what a sign-in
+reaches (`Api`), which pilot-logbook's page asks in `web/src/git/github.ts`. Its answers were
+checked against GitHub's REST documentation, for the version of the API in `VERSION`.
+
+- **It decides nothing.** It answers the account, and each installation with its repositories:
+  none and several are answers, not errors. Which one is wanted, whose name a commit has, and the
+  words are the application's.
+- **It takes a token, and fails with the store's `Error`**, as the store's calls do, so a host
+  does the same for either: on `TokenRefused` (a 401 alone here) it calls `SignIn::refused`, takes
+  the next token and asks once more. All of a call is asked with the one token, so what it answers
+  is one sign-in's, to note with that token (`reaches`, `signed_in_as`).
+- **A list is whole or an error**, never a part (`Api::list`). The pages are asked for by number,
+  so no address GitHub gives is followed with the token, and each says how many there are in all:
+  they must agree, and that many must come. An item that can't be read fails the call too.
+- **A 403 is not always about the token.** GitHub answers one for asking too often, which is
+  `Unreachable`: renewing the token would not help. Any other is `Other`, with its status.
+- **A suspended installation is said to be** (`suspended`), and its repositories are not asked for:
+  what GitHub answers then is not documented, and a refusal would hide the other installations.
+
 ## gitoxide, and what is ours
 
 Its smaller crates are used, and not `gix`, which brings those that start programs

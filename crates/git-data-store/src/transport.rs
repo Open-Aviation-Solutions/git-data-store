@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use futures_util::stream;
+#[cfg(feature = "sign-in")]
+use reqwest::header::HeaderMap;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use reqwest::{Body, Client, Method, RequestBuilder, Response, StatusCode, Url};
@@ -178,6 +180,10 @@ pub(crate) fn checked(url: &str, what: &str) -> Result<Url> {
 #[cfg(feature = "sign-in")]
 const FORM_ANSWER: usize = 64 * 1024;
 
+/// And to `get`: a hundred repositories, each of several KB, are under 1 MB.
+#[cfg(feature = "sign-in")]
+const API_ANSWER: usize = 4 * 1024 * 1024;
+
 /// POST a form to an address that was `checked`, for the sign-in, and answer
 /// the status with the body. No redirect is followed, not even within the
 /// server: the form holds a code or a token, and one that is good once may be
@@ -190,18 +196,40 @@ pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode,
         .post(url.clone())
         .header(ACCEPT, "application/json")
         .form(form);
+    let (status, _, body) = whole(request, FORM_ANSWER)?;
+    Ok((status, body))
+}
+
+/// GET what a server's own API has at an address that was `checked`, with a
+/// token, and answer the status, the headers and the body. No redirect is
+/// followed here either.
+#[cfg(feature = "sign-in")]
+pub(crate) fn get(
+    url: &Url,
+    token: &str,
+    headers: &[(&str, &str)],
+) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
+    let client = client(url, Policy::none()).map_err(raise_from)?;
+    let request = client.get(url.clone()).bearer_auth(token);
+    let with = |request: RequestBuilder, &(name, value): &(&str, &str)| request.header(name, value);
+    whole(headers.iter().fold(request, with), API_ANSWER)
+}
+
+/// Send a request and read all of its answer, within one wait. One longer than
+/// `most` is none of the server's, and its body is answered as empty.
+#[cfg(feature = "sign-in")]
+fn whole(request: RequestBuilder, most: usize) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
     wait_for(async move {
         let mut answer = request.send().await?;
         let mut body = Vec::new();
         while let Some(part) = answer.chunk().await? {
             body.extend_from_slice(&part);
-            if body.len() > FORM_ANSWER {
-                // Longer than any answer to a sign-in: not one.
+            if body.len() > most {
                 body.clear();
                 break;
             }
         }
-        Ok::<_, reqwest::Error>((answer.status(), body))
+        Ok::<_, reqwest::Error>((answer.status(), answer.headers().clone(), body))
     })?
     .map_err(raise_from)
 }
