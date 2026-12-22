@@ -752,12 +752,18 @@ impl GitStore {
             }
         }
         let undone = undoes(repo, answers, &changeset, tip)?;
-        if let Some(path) = undone.into_iter().next() {
+        if let Some(path) = undone.first().cloned() {
+            let of_it = |question: &Question| {
+                let path = question.path.as_ref();
+                question.kind == QuestionKind::Clash
+                    && path.is_some_and(|path| undone.contains(path))
+            };
             // Asked of the application with no base, as it is `was` that lets
             // it fit: every field where it differs, in the application's terms.
+            // One about another record's file doesn't say what is asked here.
             return Ok(Tried::Asked(
                 match app.replay(intent, None, &files.at(tip)) {
-                    Replayed::Ask(question) if question.kind == QuestionKind::Clash => question,
+                    Replayed::Ask(question) if of_it(&question) => question,
                     _ => Question {
                         kind: QuestionKind::Clash,
                         why: format!("it would change what an answer given since wrote in {path}"),

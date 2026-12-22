@@ -883,8 +883,8 @@ and `not_sent` says why).
     (`each_held_save_asked_about_can_be_answered_and_that_ends_it`).
   - **The question** is the application's own, asked of its `Replay` with no base (`was` none),
     as with its real one it fits: so each field that differs is named with `was_unknown`, one that
-    others changed since it was read among them. Where it does not answer a `Clash`, the store's
-    own names the file alone (`the_store_asks_where_the_application_does_not`). An application
+    others changed since it was read among them. Where it does not answer a `Clash` naming the
+    file of a record that would be changed so, the store's own names that file alone (`the_store_asks_where_the_application_does_not`). An application
     that asks its rules again for why a save is in question, as after a restart, is to do the same
     where they would keep it.
   - **A save made in place of one waiting is the person's word on it**, so it is kept over an

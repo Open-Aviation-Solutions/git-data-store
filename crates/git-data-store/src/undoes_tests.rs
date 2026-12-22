@@ -698,34 +698,40 @@ fn an_answer_stands_over_a_record_moved() {
     assert_eq!(two.on_the_server(), dated("2025-03-09", "Mine"));
 }
 
-/// An application that asks nothing of a save whose base is not known.
-struct Quiet;
+/// The same application, but for what it answers where the base is not known.
+struct Baseless(Replayed);
 
-impl Replay for Quiet {
+impl Replay for Baseless {
     fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
         match was {
             Some(_) => App.replay(intent, was, now),
-            None => Replayed::Nothing,
+            None => self.0.clone(),
         }
     }
 }
 
-/// Where the application has no question for the held save, the store asks
-/// its own, naming the record's file and no fields.
+/// Where the application has no question for the held save, or one about
+/// another record, the store asks its own, naming the record's file and no
+/// fields.
 #[test]
 fn the_store_asks_where_the_application_does_not() {
-    let (two, first, held) = Two::theirs_held();
-    let (shown, mine) = (two.shown(), record("Mine", 1));
-    let intent = |_: &str| mine.to_string();
-    let put = two
-        .store()
-        .in_place_of(None, &first, Some(&shown), intent, &Quiet);
-    let asked = put.unwrap().in_question.remove(0);
-    let question = asked.question;
-    assert_eq!((asked.save, question.kind), (held, QuestionKind::Clash));
-    assert_eq!(question.path.as_deref(), Some("logs/2025-03-01--r1.json"));
-    assert_eq!(question.read_at, Some(two.shown()));
-    assert!(question.fields.is_empty());
+    let other = Some("logs/2025-03-01--r2.json".to_string());
+    let another = asked_of(QuestionKind::Clash, other, Vec::new());
+    for baseless in [Replayed::Nothing, another] {
+        let (two, first, held) = Two::theirs_held();
+        let (shown, mine) = (two.shown(), record("Mine", 1));
+        let intent = |_: &str| mine.to_string();
+        let app = Baseless(baseless);
+        let put = two
+            .store()
+            .in_place_of(None, &first, Some(&shown), intent, &app);
+        let asked = put.unwrap().in_question.remove(0);
+        let question = asked.question;
+        assert_eq!((asked.save, question.kind), (held, QuestionKind::Clash));
+        assert_eq!(question.path.as_deref(), Some("logs/2025-03-01--r1.json"));
+        assert_eq!(question.read_at, Some(two.shown()));
+        assert!(question.fields.is_empty());
+    }
 }
 
 /// A file of 0.9.0's, which notes nothing of answers: read, and a save it
