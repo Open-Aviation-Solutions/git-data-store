@@ -14,8 +14,8 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 use crate::testing::{
-    digits, feed_git, fetched, git, keep, refresh, stopped_at, store, thief, when_at, writes, Kept,
-    Server, FIRST, MAY_READ, MAY_WRITE,
+    digits, feed_git, fetched, git, keep, mend, refresh, snapshot, stopped_at, store, thief,
+    when_at, writes, Kept, Server, FIRST, MAY_READ, MAY_WRITE,
 };
 use crate::{forget_copy, Changeset, Error, GitStore};
 
@@ -266,12 +266,15 @@ fn only_the_settings_address_is_asked() {
     let error = fails(&store, MAY_WRITE);
     assert!(error.why().contains("another address"), "{error:?}");
 
-    // For a fetch too, it reads as another repository's copy: not pushed, and
-    // replaced by a refresh.
+    // For a fetch too, whose copy it is can't be told: not pushed, and
+    // damaged.
     let instead = instead.replace("pushInsteadOf", "insteadOf");
     fs::write(&config, format!("{first}{instead}")).unwrap();
-    fails(&store, MAY_WRITE);
-    refresh(&store).unwrap();
+    let error = store
+        .apply(MAY_WRITE, &writes(&[("b.json", "{}")]), "Not kept")
+        .unwrap_err();
+    assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
+    mend(&store).unwrap();
     assert_eq!(fs::read_to_string(&config).unwrap(), first);
     is_the_servers(root.path(), &server);
     assert!(heard.lock().unwrap().is_empty());
@@ -891,7 +894,7 @@ fn empty_the_objects(directory: &Path) {
 }
 
 #[test]
-fn a_damaged_copy_is_replaced_with_a_fresh_one() {
+fn a_damaged_copy_is_replaced_with_a_fresh_one_once_allowed() {
     let server = Server::start();
     let damages: [(&str, Damage); 4] = [
         ("objects", |git| empty_the_objects(&git.join("objects"))),
@@ -906,11 +909,9 @@ fn a_damaged_copy_is_replaced_with_a_fresh_one() {
     for (what, damage) in damages {
         let (_, root) = fetched(&server.url());
         damage(&root.path().join("copy"));
-        // Not while it can't be fetched.
+        // Not unasked, nor while it can't be fetched.
         let store = store(root.path(), &server.url());
-        store.refresh("unknown", &mut |_| {}).unwrap_err();
-        assert!(root.path().join("copy/objects").exists(), "{what}");
-        refresh(&store).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        mend(&store).unwrap_or_else(|error| panic!("{what}: {error:?}"));
         is_the_servers(root.path(), &server);
         store
             .apply(MAY_WRITE, &writes(&[(what, "")]), what)
@@ -977,7 +978,7 @@ fn blob_id(server: &Server, text: &str) -> String {
 /// Damage that a refresh does not come upon, and a save does: the history
 /// behind the last commit. Until a refresh mends it the copy still reads.
 #[test]
-fn damage_that_a_save_finds_is_mended_by_the_next_refresh() {
+fn damage_that_a_save_finds_is_mended_by_a_refresh_allowed_to() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let save = |text: &str| store.apply(MAY_WRITE, &writes(&[("a.json", text)]), "Save");
@@ -987,18 +988,18 @@ fn damage_that_a_save_finds_is_mended_by_the_next_refresh() {
     refresh(&store).unwrap();
     for _ in 0..2 {
         let error = fails(&store, MAY_WRITE);
-        assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+        assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
         store.refresh("unknown", &mut |_| {}).unwrap_err();
         assert_eq!(store.read("a.json").unwrap()[0].text, "2");
     }
-    refresh(&store).unwrap();
+    mend(&store).unwrap();
     save("3").unwrap();
     is_the_servers(root.path(), &server);
 }
 
 /// One record that can't be read, with nothing new on the server.
 #[test]
-fn a_record_that_cant_be_read_is_mended_by_the_next_refresh() {
+fn a_record_that_cant_be_read_is_mended_by_a_refresh_allowed_to() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
     let save = writes(&[("a.json", "kept")]);
@@ -1007,8 +1008,8 @@ fn a_record_that_cant_be_read_is_mended_by_the_next_refresh() {
     fs::remove_file(&blob).unwrap();
     fs::write(&blob, "").unwrap();
     let error = store.read(ALL).unwrap_err();
-    assert!(matches!(error, Error::Damaged(_)), "{error:?}");
-    refresh(&store).unwrap();
+    assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
+    mend(&store).unwrap();
     assert_eq!(store.read("a.json").unwrap(), save.writes);
     is_the_servers(root.path(), &server);
 }
@@ -1030,10 +1031,10 @@ fn an_object_that_is_not_whole_or_is_anothers_is_damage() {
         fs::remove_file(file(&text)).unwrap();
         fs::write(file(&text), holds).unwrap();
         match store.read("a.json") {
-            Err(Error::Damaged(_)) => {}
+            Err(Error::Damaged { .. }) => {}
             read => panic!("{part}: {:?}", read.map(|read| read.len())),
         }
-        refresh(&store).unwrap();
+        mend(&store).unwrap();
         assert!(store.read("*.json").unwrap() == save.writes);
     }
 }
@@ -1050,7 +1051,7 @@ fn a_record_that_cant_be_read_is_mended_once_changed_elsewhere() {
     fs::remove_file(object(root.path(), &blob_id(&server, &text))).unwrap();
     let changed = format!("{text}, changed");
     Server::change(&server.repo(), &[("big.json", &changed)]);
-    refresh(&store).unwrap();
+    mend(&store).unwrap();
     assert_eq!(store.read("big.json").unwrap()[0].text, changed);
     is_the_servers(root.path(), &server);
 }
@@ -1064,7 +1065,7 @@ fn a_damaged_copy_is_kept_if_the_repository_has_no_commit() {
     fs::write(root.path().join("copy").join(crate::DAMAGED), "").unwrap();
     let elsewhere = ["symbolic-ref", "HEAD", "refs/heads/not-there"];
     git(&server.repo(), &elsewhere);
-    let error = refresh(&store).unwrap_err();
+    let error = mend(&store).unwrap_err();
     assert!(error.why().contains("has no commit"), "{error}");
     assert_eq!(store.read(ALL).unwrap(), files);
     is_the_servers(root.path(), &server);
@@ -1691,7 +1692,7 @@ fn a_replace_stopped_is_undone_or_finished_by_where_the_copy_is() {
         let first = server.head();
         kept_and_known_unsent(&store, &server, "kept.json", "act");
         fs::write(root.path().join("copy").join(crate::DAMAGED), "").unwrap();
-        stopped_at(point, || refresh(&store));
+        stopped_at(point, || replacing(&store));
 
         let found = on_starting_again(root.path(), &server, "kept.json");
         assert_eq!(
@@ -1700,7 +1701,7 @@ fn a_replace_stopped_is_undone_or_finished_by_where_the_copy_is() {
             "{point}"
         );
         if !replaced {
-            refresh(&store).unwrap();
+            mend(&store).unwrap();
             assert_eq!(acts(&store), [("act".to_string(), false)]);
         }
         replayed_and_sent(&store, &server, "kept.json", &first);
@@ -2039,7 +2040,7 @@ fn a_replace_stopped_never_finishes_the_old_copys_journal_on_the_new() {
     );
     git(&repo, &["update-ref", "refs/heads/main", &reset]);
     fs::write(copy.join(crate::DAMAGED), "").unwrap();
-    stopped_at("replace: copy replaced", || refresh(&store));
+    stopped_at("replace: copy replaced", || replacing(&store));
 
     let found = on_starting_again(root.path(), &server, "elsewhere.json");
     assert_eq!(found, (true, vec![("act".to_string(), false)]));
@@ -2128,7 +2129,7 @@ fn saves_waiting_beside_a_copy_that_cant_be_read_are_said() {
         assert_eq!(waiting.saves.len(), 1, "{waiting:?}");
         assert!(waiting.saves[0].committed);
         assert!(waiting.disagreement.unwrap().contains("can't be read"));
-        refresh(&store).unwrap();
+        mend(&store).unwrap();
         assert_eq!(acts(&store), [("act".to_string(), false)]);
         replayed_and_sent(&store, &server, "kept.json", &first);
         is_the_servers(root.path(), &server);
@@ -2640,7 +2641,7 @@ fn a_replace_stopped_keeps_the_old_copys_unfinished_journal() {
             }
         }
         fs::write(root.path().join("copy").join(crate::DAMAGED), "").unwrap();
-        stopped_at("replace: journal written", || refresh(&store));
+        stopped_at("replace: journal written", || replacing(&store));
 
         let found = on_starting_again(root.path(), &server, "kept.json");
         let acts: Vec<_> = committed
@@ -2651,7 +2652,7 @@ fn a_replace_stopped_keeps_the_old_copys_unfinished_journal() {
         let waiting = store.waiting().unwrap();
         assert_eq!(waiting.disagreement, None, "{point}");
 
-        refresh(&store).unwrap();
+        mend(&store).unwrap();
         if !sent {
             assert_eq!(self::acts(&store), [("act".to_string(), false)], "{point}");
             replayed_and_sent(&store, &server, "kept.json", &server.head());
@@ -2756,8 +2757,9 @@ fn files_of(directory: &Path, within: &Path) -> Vec<PathBuf> {
 /// Each file of a copy damaged in turn, as a failing disk might, while two
 /// saves wait, one in a pack of the copy's own and one loose (the two limits
 /// recorded on pilot-logbook#120 on 2026-12-14). Nothing hangs, nothing is
-/// taken for the system's fault, and refreshing mends it: each save is sent,
-/// or tried again and sent, once.
+/// taken for the system's fault, and the copy is never replaced by a refresh
+/// not allowed to (git-data-store#59); one allowed to mends it: each save is
+/// sent, or tried again and sent, once.
 #[test]
 fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
     let server = Server::start();
@@ -2795,7 +2797,10 @@ fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
 
             let (told, heard) = mpsc::channel();
             let (at, url) = (root.path().to_path_buf(), server.url());
-            thread::spawn(move || told.send(mended(&self::store(&at, &url))));
+            thread::spawn(move || {
+                let store = self::store(&at, &url);
+                told.send(refreshed_or_refused(&at, &store).and_then(|()| mended(&store)))
+            });
             let mended = match heard.recv_timeout(Duration::from_secs(60)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => Err("it hangs".to_string()),
                 heard => heard.unwrap_or_else(|_| Err("it panicked".to_string())),
@@ -2808,18 +2813,48 @@ fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
     }
 }
 
+/// A refresh not allowed to replace a damaged copy either brings it up to date
+/// where it is, with both saves still commits here, or refuses it as damaged
+/// and leaves it as it was, but for what a fetch left in its storage.
+fn refreshed_or_refused(root: &Path, store: &GitStore) -> Result<(), String> {
+    let held = || {
+        let mut files = snapshot(root);
+        files.retain(|path, _| !path.starts_with(root.join("copy/objects")));
+        files
+    };
+    let before = held();
+    match refresh(store) {
+        Ok(()) => match acts(store).iter().filter(|(_, here)| *here).count() {
+            2 => Ok(()),
+            _ => Err("a refresh dropped a save's commit".to_string()),
+        },
+        Err(Error::Damaged {
+            readable: Some(_), ..
+        }) => match held() == before {
+            true => Ok(()),
+            false => Err("refused, and the copy changed".to_string()),
+        },
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+/// `refresh`, allowed to replace a copy that is damaged.
+fn replacing(store: &GitStore) -> Result<(), Error> {
+    store.refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+}
+
 /// Refresh, then replay what waits, until nothing waits. An
 /// error of the system's, or a disagreement, is not mended.
 fn mended(store: &GitStore) -> Result<(), String> {
     let not_damage = |done: Result<(), Error>| match done {
-        Err(Error::Damaged(_)) | Ok(()) => Ok(()),
+        Err(Error::Damaged { .. }) | Ok(()) => Ok(()),
         Err(error) => Err(format!("{error:?}")),
     };
     for _ in 0..3 {
-        not_damage(refresh(store))?;
+        not_damage(replacing(store))?;
         let waiting = match store.waiting() {
             Ok(waiting) => waiting,
-            Err(Error::Damaged(_)) => continue,
+            Err(Error::Damaged { .. }) => continue,
             Err(error) => return Err(format!("{error:?}")),
         };
         if let Some(why) = waiting.disagreement {

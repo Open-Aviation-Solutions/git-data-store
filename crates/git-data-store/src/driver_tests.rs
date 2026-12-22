@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::testing::{
-    feed_git, fetched, git, keep, refresh, stopped_at, when_at, writes, Server, MAY_WRITE,
+    feed_git, fetched, git, keep, mend, refresh, stopped_at, when_at, writes, Server, MAY_WRITE,
 };
 use crate::{
     three_way, Base, Changeset, Compared, Error, FieldClash, Files, GitStore, InQuestion, Put,
@@ -423,7 +423,19 @@ fn a_push_in_doubt_and_then_a_copy_replaced_is_replayed_and_sent() {
     let kept = keep(&store, Some(MAY_WRITE), &save, "Log f1", &intent, None);
     assert!(kept.unwrap().not_sent.is_some());
     std::fs::write(root.path().join("copy/HEAD"), "").unwrap();
-    refresh(&store).unwrap();
+    // Until it is allowed, the replay is refused before it sends again.
+    let refused = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Logbook::default());
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Damaged {
+                readable: Some(crate::Readable::Nothing),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    mend(&store).unwrap();
     assert!(store.waiting().unwrap().in_doubt);
     assert_eq!(server.head(), first);
 

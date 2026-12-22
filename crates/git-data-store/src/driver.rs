@@ -725,6 +725,11 @@ impl GitStore {
     /// and what an earlier round of the call wrote stands: the error is
     /// answered alone, and `waiting` says what those left, each save in
     /// question among them.
+    ///
+    /// Over a copy that is damaged it is refused as `refresh` is
+    /// (`Error::Damaged`, with how much of it can be read), and the saves
+    /// waiting are left as they are: the caller asks the person, allows it by
+    /// `refresh_replacing_damaged`, and replays again (git-data-store#59).
     pub fn replay_apart(
         &self,
         token: &str,
@@ -733,6 +738,11 @@ impl GitStore {
     ) -> Result<ReplayedApart> {
         self.url()?;
         if self.waiting()?.in_doubt {
+            // Refused as its refresh would be, before anything is sent.
+            {
+                let _held = self.place.enter();
+                self.telling_readable(self.look_over(self.url()?))?;
+            }
             match self.send(token) {
                 Ok(()) | Err(Error::MovedOn(_)) => {}
                 Err(error) => return Err(error),

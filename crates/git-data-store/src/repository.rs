@@ -92,7 +92,20 @@ impl Repository {
         })
     }
 
-    /// The same, of where git would push. Nothing here goes anywhere but to the
+    /// The address the copy's configuration names, or none; damaged where it
+    /// can't be read, or was cut off: git and this store end the file with a
+    /// whole line, so an address at the end of one that does not may be a
+    /// part of the copy's own.
+    pub fn address(&self) -> Result<Option<String>> {
+        let config = self.config()?;
+        if !fs::read(self.directory.join("config"))?.ends_with(b"\n") {
+            return Err(Error::damaged("the copy's configuration is cut off"));
+        }
+        let address = config.raw_value_by("remote", "origin", "url").ok();
+        Ok(address.and_then(|address| String::from_utf8(address.to_vec()).ok()))
+    }
+
+    /// `is_of`, of where git would push. Nothing here goes anywhere but to the
     /// settings' address, but a copy that says otherwise was not left so by us.
     pub fn pushes_to(&self, url: &str) -> Result<bool> {
         Ok(!rewritten(&self.config()?, url, "pushInsteadOf"))
@@ -190,7 +203,7 @@ impl Repository {
         branch
             .and_then(|name| std::str::from_utf8(name).ok())
             .map(str::to_string)
-            .ok_or_else(|| Error::Damaged("the copy here is not on a branch".to_string()))
+            .ok_or_else(|| Error::damaged("the copy here is not on a branch"))
     }
 
     /// The commit a branch is at.
@@ -205,7 +218,7 @@ impl Repository {
             Some(Target::Object(id)) => Ok(Some(id)),
             None => Ok(None),
             Some(Target::Symbolic(_)) => {
-                Err(Error::Damaged(format!("the copy's {name} is at no commit")))
+                Err(Error::damaged(format!("the copy's {name} is at no commit")))
             }
         }
     }
@@ -273,7 +286,7 @@ impl Repository {
             .try_find(&id, into)?
             .ok_or_else(|| self.missing(id))?;
         if found.kind != kind {
-            return Err(Error::Damaged(format!("git's object {id} is no {kind}")));
+            return Err(Error::damaged(format!("git's object {id} is no {kind}")));
         }
         found.verify_checksum(&id)?;
         Ok(found.data)
@@ -285,7 +298,7 @@ impl Repository {
         let opened = fs::read_dir(self.packs())
             .and_then(|mut files| files.try_for_each(|file| File::open(file?.path()).map(drop)));
         match opened {
-            Ok(()) => Error::Damaged(format!("git's object {id} is missing")),
+            Ok(()) => Error::damaged(format!("git's object {id} is missing")),
             Err(error) => Error::over_the_copy(error),
         }
     }
@@ -405,20 +418,21 @@ fn shows_a_file(directory: &Path) -> bool {
     })
 }
 
-/// Whether a copy has a ref of where a server's branch was, in a file of its
-/// own or among the packed refs: so the server had a commit when it was last
-/// fetched. What is not there holds none; any other failure to read is the
-/// error (`Error::over_the_copy`). For `sync_state`'s `can_be_read`, which
-/// must not take a ref it can't read for none (`shows_a_repository` does).
-pub(crate) fn holds_a_servers_ref(directory: &Path) -> Result<bool> {
-    let packed = match fs::read(directory.join("packed-refs")) {
-        Ok(refs) => refs
-            .windows(SERVER_REFS.len())
-            .any(|name| name == SERVER_REFS.as_bytes()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(Error::over_the_copy(error)),
+/// Whether anything shows that a copy, whose branch is at no commit, once had
+/// one: a ref of any branch, packed refs, or an object. One fetched from a
+/// repository with no commit yet has none of them. What is not there shows
+/// nothing, and what is damaged (`refs` a file, `packed-refs` a directory) was
+/// there; any other failure to read is the error (`Error::over_the_copy`).
+pub(crate) fn had_a_commit(directory: &Path) -> Result<bool> {
+    let shows = || {
+        Ok(holds_a_file(&directory.join("refs"))?
+            || directory.join("packed-refs").try_exists()?
+            || holds_a_file(&directory.join("objects"))?)
     };
-    Ok(packed || holds_a_file(&directory.join(SERVER_REFS)).map_err(Error::over_the_copy)?)
+    match shows().map_err(Error::over_the_copy) {
+        Err(Error::Damaged { .. }) => Ok(true),
+        shown => shown,
+    }
 }
 
 /// Where the refs of the server's branches are.

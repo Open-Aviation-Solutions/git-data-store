@@ -7,8 +7,8 @@
 //!
 //! A directory's rename is whole or not made, so the copy in use is always one
 //! that was whole when it was put there. These moves are not synced to the
-//! disk: a copy that a power cut damaged is fetched again (`GitStore::refresh`),
-//! and what was saved here and not sent is in the synced file beside it
+//! disk: a copy that a power cut damaged is fetched again, once the caller
+//! allows it (`GitStore::refresh_replacing_damaged`), and what was saved here and not sent is in the synced file beside it
 //! (`waiting.rs`) before a copy is replaced. A copy started on the device,
 //! which has no server, is synced by `GitStore::start` itself.
 

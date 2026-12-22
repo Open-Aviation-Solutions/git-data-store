@@ -22,8 +22,21 @@ pub enum Error {
     /// The server's certificate does not hold: it was reached, and may not be
     /// the one it says it is. Nothing was sent to it.
     Certificate(String),
-    /// git could not use the copy here. A refresh fetches another in its place.
-    Damaged(String),
+    /// The copy here is damaged: git could not use it. Nothing replaces it
+    /// unasked (git-data-store#59): a refresh is refused with this, and the
+    /// copy is as it was, until the caller allows a fresh one in its place
+    /// (`GitStore::refresh_replacing_damaged`,
+    /// `GitStore::refresh_if_replacing_damaged`).
+    ///
+    /// `readable` is for the person to be asked well: how much of the copy
+    /// `GitStore::read` still answers. It is worked out for a
+    /// refusal of a refresh (`replay_apart`'s included) and of `disconnect`
+    /// or `may_disconnect`, where it is always `Some`; any other call that
+    /// met damage does not look, and answers `None`.
+    Damaged {
+        readable: Option<Readable>,
+        why: String,
+    },
     /// The settings name no repository, as for a copy started on the device
     /// (`GitStore::start`): there is no server to ask, and nothing was sent.
     NoRepository(String),
@@ -102,6 +115,22 @@ pub enum Error {
     Other(String),
 }
 
+/// How much of a damaged copy's files can still be read through the store
+/// asked (`Error::Damaged`, git-data-store#59).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Readable {
+    /// Every file: the damage is elsewhere, in the history, say.
+    All,
+    /// The commit shown can be read, and something under it can't: a read of
+    /// what is damaged fails, and the others are answered.
+    Part,
+    /// Nothing: the copy's branch or its commit can't be read, or the store
+    /// refuses to read it, as one that doesn't say whose it is, or another
+    /// repository's.
+    Nothing,
+}
+
 impl Error {
     /// Why, without which kind of failure it was.
     pub fn why(&self) -> &str {
@@ -111,7 +140,7 @@ impl Error {
             | Error::TokenRefused(why)
             | Error::Unreachable(why)
             | Error::Certificate(why)
-            | Error::Damaged(why)
+            | Error::Damaged { why, .. }
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
             | Error::Connecting { why, .. }
@@ -133,7 +162,16 @@ impl Error {
     pub(crate) fn over_the_copy(error: io::Error) -> Error {
         match is_the_systems(&error) {
             true => Error::Disk(error.to_string()),
-            false => Error::Damaged(error.to_string()),
+            false => Error::damaged(error.to_string()),
+        }
+    }
+
+    /// Damage met at the copy, with whether its files can be read not looked
+    /// at (`GitStore::telling_readable` does).
+    pub(crate) fn damaged(why: impl Into<String>) -> Error {
+        Error::Damaged {
+            readable: None,
+            why: why.into(),
         }
     }
 
@@ -145,7 +183,7 @@ impl Error {
             | Error::TokenRefused(why)
             | Error::Unreachable(why)
             | Error::Certificate(why)
-            | Error::Damaged(why)
+            | Error::Damaged { why, .. }
             | Error::NoRepository(why)
             | Error::HasOtherHistory(why)
             | Error::Connecting { why, .. }
@@ -214,7 +252,7 @@ impl From<gix_error::Error> for Error {
             .join(": ");
         match error.iter_errors().any(is_the_systems) {
             true => Error::Disk(why),
-            false => Error::Damaged(why),
+            false => Error::damaged(why),
         }
     }
 }

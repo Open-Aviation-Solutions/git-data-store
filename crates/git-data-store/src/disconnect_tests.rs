@@ -264,7 +264,7 @@ fn what_a_disconnect_would_lose_is_refused_and_nothing_changes() {
             Err(Error::InDoubt(_)) => "in doubt".to_string(),
             Err(Error::NotOnServersBranch(_)) => "not on the server's branch".to_string(),
             Err(Error::CommitNotHere(_)) => "commit not here".to_string(),
-            Err(Error::Damaged(_)) => "damaged".to_string(),
+            Err(Error::Damaged { .. }) => "damaged".to_string(),
             Err(Error::OtherRepository(_)) => "another repository's".to_string(),
             Err(Error::NoCopy(_)) => "no copy".to_string(),
             refused => panic!("{case}: {refused:?}"),

@@ -100,7 +100,7 @@ impl Files {
             repo.tree(tree).map(|_| Reading::Usable)
         });
         match read {
-            Err(Error::Damaged(_)) => Ok(Reading::Damaged),
+            Err(Error::Damaged { .. }) => Ok(Reading::Damaged),
             read => read,
         }
     }

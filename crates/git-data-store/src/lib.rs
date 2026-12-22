@@ -34,6 +34,8 @@ mod connect_tests;
 #[cfg(test)]
 mod copy_here_tests;
 #[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
 mod device_tests;
 #[cfg(test)]
 mod disconnect_tests;
@@ -59,13 +61,14 @@ pub use driver::{
     Dropped, InQuestion, Put, Question, QuestionKind, Replay, Replayed, ReplayedApart, Saved,
     REPLAY_ROUNDS,
 };
-pub use error::Error;
+pub use error::{Error, Readable};
 pub use files::Files;
 pub use pattern::{pattern_covers, pattern_matches, pattern_prefix};
 pub use sync_state::{SyncState, SyncStateKind};
 pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
+use files::Reading;
 use protocol::{Answer, Refs};
 use repository::Repository;
 use transport::{Connection, Service};
@@ -158,16 +161,18 @@ pub struct WaitingSave {
 /// `apply` is a commit and a push, and refused while saves wait. `put` is a
 /// commit here, if the application's use case finds that the save fits, kept
 /// with what it asked, and then a push of every save waiting; one that is not
-/// sent waits, and is shown. A copy that is damaged can be fetched again: the
-/// saves that waited in it are then sent, if the server has them, and to be
-/// tried if not.
+/// sent waits, and is shown. A copy that is damaged is fetched again only
+/// where the caller allows it (`refresh_replacing_damaged`): the saves that
+/// waited in it are then sent, if the server has them, and to be tried if
+/// not.
 pub struct GitStore {
     settings: Settings,
     place: Place,
 }
 
-/// A file inside the copy, there when a save failed at what the copy holds. A
-/// refresh then replaces the copy, which it might not find damaged itself.
+/// A file inside the copy, there when a save failed at what the copy holds: a
+/// refresh, which might not find that damage itself, then takes the copy for
+/// damaged (`look_over`).
 const DAMAGED: &str = "damaged";
 
 /// A file inside the copy, there when it was made, or taken up, by a store
@@ -284,8 +289,9 @@ impl GitStore {
     /// - **started here** (`Started`): none of that, and `keeps-saves`, which
     ///   `start` always writes and a copy made before saves were kept lacks;
     /// - **damaged** (`Damaged`): anything else. A refresh with an address
-    ///   mends it, as it does a repository's copy that is damaged; with none
-    ///   it is `Damaged`, as nothing can fetch it again;
+    ///   that the caller allows to replace it fetches another
+    ///   (`refresh_replacing_damaged`); with none it is `Error::Damaged`, as
+    ///   nothing can fetch it again;
     /// - **none** (`None`): no copy.
     ///
     /// Damage to what is there doesn't count: a copy started here whose
@@ -420,19 +426,18 @@ impl GitStore {
         let _held = self.place.enter();
         match self.what_is_here()? {
             CopyHere::Started => {}
-            CopyHere::Repository if self.not_disconnecting().is_err() => {
-                return self.not_disconnecting()
-            }
-            CopyHere::Repository if self.is_of_repository() => {
+            CopyHere::Repository => {
+                self.not_disconnecting()?;
+                if !self.is_settings(url)? {
+                    return Err(Error::Other(
+                        "the copy here is another repository's, and not one started here"
+                            .to_string(),
+                    ));
+                }
                 // Connected, perhaps by a connect stopped part-way, which
                 // this finishes.
                 let repo = Repository::open(&self.place.copy)?;
                 return self.saves(&repo).map(drop);
-            }
-            CopyHere::Repository => {
-                return Err(Error::Other(
-                    "the copy here is another repository's, and not one started here".to_string(),
-                ))
             }
             CopyHere::None => {
                 return Err(Error::Other(
@@ -440,10 +445,9 @@ impl GitStore {
                 ))
             }
             CopyHere::Damaged => {
-                return Err(Error::Damaged(
+                return Err(Error::damaged(
                     "the copy here is damaged, and is neither a repository's nor one started \
-                     on this device: there is nothing to connect"
-                        .to_string(),
+                     on this device: there is nothing to connect",
                 ))
             }
         }
@@ -548,7 +552,8 @@ impl GitStore {
     /// on what it has moved past, or the branch behind it), and over a copy
     /// a save found damaged (`Damaged`): each is settled first. Over another
     /// repository's copy it is `OtherRepository`, with none `NoCopy`, and
-    /// over a damaged one `Damaged`. A journal left by a write stopped
+    /// over a damaged one `Damaged`, found as a refresh finds it before it
+    /// fetches (`look_over`). A journal left by a write stopped
     /// part-way, a `connect`'s included, is finished first.
     ///
     /// Journaled: `waiting.json` with no saves and the journal, then the
@@ -613,11 +618,7 @@ impl GitStore {
                     "there is no copy here to disconnect".to_string(),
                 ))
             }
-            CopyHere::Damaged => {
-                return Err(Error::Damaged(
-                    "the copy here is damaged: refresh it before disconnecting it".to_string(),
-                ))
-            }
+            CopyHere::Damaged => {}
         }
         match Record::disconnecting(&self.place.waiting) {
             None => {}
@@ -629,17 +630,12 @@ impl GitStore {
                 return Ok(ToDisconnect::Stopped);
             }
         }
-        if !self.is_of_repository() {
+        if !self.telling_readable(self.is_settings(url))? {
             return Err(Error::OtherRepository(
                 "the copy here is another repository's than the settings'".to_string(),
             ));
         }
-        if self.place.copy.join(DAMAGED).try_exists()? {
-            return Err(Error::Damaged(
-                "a save found the copy here damaged: refresh it before disconnecting it"
-                    .to_string(),
-            ));
-        }
+        self.telling_readable(self.look_over(url))?;
         let repo = Repository::open(&self.place.copy)?;
         let saves = self.saves(&repo)?;
         let origin = saves.settled()?;
@@ -730,8 +726,9 @@ impl GitStore {
         }
     }
 
-    /// The files here, unless they are another repository's: another client's
-    /// refresh may have replaced the settings' own.
+    /// The files here, unless they are another repository's (another client's
+    /// refresh may have replaced the settings' own), or the copy is damaged
+    /// so that it can't be told.
     fn own_files(&self) -> Result<Files> {
         if self.settings.repo_url.is_none() {
             return match self.what_is_here()? {
@@ -749,9 +746,7 @@ impl GitStore {
         }
         let url = self.url()?;
         self.not_disconnecting()?;
-        self.finish_connecting(url);
-        let copy = Repository::open(&self.place.copy);
-        if copy.is_ok_and(|repo| !repo.is_of(url)) {
+        if self.place.copy.try_exists()? && !self.is_settings(url)? {
             return Err(Error::Other(
                 "the copy here is now another repository's".to_string(),
             ));
@@ -888,10 +883,21 @@ impl GitStore {
     }
 
     /// Bring the files up to date with the repository: into the copy here when
-    /// it is that repository's, or else (none, another's, or one that is
-    /// damaged) as a fresh copy, which takes its place once it is whole. One
-    /// that fails leaves the files as they were. A repository with no commit is
-    /// refused, unless there are no files here for it to replace.
+    /// it is that repository's, or else (none, or another's) as a fresh copy,
+    /// which takes its place once it is whole. One that fails leaves the files
+    /// as they were. A repository with no commit is refused, unless there are
+    /// no files here for it to replace.
+    ///
+    /// **A copy that is damaged is never replaced** (git-data-store#59): that
+    /// is refused as `Error::Damaged`, with how much of it can still be
+    /// read, whether the damage was found before anything was fetched or by
+    /// the fetch itself. The copy is then as it was, but for what the fetch
+    /// left in its storage, where nothing shows it. What only that copy holds,
+    /// other than the saves waiting, would be lost with it, so the caller asks
+    /// the person, and allows it by `refresh_replacing_damaged`. A copy that
+    /// doesn't say whose it is, or that lost its branch, is damaged, and not
+    /// another repository's or an empty one's (`look_over`). Until 0.10.0 a
+    /// refresh replaced a damaged copy, and said so only in the log.
     ///
     /// A save is not checked against the files it was worked out from. This
     /// relies on one client using the copy at a time, which refreshes, reads
@@ -899,22 +905,38 @@ impl GitStore {
     ///
     /// Saves waiting here are never dropped. They stay shown, on the records
     /// they were made on, until they are sent or `start_again`; but those the
-    /// server turns out to have already are shown as its. A copy that is
-    /// replaced takes their commits with it, and those the server does not
-    /// have are then to be tried. Where the saves and the copy
-    /// disagree (`Waiting::disagreement`), only where the server's branch is
-    /// is noted.
+    /// server turns out to have already are shown as its. Where the saves and
+    /// the copy disagree (`Waiting::disagreement`), only where the server's
+    /// branch is is noted.
     pub fn refresh(&self, token: &str, on_progress: Progress) -> Result<()> {
+        self.bring(token, on_progress, May::Nothing)
+    }
+
+    /// `refresh`, allowed to replace a copy that is damaged, for this one call
+    /// (git-data-store#59): what the person chose, once told what may be lost.
+    /// Over any other copy, or none, it is `refresh`: a sound copy is brought
+    /// up to date where it is, and one started on the device is refused.
+    ///
+    /// The saves waiting are kept. A copy that is replaced takes their commits
+    /// with it: those the server has were sent, and the others are then to be
+    /// tried, so replay them at once (`replay_apart`). Any other commit that
+    /// only the damaged copy held is gone. Where the server can't be reached,
+    /// or has no commit, the damaged copy is still here as it was.
+    pub fn refresh_replacing_damaged(&self, token: &str, on_progress: Progress) -> Result<()> {
+        self.bring(token, on_progress, May::Damaged)
+    }
+
+    fn bring(&self, token: &str, on_progress: Progress, may: May) -> Result<()> {
         self.url()?;
         let _held = self.place.enter();
-        self.not_started_here()?;
-        self.not_disconnecting()?;
-        if self.is_usable() && self.update(token, on_progress)? {
+        if self.brought_up_to_date(token, on_progress, may)? {
             return Ok(());
         }
         self.clone_apart(token, on_progress)?;
-        // Files that can't be listed may still be there to save.
+        // Files that can't be listed may still be there to save, and so may
+        // those of a branch that was lost.
         let none_here = self.files().list("**").is_ok_and(|paths| paths.is_empty());
+        let none_here = none_here && !repository::had_a_commit(&self.place.copy).unwrap_or(true);
         if !none_here && !Files::new(&self.place.apart).exists() {
             self.drop_apart();
             return Err(no_commit());
@@ -924,11 +946,15 @@ impl GitStore {
 
     /// Refresh, but only if `accept` takes what was fetched: it is given the
     /// files, and its error is the one returned. When the files here are
-    /// another repository's, damaged, or there are none, the ones fetched are
-    /// kept apart until accepted, so a refusal, or a fetch that fails, leaves
-    /// the ones here as they were. When they are this repository's already,
-    /// they are brought up to date where they are, and stay whatever `accept`
-    /// says.
+    /// another repository's, or there are none, the ones fetched are kept
+    /// apart until accepted, so a refusal, or a fetch that fails, leaves the
+    /// ones here as they were. When they are this repository's already, they
+    /// are brought up to date where they are, and stay whatever `accept` says.
+    ///
+    /// Refused as `Error::Damaged` over a copy that is damaged, this
+    /// repository's or another's, as `refresh` is, with `accept` not asked:
+    /// `refresh_if_replacing_damaged` is the take that the caller allows to
+    /// replace it.
     ///
     /// Everything else asked of this directory waits until `accept` answers,
     /// so it must ask nothing of a store itself.
@@ -942,12 +968,29 @@ impl GitStore {
         accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
         on_progress: Progress,
     ) -> std::result::Result<(), E> {
-        self.take_if(token, accept, on_progress, false)
+        self.take_if(token, accept, on_progress, May::Nothing)
+    }
+
+    /// `refresh_if`, allowed to replace a copy that is damaged, for this one
+    /// call (git-data-store#59), as `refresh_replacing_damaged` is. The fresh
+    /// copy is put in its place only once `accept` takes it: a refusal, a
+    /// repository with no commit, or a fetch that fails leaves the damaged
+    /// copy as it was. Over any other copy, or none, it is `refresh_if`, and
+    /// one started on the device is refused.
+    pub fn refresh_if_replacing_damaged<E: From<Error>>(
+        &self,
+        token: &str,
+        accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
+        on_progress: Progress,
+    ) -> std::result::Result<(), E> {
+        self.take_if(token, accept, on_progress, May::Damaged)
     }
 
     /// `refresh_if`, allowed to replace a copy started on the device
     /// (git-data-store#49): the person chose to use the repository's on this
-    /// device instead. Over any other copy, or none, it is `refresh_if`.
+    /// device instead. Over any other copy, or none, it is `refresh_if`, and
+    /// so refused over a repository's that is damaged. One started here is
+    /// replaced whether it is damaged or not, as all of it goes either way.
     ///
     /// Over a copy started here, the repository's is fetched apart, as for
     /// another repository's copy, and put in its place only once `accept`
@@ -963,11 +1006,11 @@ impl GitStore {
         accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
         on_progress: Progress,
     ) -> std::result::Result<(), E> {
-        self.take_if(token, accept, on_progress, true)
+        self.take_if(token, accept, on_progress, May::Started)
     }
 
-    /// `refresh_if`, and with `over_started`, over a copy started here too.
-    /// Such a copy is never of the settings' repository (it has no address),
+    /// `refresh_if`, over what the caller allows to be replaced. A copy
+    /// started here is never of the settings' repository (it has no address),
     /// so it is fetched apart; and it keeps no `waiting.json`, so `replace`
     /// starts from none waiting.
     fn take_if<E: From<Error>>(
@@ -975,18 +1018,11 @@ impl GitStore {
         token: &str,
         accept: impl FnOnce(&Files) -> std::result::Result<(), E>,
         on_progress: Progress,
-        over_started: bool,
+        may: May,
     ) -> std::result::Result<(), E> {
         self.url()?;
         let _held = self.place.enter();
-        // What is here is asked either way: a copy set aside and not put
-        // back, or a disk that won't say, stops this as it does `refresh_if`.
-        match over_started {
-            true => drop(self.what_is_here()?),
-            false => self.not_started_here()?,
-        }
-        self.not_disconnecting()?;
-        if self.is_usable() && self.update(token, on_progress)? {
+        if self.brought_up_to_date(token, on_progress, may)? {
             return accept(&self.files());
         }
         self.clone_apart(token, on_progress)?;
@@ -1002,6 +1038,86 @@ impl GitStore {
                 Err(refused)
             }
         }
+    }
+
+    /// The one place that says whether a fresh copy may take the place of the
+    /// one here (git-data-store#59), for every call that would put it there
+    /// (`bring`, `take_if`). True where the copy here was brought up to date
+    /// where it is, and there is nothing to replace; false where a fresh one
+    /// is to be fetched apart: over no copy, another repository's sound one,
+    /// or what the caller allows (`may`). Anything else is the refusal.
+    fn brought_up_to_date(&self, token: &str, on_progress: Progress, may: May) -> Result<bool> {
+        // What is here is asked either way: a copy set aside and not put
+        // back, or a disk that won't say, stops every refresh.
+        match may {
+            May::Started => drop(self.what_is_here()?),
+            May::Nothing | May::Damaged => self.not_started_here()?,
+        }
+        self.not_disconnecting()?;
+        let in_place = self.look_over(self.url()?).and_then(|usable| {
+            if usable {
+                self.update(token, on_progress)?;
+            }
+            Ok(usable)
+        });
+        match in_place {
+            Err(Error::Damaged { why, .. }) if may == May::Damaged => {
+                log::warn!("the copy is damaged, so another is fetched: {why}");
+                Ok(false)
+            }
+            in_place => self.telling_readable(in_place),
+        }
+    }
+
+    /// Look over the copy here, as far as can be with nothing fetched, for
+    /// what a fresh copy in its place would lose. True for the settings'
+    /// repository's, usable, to be brought up to date where it is. False where
+    /// nothing would be lost: no copy, one started here (which the callers
+    /// refuse themselves), one of a repository that had no commit, and another
+    /// repository's that is sound, every file read. `Error::Damaged` for
+    /// anything else, and `sync_state` and `disconnect` ask this too, so that
+    /// what they call damaged is what a refresh refuses.
+    fn look_over(&self, url: &str) -> Result<bool> {
+        let ours = self.is_settings(url)?;
+        if self.what_is_here()? != CopyHere::Repository {
+            return Ok(false);
+        }
+        if self.place.copy.join(DAMAGED).try_exists()? {
+            return Err(Error::damaged("a save found the copy here damaged"));
+        }
+        match self.files().reading()? {
+            Reading::Usable if ours => Ok(true),
+            Reading::Usable => self.files().read("**").map(|_| false),
+            Reading::Damaged => Err(Error::damaged(
+                "the copy here is not on a branch at a commit that can be read",
+            )),
+            Reading::AtNone => {
+                // A save's commit was in this copy: one that a copy with no
+                // commit was put in place under has none (`replace`).
+                let saves = Record::read(&self.place.waiting, url).map(|record| record.saves);
+                let saved = saves.is_ok_and(|saves| saves.iter().any(|it| it.commit.is_some()));
+                match repository::had_a_commit(&self.place.copy)? || saved {
+                    true => Err(Error::damaged("the branch of the copy here is lost")),
+                    false => Ok(false),
+                }
+            }
+        }
+    }
+
+    /// Damage, told with how much `read` still answers of the files here.
+    fn telling_readable<T>(&self, done: Result<T>) -> Result<T> {
+        done.map_err(|error| match error {
+            Error::Damaged { why, .. } => {
+                let files = self.own_files().ok().filter(Files::exists);
+                let readable = files.map_or(Readable::Nothing, |files| match files.read("**") {
+                    Ok(_) => Readable::All,
+                    Err(_) => Readable::Part,
+                });
+                let readable = Some(readable);
+                Error::Damaged { readable, why }
+            }
+            error => error,
+        })
     }
 
     /// Write and delete as the changeset says, as one commit that is pushed: all
@@ -1211,7 +1327,8 @@ impl GitStore {
     /// What is waiting here to be sent, and when the server was last fetched
     /// and last held everything, and whether the saves and the copy disagree.
     /// Refused where the copy is another repository's. Where the copy can't
-    /// be used (none, or its branch is damaged), the saves noted still
+    /// be used (none, or one so damaged that its branch can't be read, or that
+    /// it doesn't say whose it is), the saves noted still
     /// wait, and with any, that the copy can't be read is the disagreement.
     /// Where the system fails to read it, that is the error.
     /// With no repository in the settings, refused where one's saves are kept.
@@ -1222,14 +1339,19 @@ impl GitStore {
 
     /// `waiting`, with the copy's place held already (`sync_state`).
     fn waiting_here(&self) -> Result<Waiting> {
-        self.own_files()?;
+        let files = self.own_files();
         let Some(url) = self.settings.repo_url.as_deref() else {
+            files?;
             // A copy started here: its commits are its history. With no copy,
             // a repository's saves may be left.
             self.no_saves_kept()?;
             return Ok(Waiting::default());
         };
-        if !self.files().usable()? {
+        let usable = match files {
+            Err(Error::Damaged { .. }) => false,
+            files => files?.usable()?,
+        };
+        if !usable {
             let record = Record::read(&self.place.waiting, url)?;
             let disagreement = (!record.saves.is_empty()).then(|| {
                 "the copy here can't be read, so the saves waiting here can't be checked \
@@ -1463,9 +1585,13 @@ impl GitStore {
     fn is_ours(&self) -> Result<()> {
         match (self.is_of_repository(), &self.settings.repo_url) {
             (true, _) => Ok(()),
-            (false, Some(_)) => self.not_disconnecting().and(Err(Error::Other(
-                "there is no copy here of the settings' repository: refresh first".to_string(),
-            ))),
+            (false, Some(url)) => {
+                self.not_disconnecting()?;
+                self.is_settings(url)?;
+                Err(Error::Other(
+                    "there is no copy here of the settings' repository: refresh first".to_string(),
+                ))
+            }
             (false, None) => match self.what_is_here()? {
                 CopyHere::Repository => {
                     Err(self
@@ -1492,7 +1618,7 @@ impl GitStore {
     /// Leave a note in the copy of damage a save met, as a refresh may not
     /// come upon it.
     fn noting_damage<T>(&self, done: Result<T>) -> Result<T> {
-        if matches!(done, Err(Error::Damaged(_))) {
+        if matches!(done, Err(Error::Damaged { .. })) {
             let _ = fs::write(self.place.copy.join(DAMAGED), "");
         }
         done
@@ -1583,44 +1709,71 @@ impl GitStore {
     /// none, one started here (`copy_here`), whether it can be read or not.
     fn is_of_repository(&self) -> bool {
         match self.settings.repo_url.as_deref() {
-            Some(url) => {
-                self.finish_connecting(url);
-                Repository::open(&self.place.copy).is_ok_and(|repo| repo.is_of(url))
-            }
+            Some(url) => self.is_settings(url).unwrap_or(false),
             None => matches!(self.what_is_here(), Ok(CopyHere::Started)),
         }
     }
 
-    fn is_usable(&self) -> bool {
-        self.is_of_repository() && self.files().exists() && !self.place.copy.join(DAMAGED).exists()
+    /// Whether the copy here is the settings' repository's (true), or none,
+    /// one started here, or shown to be another repository's (false).
+    /// `Error::Damaged` where it is a repository's that can't be shown to be
+    /// either: its configuration can't be read, names no address or one cut
+    /// off, or names another than the settings' where `waiting.json`, written
+    /// beside every copy fetched, doesn't name that one too
+    /// (git-data-store#59).
+    fn is_settings(&self, url: &str) -> Result<bool> {
+        match self.what_is_here()? {
+            CopyHere::Repository => {}
+            CopyHere::None | CopyHere::Started => return Ok(false),
+            CopyHere::Damaged => {
+                return Err(Error::damaged(
+                    "the copy here is neither a repository's nor one started on this device",
+                ))
+            }
+        }
+        self.finish_connecting(url);
+        let repo = Repository::open(&self.place.copy)?;
+        if repo.is_of(url) {
+            return Ok(true);
+        }
+        // Another repository's `connect`, stopped before the address was
+        // written: not damage, and refused by what reads `waiting.json`.
+        if repo.has_no_address() && Record::connecting(&self.place.waiting).is_some() {
+            return Ok(false);
+        }
+        let noted = Record::repository(&self.place.waiting);
+        match repo.address()? {
+            Some(named)
+                if !waiting::same_repository(&named, url)
+                    && noted.is_none_or(|noted| waiting::same_repository(&noted, &named)) =>
+            {
+                Ok(false)
+            }
+            _ => Err(Error::damaged(
+                "the copy's configuration does not say which repository it is of",
+            )),
+        }
     }
 
     /// Fetch into the copy here, and note what was fetched (`fetched`).
-    /// Answers false for a copy that turns out to be damaged.
-    fn update(&self, token: &str, on_progress: Progress) -> Result<bool> {
-        let updated = (|| {
-            let repo = Repository::open(&self.place.copy)?;
-            let saves = self.saves(&repo)?;
-            if let Some(error) = saves.unfinished {
-                return Err(error);
-            }
-            let branch = &saves.branch;
-            let url = self.url()?;
-            let Some((_, there)) = fetch(&repo, url, token, Some(branch), on_progress)? else {
-                return Err(Error::Other(format!(
-                    "the repository no longer has a branch named {branch}"
-                )));
-            };
-            files::read(&repo, there, "**")?;
-            self.fetched(&repo, saves, there)
-        })();
-        match updated {
-            Err(Error::Damaged(why)) => {
-                log::warn!("the copy is damaged, so another is fetched: {why}");
-                Ok(false)
-            }
-            updated => updated.map(|_| true),
+    /// `Error::Damaged` for a copy that turns out to be damaged, before
+    /// anything of it but its storage is changed (once a write stopped
+    /// part-way is put right, as by every call).
+    fn update(&self, token: &str, on_progress: Progress) -> Result<()> {
+        let repo = Repository::open(&self.place.copy)?;
+        let saves = self.saves(&repo)?;
+        if let Some(error) = saves.unfinished {
+            return Err(error);
         }
+        let branch = &saves.branch;
+        let url = self.url()?;
+        let Some((_, there)) = fetch(&repo, url, token, Some(branch), on_progress)? else {
+            return Err(Error::Other(format!(
+                "the repository no longer has a branch named {branch}"
+            )));
+        };
+        files::read(&repo, there, "**")?;
+        self.fetched(&repo, saves, there)
     }
 
     /// Note a fetch of the server's branch, at `there`: the saves it has were
@@ -1708,7 +1861,7 @@ impl GitStore {
             self.drop_apart();
             match error {
                 // It is not the copy here that failed.
-                Error::Damaged(why) => Error::Other(why),
+                Error::Damaged { why, .. } => Error::Other(why),
                 error => error,
             }
         })
@@ -1743,8 +1896,9 @@ pub enum CopyHere {
     /// A copy started on the device (`GitStore::start`), with no repository:
     /// read and saved to through a store with no address.
     Started,
-    /// A copy that is neither: with an address, a refresh fetches it again;
-    /// with none, it is `Error::Damaged`.
+    /// A copy that is neither: with an address, a refresh that the caller
+    /// allows to replace it fetches it again; any other call is
+    /// `Error::Damaged`.
     Damaged,
 }
 
@@ -1754,7 +1908,7 @@ fn started_at(repo: &Repository) -> Result<(String, ObjectId)> {
     let branch = repo.branch()?;
     match repo.at(&branch)? {
         Some(commit) => Ok((branch, commit)),
-        None => Err(Error::Damaged(format!(
+        None => Err(Error::damaged(format!(
             "the copy's branch {branch} is lost"
         ))),
     }
@@ -1818,10 +1972,9 @@ fn show_here(repo: &Repository, branch: &str, commit: ObjectId) -> Result<()> {
 /// A copy that is neither a repository's nor one started here, with no
 /// repository to fetch it again from.
 fn damaged_with_no_repository() -> Error {
-    Error::Damaged(
+    Error::damaged(
         "the copy here is damaged, and is neither a repository's nor one started on this \
-         device: with no repository, there is none to fetch again"
-            .to_string(),
+         device: with no repository, there is none to fetch again",
     )
 }
 
@@ -1835,6 +1988,19 @@ fn no_commit() -> Error {
 
 fn head(branch: &str) -> String {
     format!("refs/heads/{branch}")
+}
+
+/// Which copies a refresh may put a fresh one in the place of, besides another
+/// repository's sound one: what each public call allows, so that neither is
+/// allowed where the other was meant.
+#[derive(Clone, Copy, PartialEq)]
+enum May {
+    Nothing,
+    /// One started on the device (`refresh_if_replacing_started`).
+    Started,
+    /// One that is damaged (`refresh_replacing_damaged`,
+    /// `refresh_if_replacing_damaged`).
+    Damaged,
 }
 
 /// Where the server's branch was last known to be: the ref git would have.

@@ -536,6 +536,40 @@ pub fn refresh(store: &GitStore) -> Result<(), crate::Error> {
     store.refresh(MAY_WRITE, &mut |_| {})
 }
 
+/// Refresh a copy that is damaged, as an application does (git-data-store#59):
+/// refused, with the copy as it was but for what a fetch left in its storage,
+/// whether the server can be reached or not where it is allowed; then allowed.
+pub fn mend(store: &GitStore) -> Result<(), crate::Error> {
+    let root = store.place.copy.parent().unwrap();
+    let objects = store.place.copy.join("objects");
+    let held = |but: Option<&Path>| {
+        let mut files = snapshot(root);
+        files.retain(|path, _| but.is_none_or(|but| !path.starts_with(but)));
+        files
+    };
+    let before = held(Some(&objects));
+    let refused = refresh(store).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Damaged {
+                readable: Some(_),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held(Some(&objects)), before);
+    let before = held(None);
+    let not_fetched = store.refresh_replacing_damaged("unknown", &mut |_| {});
+    assert!(
+        matches!(not_fetched, Err(Error::TokenRefused(_))),
+        "{not_fetched:?}"
+    );
+    assert_eq!(held(None), before);
+    store.refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+}
+
 pub fn writes(files: &[(&str, &str)]) -> Changeset {
     let file = |(path, text): &(&str, &str)| StoredFile {
         path: path.to_string(),

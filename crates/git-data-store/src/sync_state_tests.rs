@@ -287,7 +287,7 @@ fn a_damaged_commit_with_no_servers_ref_is_damaged() {
         {
             git(&copy, &["update-ref", "-d", "--no-deref", name]);
         }
-        assert!(!crate::repository::holds_a_servers_ref(&copy).unwrap());
+        assert_eq!(git(&copy, &["for-each-ref", "refs/remotes"]), "");
         let commit = broken(&copy, missing);
         git(&copy, &["update-ref", "-d", "refs/heads/main"]);
         fs::create_dir_all(copy.join("refs/heads")).unwrap();
@@ -408,7 +408,7 @@ fn a_disk_that_wont_say_is_an_error() {
     assert!(answer.is_err(), "{answer:?}");
 }
 
-/// Where the system won't let what `can_be_read` reads be read, that is an
+/// Where the system won't let what `look_over` reads be read, that is an
 /// error, not a copy that can't be read: the objects, or a server's refs of a
 /// copy whose branch is at no commit, with saves waiting or none (`waiting`
 /// takes it for no disagreement either). Skipped as root, who reads it all.
@@ -444,7 +444,10 @@ fn a_copy_the_system_wont_read_is_an_error_and_not_damaged() {
         assert!(directory.is_dir(), "{directory:?}");
         mode(&directory, 0o000).unwrap();
         let (answer, waiting) = (there.sync_state(), there.waiting());
+        // Nor is it replaced by a refresh, even one allowed to replace damage.
+        let refreshed = there.refresh_replacing_damaged(MAY_WRITE, &mut |_| {});
         mode(&directory, 0o755).unwrap();
+        assert!(matches!(refreshed, Err(Error::Disk(_))), "{refreshed:?}");
         assert!(matches!(answer, Err(Error::Disk(_))), "{answer:?}");
         if directory.ends_with("objects") {
             assert!(matches!(waiting, Err(Error::Disk(_))), "{waiting:?}");

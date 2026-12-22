@@ -95,7 +95,8 @@ others are journaled ("A write stopped part-way", below).
   (`files_at`) after every ref moved off it, and after packing: one a save made and a replay
   built again, and one the server's branch had and was put back from by force
   (`a_commit_off_every_ref_is_still_read_after_packing`). A save's `read_at` rests on it
-  (ADR 0001). **The one exception is a copy fetched again** after damage (`replace`): it
+  (ADR 0001). **The one exception is a copy fetched again** after damage, where the caller
+  allows it (`replace`, "Damage" below): it
   holds only what the server sent, so a commit only the old copy had (a save made here, or
   one the server has since dropped) is gone with it, and `files_at` answers none for it.
   Keep it so: anything that removed objects (a `gc`, a prune, packing that left out what no
@@ -128,16 +129,17 @@ git-data-store#3:
     `refs/remotes/origin/` (a file of its own, or in `packed-refs`), or `waiting.json` beside it.
     What can't be read is taken for none, that alone: `packed-refs` and the loose refs are read
     apart, and an entry that can't be read is skipped (`shows_a_repository`, not
-    `holds_a_servers_ref`, which answers a `Result` for `can_be_read`)
+    `had_a_commit`, which answers a `Result` for `look_over`)
     (`a_servers_ref_shows_a_repository_though_the_packed_refs_cant_be_read`);
   - **started here**: `keeps-saves` in it, which `start` always writes, and none of that;
-  - **damaged**: anything else. A refresh with an address mends it, as it does any damaged copy;
+  - **damaged**: anything else. A refresh with an address, allowed to replace a damaged copy,
+    mends it, as it does any other ("Damage", below);
     a store with no address answers `Damaged`, as there is nothing to fetch it again from.
 
   Damage to what is there doesn't count: so a copy started here whose `HEAD`
   or configuration is damaged, or that can't be opened, is still one started here and never
   replaced by a refresh (only by a take the caller allows to, below), while a repository's copy whose configuration is lost still has its server's ref,
-  or its saves waiting, and is mended. A repository's copy made before saves were kept
+  or its saves waiting, and is damaged. A repository's copy made before saves were kept
   (`made_before_saves_were_kept`) has no `keeps-saves`, so with its configuration lost it is
   damaged, not started here. The layout is the store's own (`copy/` with `keeps-saves`,
   `packing`, `damaged`), with no marker of its own, so that connecting a repository later
@@ -173,23 +175,20 @@ git-data-store#3:
   and an error where `none` would hide saves that would be lost (a repository's with no
   address in the settings, another repository's, or a file of them that can't be read)
   (`with_no_copy_it_is_none_unless_saves_kept_would_be_hidden`). **A repository's copy that
-  can't be read is `damaged` too** (`can_be_read`: its branch at no commit, or `HEAD` on one
-  not there, while it holds a ref of a server's branch, or at a commit whose files can't be
-  read, with a server's ref or none), never `synced`; but after a disagreement, which
-  `waiting` says where saves wait over it, so that what is at stake leads. One fetched from a
-  repository with no commit yet can be read: a branch at no commit with no server's ref is the
-  only copy read so without a commit (`Files::reading` tells a usable copy, one at no commit
-  and a damaged one apart) (`a_repositorys_copy_that_cant_be_read_is_damaged`,
-  `a_damaged_commit_with_no_servers_ref_is_damaged`). **Known, and left**: a copy with
-  commits, no server's ref, and `HEAD` on a branch that is not there reads as that fetch, and
-  is `synced`, as only the server's ref tells the two apart; once saves are kept, a server's
-  ref that is gone is a disagreement already. A disk that won't say is the
-  error (`Error::Disk`), never a state: `can_be_read` answers a `Result`, and tells damage (`false`) from the
-  system's failure (the error) as every read of the copy does, by `Error::Damaged` against
+  is damaged is `damaged` too**, by the very look a refresh takes before it fetches
+  (`look_over`, "Damage" below), so that the two agree on what is damaged (git-data-store#59),
+  and never `synced`; but after a disagreement, which
+  `waiting` says where saves wait over one that can't be read, so that what is at stake leads.
+  Damage that only the fetch comes upon, in a file or the history, is not told here, as neither
+  is read for a state (`a_repositorys_copy_that_cant_be_read_is_damaged`,
+  `a_damaged_commit_with_no_servers_ref_is_damaged`,
+  `a_damaged_copy_is_replaced_only_where_the_caller_allows_it`). A disk that won't say is the
+  error (`Error::Disk`), never a state: `look_over` tells damage from the
+  system's failure as every read of the copy does, by `Error::Damaged` against
   the system's errors (`is_the_systems`); `Files::usable` reads the branch and its commit so,
-  and a server's ref that is not there is none, while one the system won't read is the error
+  and a ref that is not there is none, while one the system won't read is the error
   and one kept in what is damaged (`refs/remotes/origin` a file, `packed-refs` a directory)
-  can't be read, so `damaged` (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`,
+  shows that there was one, so `damaged` (`a_copy_the_system_wont_read_is_an_error_and_not_damaged`,
   `damaged_ref_storage_is_damaged`). `waiting` reads the branch
   through `Files::usable` too, so a system's failure there is its error, not the
   disagreement that the copy can't be read; and so is a copy the disk won't say is there
@@ -360,8 +359,9 @@ store's words (`what_a_disconnect_would_lose_is_refused_and_nothing_changes`):
   and could not show, which disconnecting would lose). The person refreshes, and replays any
   saves waiting, first. Moving the branch is left to a refresh, as nothing else but the
   writes "One step shows a change" lists moves it;
-- over another repository's copy (**`Error::OtherRepository`**), a damaged one or one a
-  save found damaged (`Error::Damaged`: refresh first), and with no copy
+- over another repository's copy (**`Error::OtherRepository`**), a damaged one, by the look a
+  refresh takes (`look_over`), one a save found damaged among them (`Error::Damaged`, with
+  `readable`: refresh first, allowed to replace it), and with no copy
   (**`Error::NoCopy`**). With no address in the settings it is `NoRepository`; over a copy
   started here it is done already.
 
@@ -450,8 +450,54 @@ into its settings in the same step, and reads the copy through a store with it f
 `Place::enter` clears up first: a copy set aside with none in its place is put back, one
 that was replaced or was being fetched is removed, and so are git's `.lock` files.
 
-Damage is met by fetching the repository again beside the copy and putting it in its place,
-which `refresh` does when git fails at what is here (`Error::Damaged`), and not at something
+**Nothing replaces a damaged copy unless the caller says so** (git-data-store#59, decided by
+the owner on pilot-logbook#557). What only that copy holds, other than the saves waiting, goes
+with it, so the person is asked first. Every call that puts a fresh copy in place goes through
+one function, `brought_up_to_date`, which says whether it may: `refresh` and `refresh_if`,
+`refresh_if_replacing_started`, and the refresh in `replay_apart`. Over a damaged copy it is
+refused as `Error::Damaged`, whether the damage is found before anything is fetched
+(`look_over`) or by the fetch itself (`update`: every file of the commit read, and the history
+walked), and the copy is as it was, byte for byte, but for what the fetch left in its storage
+(and a write stopped part-way, which every call puts right). So nothing notes the damage in the
+copy either: where only the fetch comes upon it, each refresh does so again, and `sync_state`
+does not say it.
+
+- **The refusal's `readable`** says how much `read` still answers, for the person to be asked
+  well (`Readable`: `All` the files, `Part` of them, or `Nothing`): `Some` in a refusal of a
+  refresh, `disconnect` or `may_disconnect`, and `None` from any other call that met damage,
+  which does not look (`telling_readable`). It is `Nothing` for a copy that `read` refuses, as
+  one that doesn't say whose it is or another repository's, though its files may be whole on
+  the disk.
+- **Allowed for one call** by `refresh_replacing_damaged` and `refresh_if_replacing_damaged`,
+  calls of their own as `refresh_if_replacing_started` is, and for its reason: neither
+  allowance is the other's (`May`). The repository is fetched again beside the copy and put in
+  its place whole, so where the server is not reached, has no commit, or `accept` refuses, the
+  damaged copy is there as it was. The saves waiting are kept, to be replayed at once. A copy
+  that is sound is brought up to date where it is.
+- **What is damaged, before a fetch** (`look_over`, which `sync_state` and `disconnect` ask
+  too): the note a save left; a branch or `HEAD` that can't be read, or whose commit can't;
+  a branch at no commit where anything shows that there was one, a ref, `packed-refs`, an
+  object, or a save waiting with a commit (`had_a_commit`), as a copy fetched from an empty
+  repository has none of them; and a copy that doesn't say whose it is (`is_settings`).
+- **Another repository's copy** is replaced as before only where it is **shown** to be
+  another's and is sound, every file read. Its configuration must be readable and whole and
+  name another address, and `waiting.json`, written beside every copy fetched, must name that
+  one too, where it is there: an address cut off or changed by damage reads as another's, and
+  only the file beside it says otherwise. With no `waiting.json` the configuration is taken at
+  its word.
+- **A connect or disconnect stopped part-way is not damage**, and keeps its own errors
+  (`a_connect_or_disconnect_stopped_part_way_is_not_damage`).
+- **What can't be told, and left**: a copy that lost its branch's refs and every object, with
+  no save waiting that has a commit, reads as an empty repository's; one whose address was
+  changed by damage into another whole one, and whose `waiting.json` is lost as well, reads as
+  another repository's; and a copy that is no longer there at all is none. A pack the server
+  sends broken is taken for damage to the copy, as gitoxide's error is the same: the caller is
+  asked where nothing is wrong here, and trying again is enough. The other way about, a copy
+  put in another repository's place by an app killed before it wrote `waiting.json`, and asked
+  for next with the first repository's address, is called damaged though it is sound: the
+  caller is asked, and nothing is lost.
+
+git fails at what is here with `Error::Damaged`, and not at something
 of the system's, such as a full disk, which is **`Error::Disk`** wherever it is met, never
 `Other` (git-data-store#54): `error.rs` tells them by the kind of the `io::Error`
 gitoxide hands on. A pack that it can't open it passes over, and then finds its objects
@@ -479,8 +525,8 @@ whose own commit is not here is told by that commit alone.
 The two limits recorded on pilot-logbook#120 on 2026-12-14 for pilot-logbook#398's store do
 not hold for this one (pilot-logbook#412): `damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept` removes, empties,
 cuts in half and flips a bit of each file of a copy with two saves waiting, one in a pack of
-its own and one loose. No read hangs, none is taken for the system's fault, and refreshing
-mends each, with each save sent, or replayed and sent, once. A cut-off object is read to
+its own and one loose. No read hangs, none is taken for the system's fault, and a refresh
+never replaces it unasked; one allowed to mends each, with each save sent, or replayed and sent, once. A cut-off object is read to
 its end and refused by gitoxide (`loose/find.rs`, and a pack's own checks), not read for ever.
 
 **What saves leave loose is packed now and then** (`packing.rs`), so that the copy stays
@@ -924,8 +970,9 @@ save names are in no record, so they are not handed back.
 **A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone: damage,
 and not the system failing to read it, which is an error) still has
 the saves the file names: `waiting` answers them, with that the copy can't be read as the
-disagreement, so that nothing is taken to be backed up and dropped by signing out. A refresh
-replaces the copy, and they are then to be tried, or sent.
+disagreement, so that nothing is taken to be backed up and dropped by signing out; so it does
+over one whose configuration doesn't say whose it is. A refresh allowed to
+replace the copy does so, and they are then to be tried, or sent.
 
 **A save whose commit is not here at all** (it went with a copy that was replaced, or a backup
 of the file is newer than the copy's) waits, committed, for the next refresh, which says whether

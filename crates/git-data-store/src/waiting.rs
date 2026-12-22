@@ -249,6 +249,17 @@ impl Record {
         }
     }
 
+    /// The repository the file at `path` is of, read whoever's it is: None
+    /// where there is none, or it can't be read.
+    pub fn repository(path: &Path) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Named {
+            repository: String,
+        }
+        let named: Named = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Some(named.repository)
+    }
+
     /// The repository a `connect` stopped part-way was making the copy's,
     /// from the file at `path`, read whoever's it is: None where there is no
     /// such journal, or the file can't be read.

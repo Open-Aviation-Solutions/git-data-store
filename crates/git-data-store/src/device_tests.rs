@@ -11,7 +11,7 @@ use tempfile::tempdir;
 
 use crate::connect_tests::empty;
 use crate::testing::{
-    digits, fetched, git, keep, refresh, snapshot, stopped_at, store, writes, Server, FIRST,
+    digits, fetched, git, keep, mend, refresh, snapshot, stopped_at, store, writes, Server, FIRST,
     MAY_WRITE,
 };
 use crate::{forget_copy, CopyHere, Error, Files, GitStore, Replay, Replayed, Settings, Waiting};
@@ -312,7 +312,7 @@ fn started_with_saves(root: &Path) -> (GitStore, String) {
 }
 
 fn is_damaged<T: std::fmt::Debug>(answer: Result<T, Error>) {
-    assert!(matches!(answer, Err(Error::Damaged(_))), "{answer:?}");
+    assert!(matches!(answer, Err(Error::Damaged { .. })), "{answer:?}");
 }
 
 /// What tells a copy started here from the rest is on the disk, whole, when
@@ -501,7 +501,7 @@ fn a_file_the_disk_wont_tell_of_is_not_taken_to_be_absent() {
 
 /// A repository's copy made before saves were kept (no `keeps-saves`, no
 /// server's ref, no file of saves) whose configuration is lost is not taken
-/// for one started here: a refresh mends it, and a store with no repository
+/// for one started here: a refresh allowed to mends it, and a store with no repository
 /// finds it damaged.
 #[test]
 fn a_repositorys_old_copy_with_its_configuration_lost_is_not_taken_for_one_started_here() {
@@ -517,7 +517,7 @@ fn a_repositorys_old_copy_with_its_configuration_lost_is_not_taken_for_one_start
     let here = on_device(root.path());
     is_damaged(here.read(ALL));
     is_damaged(here.start());
-    refresh(&there).unwrap();
+    mend(&there).unwrap();
     assert_eq!(there.version().unwrap(), version);
     assert!(there.holds_repository());
 }
