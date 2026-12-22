@@ -98,6 +98,12 @@ fn deletion(id: &str) -> Value {
     json!({ "id": id, "deleted": true })
 }
 
+/// The same, with a caution to be confirmed.
+fn cautioned(mut asked: Value) -> Value {
+    asked["ask"] = json!(true);
+    asked
+}
+
 impl Two {
     fn new() -> Two {
         let server = Server::start();
@@ -500,6 +506,87 @@ fn a_save_made_after_the_answer_is_not_asked_about() {
         }
         assert_eq!(two.on_the_server(), record("Later", 1));
     }
+}
+
+/// What a save is asked about for another reason doesn't say that it would
+/// change the answer: the one made in its place is asked about for that, once,
+/// a send meanwhile or none, and is then kept. Where the question was of the
+/// same field, or the save in its place leaves the answer as it is, nothing
+/// more is asked.
+#[test]
+fn a_save_asked_about_for_another_reason_is_asked_about_the_answer_once() {
+    let (third, mine) = (record("Third", 1), record("Mine", 1));
+    for sent_between in [false, true] {
+        let two = Two::new();
+        two.save(None, &mine);
+        // Its caution is one the rules have only since it was saved.
+        two.save(None, &record("Third", 1));
+        caution_the_last(&two);
+        two.theirs(&record("Theirs", 1));
+        let asked = two.send();
+        let second = asked[1].save.clone();
+        let put = two.answer(Some(MAY_WRITE), &asked[0].save, &mine);
+        assert_eq!(one_kind(&put.in_question), QuestionKind::Cautions);
+
+        let put = two.answer(Some(MAY_WRITE), &second, &third);
+        let Saved::Asked(question) = put.saved else {
+            panic!("{put:?}");
+        };
+        let asked = InQuestion {
+            save: second.clone(),
+            question,
+        };
+        asked_about_the_notes(&[asked], &second, "Third", "Mine");
+        assert_eq!(two.on_the_server(), mine);
+        if sent_between {
+            assert_eq!(one_kind(&two.send()), QuestionKind::Cautions);
+        }
+        let put = two.answer(Some(MAY_WRITE), &second, &third);
+        assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+        assert!(two.send().is_empty());
+        assert_eq!(two.on_the_server(), third);
+    }
+
+    // Another device's landings clash; or its notes, which are what the
+    // person is asked about, beside the answer's.
+    for (theirs, answered, asks) in [
+        (record("Mine", 9), record("Third", 7), true),
+        (record("Mine", 9), record("Mine", 7), false),
+        (record("Other", 1), record("Third", 5), false),
+    ] {
+        let two = Two::new();
+        two.save(None, &mine);
+        two.save(None, &record("Third", 5));
+        two.theirs(&record("Theirs", 1));
+        let asked = two.send();
+        two.answer(Some(MAY_WRITE), &asked[0].save, &mine);
+        two.theirs(&theirs);
+        assert_eq!(one_kind(&two.send()), QuestionKind::Clash);
+        let put = two.answer(Some(MAY_WRITE), &asked[1].save, &answered);
+        assert_eq!(matches!(put.saved, Saved::Asked(_)), asks, "{put:?}");
+        if asks {
+            let put = two.answer(Some(MAY_WRITE), &asked[1].save, &answered);
+            assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+        }
+        assert_eq!(two.on_the_server(), answered);
+        assert_eq!(two.waiting(), 0);
+    }
+}
+
+fn one_kind(in_question: &[InQuestion]) -> QuestionKind {
+    let [asked] = in_question else {
+        panic!("{in_question:?}");
+    };
+    asked.question.kind
+}
+
+/// Have the last save waiting ask a caution when it is replayed.
+fn caution_the_last(two: &Two) {
+    two.edit(|saves| {
+        let save = saves.last_mut().unwrap();
+        let intent = serde_json::from_str(save["intent"].as_str().unwrap()).unwrap();
+        save["intent"] = json!(cautioned(intent).to_string());
+    });
 }
 
 /// Move a directory on the server's branch, as another device would.

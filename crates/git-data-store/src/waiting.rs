@@ -168,6 +168,12 @@ pub(crate) struct Entry {
     /// made since, and none noted by 0.9.0.
     #[serde(default)]
     pub answers: Vec<Answer>,
+    /// Whether the person, saving in its place, was asked about that it would
+    /// change those answers, so that they are not asked again. Unset by an
+    /// answer noted since. Its own question says so where that is what it is
+    /// asked about, and this is then not set.
+    #[serde(default)]
+    pub told: bool,
 }
 
 /// An answer given in another's place while a save waited, as noted on that

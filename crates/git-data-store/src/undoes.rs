@@ -21,7 +21,7 @@ use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
 use crate::waiting::Answer;
-use crate::{commit_id, Changeset, Result};
+use crate::{commit_id, Changeset, Question, QuestionKind, Result};
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -120,6 +120,20 @@ pub(crate) struct Undone {
     /// The file the record is in, or, moved to another, both.
     pub paths: Vec<String>,
     pub field: Vec<String>,
+}
+
+impl Undone {
+    /// Whether a question shows the person this field already: a clash over
+    /// it, or over the whole of its record, which one that names no field is.
+    /// The fields are the application's, so one it spells otherwise than it
+    /// stores it is not found.
+    pub fn is_shown_by(&self, question: &Question) -> bool {
+        let of_it = |path: &String| self.paths.contains(path);
+        let fields = &question.fields;
+        question.kind == QuestionKind::Clash
+            && question.path.as_ref().is_some_and(of_it)
+            && (fields.is_empty() || fields.iter().any(|by| self.field.starts_with(&by.field)))
+    }
 }
 
 /// Whether a save's commit changed a field that one of the commits `wrote`
