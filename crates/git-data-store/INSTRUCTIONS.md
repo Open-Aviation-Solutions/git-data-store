@@ -975,14 +975,22 @@ is kept.
   code at is held to the same, as a page may open it, and no `Debug` shows it, as it may hold
   the code.
 - **A wait is made of steps.** `step` asks the server at most once in its interval, so a page
-  can ask in turns; `wait` is steps with pauses. Once `DeviceCode::stop` answers, nobody is
-  signed in by that code, even by a poll under way: the sign-in is kept, and the stop made,
-  under one lock.
+  can ask in turns; `wait` is steps with pauses. How it ended is noted on the code once
+  (`DeviceCode::end`), and every later step answers that. A sign-out ends each wait begun before
+  it, asked for or polled for as it may be (`Keeping::sign_outs`, looked at under the lock the
+  sign-in is kept under). `DeviceCode::stop` waits for neither the server nor the keep: one that
+  comes once the sign-in is being kept is too late, and the step says `SignedIn`.
+- **The locks**: a code's `polling`, then `keeping`, then the code's `ended`. `polling` alone is
+  held while the server is asked; `keeping` over each use of the keep; `ended` for a moment, over
+  neither. So a keep must not call its `SignIn`, or wait for a thread that does (`Keep`).
 - **Where it is kept is the host's** (`Keep`). `Kept` has no spelling here, so that
   pilot-logbook's existing entries are read as they are. A keep that fails to save or clear is a
   sign-out: what it may still hold is not used until it keeps another. That is known in memory
   alone, so a host whose keep would not clear notes it beside the keep, as pilot-logbook does.
-- **The time is handed in** (`Clock`), so that no test waits for it.
+  It counts as failed from before it is asked, so one that panics has failed too.
+- **The time is handed in** (`Clock`), so that no test waits for it. A wait goes by the time
+  gone by (`elapsed`), which no change of the device's clock moves; what is kept, and a code's
+  `expires_at`, are by the clock (`now`).
 
 ## gitoxide, and what is ours
 

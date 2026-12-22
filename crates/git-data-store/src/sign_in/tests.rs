@@ -5,6 +5,8 @@
 //! Signing in, step by step and waited for, and what is kept of it, against a
 //! made-up server on this machine.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::channel;
 use std::thread;
 
 use serde_json::json;
@@ -178,6 +180,133 @@ fn stopped_while_the_poll_that_brings_the_token_is_under_way_nobody_is_signed_in
     assert_eq!(sign_in.step(&code), Err(SignInError::Stopped));
 }
 
+/// Whether the code was asked for already, not answered yet, or polled with.
+#[test]
+fn signing_out_stops_every_wait_begun_before_it() {
+    let clock = clock();
+    let keep = KeptInMemory::default();
+    let fake = Fake::start([]);
+    let sign_in = Arc::new(fake.sign_in(keep.clone(), &clock));
+    let stopped = Err(SignInError::Stopped);
+    let signing_out = || {
+        let sign_in = sign_in.clone();
+        move || sign_in.sign_out().unwrap()
+    };
+
+    fake.answers(code());
+    let polled = sign_in.begin().unwrap();
+    fake.answers(grant(1).after(signing_out()));
+    assert_eq!(next_step(&sign_in, &polled, &clock), stopped);
+    assert_eq!(keep.load(), Ok(None));
+
+    fake.answers(code());
+    let waiting = sign_in.begin().unwrap();
+    sign_in.sign_out().unwrap();
+    fake.answers(code().after(signing_out()));
+    let asked_for = sign_in.begin().unwrap();
+    let sent = fake.sent().len();
+    clock.moves(5_000);
+    for code in [&polled, &waiting, &asked_for] {
+        assert_eq!(sign_in.step(code), stopped);
+    }
+    assert_eq!(fake.sent().len(), sent);
+
+    // One begun after it is another.
+    fake.answers(code());
+    fake.answers(grant(2));
+    let after = sign_in.begin().unwrap();
+    assert_eq!(next_step(&sign_in, &after, &clock), Ok(Step::SignedIn));
+}
+
+#[test]
+fn how_a_wait_ended_is_answered_to_every_later_step_with_no_server_asked() {
+    for (answer, takes_its_time, saves) in [
+        (error("access_denied"), 0, true),
+        (error("expired_token"), 0, true),
+        (error("incorrect_device_code"), 0, true),
+        (status(403, "Forbidden"), 0, true),
+        (says(json!({ "nothing": "here" })), 0, true),
+        (error("authorization_pending"), 900_000, true),
+        (hangs_up(), 900_000, true),
+        (grant(1), 0, false),
+    ] {
+        let clock = clock();
+        let keep = Failing::default();
+        set(&keep.saves, !saves);
+        // The next would sign them in.
+        let fake = Fake::start([code(), answer, grant(2)]);
+        let sign_in = fake.sign_in(keep.clone(), &clock);
+        let code = sign_in.begin().unwrap();
+        clock.moves(5_000 + takes_its_time);
+        let ended = sign_in.step(&code).unwrap_err();
+        set(&keep.saves, false);
+        code.stop();
+        clock.moves(5_000);
+        assert_eq!(sign_in.step(&code), Err(ended.clone()));
+        assert_eq!(sign_in.wait(&code, &mut |_| {}), Err(ended));
+        assert_eq!(fake.sent().len(), 2);
+        assert_eq!(keep.load(), Ok(None));
+    }
+}
+
+/// A page's thread may be the one the keep needs. A stop that comes as the
+/// sign-in is kept comes after it.
+#[test]
+fn a_stop_does_not_wait_for_the_keep() {
+    let clock = clock();
+    let shared = Arc::new(Mutex::new(None::<Arc<DeviceCode>>));
+    let stopping = shared.clone();
+    let keep = OnSave(KeptInMemory::default(), move || {
+        let code = stopping.lock().unwrap().clone().unwrap();
+        let (stopped, has_stopped) = channel();
+        thread::spawn(move || {
+            code.stop();
+            stopped.send(())
+        });
+        let stopped = has_stopped.recv_timeout(seconds(5));
+        assert!(stopped.is_ok(), "the stop waits for the keep");
+    });
+    let fake = Fake::start([code(), grant(1)]);
+    let sign_in = fake.sign_in(keep, &clock);
+    let code = Arc::new(sign_in.begin().unwrap());
+    *shared.lock().unwrap() = Some(code.clone());
+    assert_eq!(next_step(&sign_in, &code, &clock), Ok(Step::SignedIn));
+    assert_eq!(sign_in.step(&code), Ok(Step::SignedIn));
+    assert!(sign_in.signed_in().unwrap().is_some());
+}
+
+/// The older sign-in is there still, and is not used.
+#[test]
+fn a_keep_that_panics_is_one_that_failed() {
+    let clock = clock();
+    let older = keeps(kept(&clock, HOUR));
+    let keep = OnSave(older.clone(), || panic!("the keep's own"));
+    let fake = Fake::start([code(), grant(2)]);
+    let sign_in = fake.sign_in(keep, &clock);
+    let code = sign_in.begin().unwrap();
+    clock.moves(5_000);
+    let step = catch_unwind(AssertUnwindSafe(|| sign_in.step(&code)));
+    assert!(step.is_err());
+    assert!(older.load().unwrap().is_some());
+    assert_eq!(sign_in.signed_in(), Ok(None));
+    clock.moves(5_000);
+    assert_eq!(sign_in.step(&code), Err(SignInError::NotKept));
+    assert_eq!(fake.sent().len(), 2);
+}
+
+#[test]
+fn a_clock_put_forward_ends_no_code() {
+    let clock = clock();
+    let fake = Fake::start([code(), error("authorization_pending"), grant(1)]);
+    let sign_in = fake.sign_in(KeptInMemory::default(), &clock);
+    let code = sign_in.begin().unwrap();
+    clock.is_changed_by(9 * HOUR);
+    clock.moves(5_000);
+    let again_in = seconds(5);
+    assert_eq!(sign_in.step(&code), Ok(Step::Pending { again_in }));
+    assert_eq!(next_step(&sign_in, &code, &clock), Ok(Step::SignedIn));
+}
+
 /// By the system's own clock, which nothing else here waits on: the interval
 /// is an hour, and the wait ends at once.
 #[test]
@@ -223,8 +352,12 @@ fn a_step_asks_the_server_only_once_its_interval_has_passed() {
     clock.moves(3_000);
     assert_eq!(sign_in.step(&code), pending(10));
 
-    // The clock put back is not hours more to wait.
-    clock.moves(-9 * HOUR);
+    // The clock put back or forward is neither hours more to wait nor none.
+    for change in [-9 * HOUR, 90 * HOUR] {
+        clock.is_changed_by(change);
+        assert_eq!(sign_in.step(&code), pending(10));
+    }
+    clock.moves(10_000);
     assert_eq!(sign_in.step(&code), Ok(Step::SignedIn));
     // Asked again, as by a page that lost the answer, it asks no server.
     assert_eq!(sign_in.step(&code), Ok(Step::SignedIn));
