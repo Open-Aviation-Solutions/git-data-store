@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -19,14 +20,19 @@ use super::*;
 /// What every made-up token and code begins with, so that one is found
 /// wherever it comes out.
 pub const SECRET: &str = "hush-";
+pub const HOUR: i64 = 60 * 60 * 1000;
+pub const REPOSITORY: &str = "https://example.test/amelia/logbook.git";
 
-/// What the server does with one request: answers, or hangs up without a word.
+/// What the server does with one request: `first`, and then answers, or hangs
+/// up without a word.
 pub struct Answer {
+    first: Option<Box<dyn FnOnce() + Send>>,
     raw: Option<String>,
 }
 
 pub fn raw(raw: &str) -> Answer {
     Answer {
+        first: None,
         raw: Some(raw.to_string()),
     }
 }
@@ -42,17 +48,48 @@ pub fn says(answer: Value) -> Answer {
     status(200, &answer.to_string())
 }
 
+pub fn error(code: &str) -> Answer {
+    says(json!({ "error": code }))
+}
+
 pub fn hangs_up() -> Answer {
-    Answer { raw: None }
+    Answer {
+        first: None,
+        raw: None,
+    }
+}
+
+impl Answer {
+    /// The same answer, once `first` was done with the request already here.
+    pub fn after(self, first: impl FnOnce() + Send + 'static) -> Answer {
+        Answer {
+            first: Some(Box::new(first)),
+            ..self
+        }
+    }
 }
 
 pub fn code() -> Answer {
+    code_every(json!(5))
+}
+
+pub fn code_every(interval: Value) -> Answer {
     says(json!({
         "device_code": "hush-device",
         "user_code": "hush-WDJB-MJHT",
         "verification_uri": "https://example.test/device",
         "expires_in": 900,
-        "interval": 5,
+        "interval": interval,
+    }))
+}
+
+/// The nth pair of tokens the server gives, for eight hours and six months.
+pub fn grant(n: usize) -> Answer {
+    says(json!({
+        "access_token": format!("hush-access-{n}"),
+        "expires_in": 28800,
+        "refresh_token": format!("hush-refresh-{n}"),
+        "refresh_token_expires_in": 15724800,
     }))
 }
 
@@ -117,12 +154,19 @@ impl Fake {
         let (answers, sent) = (server.answers.clone(), server.sent.clone());
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let request = read(&stream);
-                sent.lock().unwrap().push(request);
-                let answer = answers.lock().unwrap().pop_front();
-                let answer =
-                    answer.unwrap_or_else(|| status(418, "asked more often than expected"));
-                let _ = (&stream).write_all(answer.raw.unwrap_or_default().as_bytes());
+                let (answers, sent) = (answers.clone(), sent.clone());
+                // One of its own, so that an answer's `first` may ask too.
+                thread::spawn(move || {
+                    let request = read(&stream);
+                    sent.lock().unwrap().push(request);
+                    let answer = answers.lock().unwrap().pop_front();
+                    let mut answer =
+                        answer.unwrap_or_else(|| status(418, "asked more often than expected"));
+                    if let Some(first) = answer.first.take() {
+                        first();
+                    }
+                    let _ = (&stream).write_all(answer.raw.unwrap_or_default().as_bytes());
+                });
             }
         });
         server
@@ -142,10 +186,10 @@ impl Fake {
         SignInServer::new("client", &at("/code"), &at("/token")).unwrap()
     }
 
-    pub fn sign_in(&self, clock: &TestClock) -> SignIn {
+    pub fn sign_in(&self, keep: impl Keep + 'static, clock: &TestClock) -> SignIn {
         SignIn {
             clock: Box::new(clock.clone()),
-            ..SignIn::new(self.server())
+            ..SignIn::new(self.server(), keep)
         }
     }
 }
@@ -171,21 +215,86 @@ fn read(stream: &TcpStream) -> (String, Form) {
     (path, query.query_pairs().into_owned().collect())
 }
 
-/// A clock that moves only when it is set.
+/// A clock that moves only when it is paused on or set, and notes each pause.
 #[derive(Clone)]
 pub struct TestClock {
     pub at: Arc<AtomicI64>,
+    pub paused: Arc<Mutex<Vec<Duration>>>,
 }
 
 pub fn clock() -> TestClock {
     TestClock {
         at: Arc::new(AtomicI64::new(1_000_000_000)),
+        paused: Arc::default(),
+    }
+}
+
+impl TestClock {
+    pub fn moves(&self, milliseconds: i64) {
+        self.at.fetch_add(milliseconds, Ordering::SeqCst);
     }
 }
 
 impl Clock for TestClock {
     fn now(&self) -> i64 {
         self.at.load(Ordering::SeqCst)
+    }
+    fn pause(&self, _: &DeviceCode, wait: Duration) {
+        self.paused.lock().unwrap().push(wait);
+        self.moves(wait.as_millis() as i64);
+    }
+}
+
+/// A sign-in with the first pair of tokens, whose token lasts `left` more.
+pub fn kept(clock: &TestClock, left: i64) -> Kept {
+    Kept {
+        access_token: Token::new("hush-access-1"),
+        expires_at: Some(clock.now() + left),
+        refresh_token: Some(Token::new("hush-refresh-1")),
+        refresh_expires_at: Some(clock.now() + 4000 * HOUR),
+        repository: None,
+        account: None,
+    }
+}
+
+pub fn keeps(kept: Kept) -> KeptInMemory {
+    let keep = KeptInMemory::default();
+    keep.save(&kept).unwrap();
+    keep
+}
+
+/// A host's keep that fails as it is told to.
+#[derive(Clone, Default)]
+pub struct Failing {
+    pub inner: KeptInMemory,
+    pub loads: Arc<AtomicBool>,
+    pub saves: Arc<AtomicBool>,
+    pub clears: Arc<AtomicBool>,
+}
+
+pub fn set(fails: &AtomicBool, to: bool) {
+    fails.store(to, Ordering::SeqCst);
+}
+
+fn unless(fails: &AtomicBool) -> std::result::Result<(), NotKept> {
+    match fails.load(Ordering::SeqCst) {
+        true => Err(NotKept),
+        false => Ok(()),
+    }
+}
+
+impl Keep for Failing {
+    fn load(&self) -> std::result::Result<Option<Kept>, NotKept> {
+        unless(&self.loads)?;
+        self.inner.load()
+    }
+    fn save(&self, kept: &Kept) -> std::result::Result<(), NotKept> {
+        unless(&self.saves)?;
+        self.inner.save(kept)
+    }
+    fn clear(&self) -> std::result::Result<(), NotKept> {
+        unless(&self.clears)?;
+        self.inner.clear()
     }
 }
 

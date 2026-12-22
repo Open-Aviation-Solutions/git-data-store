@@ -961,16 +961,25 @@ git's smart HTTP is carried by `reqwest`, with the version and TLS of Tauri's HT
 The feature `sign-in`, off by default: without it nothing of this is built, and it brings no
 dependency. It is a port of pilot-logbook's `web/src/device-flow.ts` and `web/src/git/sign-in.ts`,
 so until pilot-logbook moves to it a fix to one goes to the other. `src/sign_in/flow.rs` is what
-is said to the server (RFC 8628), any server's; `src/sign_in.rs` is what a host calls. So far
-it asks for a code; the wait for it, the keeping and the renewing follow.
+is said to the server (RFC 8628), any server's; `src/sign_in.rs` is what a host calls, and what
+is kept.
 
 - **No token or code is shown**: not in an error, a log, a panic or a `Debug`. The server's own
   words are never passed on, as it can repeat what it was sent: an error code is named only if
-  it is one of `CODES`, and as it is spelled there. Every way a request can fail is
+  it is one of `CODES`, and as it is spelled there. `Token` has no `Display` and a `Debug` that
+  shows nothing; a host's keep has no room in its error for why. Every way a request can fail is
   tested with a secret wherever the answer has room for one (`failures_that_repeat_a_secret`),
   with all that is logged listened to: put a new kind of failure there.
 - **No redirect is followed**, not even within the server, and `http://` goes to this machine
   alone (`transport.rs`, `checked` and `post_form`).
+- **A wait is made of steps.** `step` asks the server at most once in its interval, so a page
+  can ask in turns; `wait` is steps with pauses. Once `DeviceCode::stop` answers, nobody is
+  signed in by that code, even by a poll under way: the sign-in is kept, and the stop made,
+  under one lock.
+- **Where it is kept is the host's** (`Keep`). `Kept` has no spelling here, so that
+  pilot-logbook's existing entries are read as they are. A keep that fails to save or clear is a
+  sign-out: what it may still hold is not used until it keeps another. That is known in memory
+  alone, so a host whose keep would not clear notes it beside the keep, as pilot-logbook does.
 - **The time is handed in** (`Clock`), so that no test waits for it.
 
 ## gitoxide, and what is ours
