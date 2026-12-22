@@ -19,6 +19,8 @@ use super::*;
 /// What every made-up token and code begins with, so that one is found
 /// wherever it comes out.
 pub const SECRET: &str = "hush-";
+/// Where the code is entered, which a server may give with the code in it.
+pub const WHERE: &str = "https://example.test/device?user_code=hush-WDJB-MJHT";
 
 /// What the server does with one request: answers, or hangs up without a word.
 pub struct Answer {
@@ -50,7 +52,7 @@ pub fn code() -> Answer {
     says(json!({
         "device_code": "hush-device",
         "user_code": "hush-WDJB-MJHT",
-        "verification_uri": "https://example.test/device",
+        "verification_uri": WHERE,
         "expires_in": 900,
         "interval": 5,
     }))

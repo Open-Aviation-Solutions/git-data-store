@@ -970,7 +970,9 @@ it asks for a code; the wait for it, the keeping and the renewing follow.
   tested with a secret wherever the answer has room for one (`failures_that_repeat_a_secret`),
   with all that is logged listened to: put a new kind of failure there.
 - **No redirect is followed**, not even within the server, and `http://` goes to this machine
-  alone (`transport.rs`, `checked` and `post_form`).
+  alone (`transport.rs`, `checked` and `post_form`). The address the server says to enter the
+  code at is held to the same, as a page may open it, and no `Debug` shows it, as it may hold
+  the code.
 - **The time is handed in** (`Clock`), so that no test waits for it.
 
 ## gitoxide, and what is ours

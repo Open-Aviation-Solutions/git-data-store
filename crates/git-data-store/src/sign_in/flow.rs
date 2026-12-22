@@ -62,13 +62,10 @@ impl SignInServer {
         device_code_url: &str,
         token_url: &str,
     ) -> Result<SignInServer, SignInError> {
-        let checked = |url, what| {
-            checked(url, what).map_err(|error| SignInError::Other(error.why().to_string()))
-        };
         Ok(SignInServer {
             client_id: client_id.to_string(),
-            device_code_url: checked(device_code_url, "the address a code is asked for at")?,
-            token_url: checked(token_url, "the address a token is asked for at")?,
+            device_code_url: address(device_code_url, "the address a code is asked for at")?,
+            token_url: address(token_url, "the address a token is asked for at")?,
         })
     }
 
@@ -83,6 +80,8 @@ impl SignInServer {
         ) else {
             return Err(other("the server answered without a code"));
         };
+        // A page may open it as it is.
+        let verification_uri = address(verification_uri, "the address the code is entered at")?;
         Ok(Code {
             user_code: user_code.to_string(),
             verification_uri: verification_uri.to_string(),
@@ -126,6 +125,11 @@ impl SignInServer {
             )
         })
     }
+}
+
+/// An address that is `https://`, or to this machine itself (`checked`).
+fn address(url: &str, what: &str) -> Result<Url, SignInError> {
+    checked(url, what).map_err(|error| SignInError::Other(error.why().to_string()))
 }
 
 fn other(why: &str) -> SignInError {
