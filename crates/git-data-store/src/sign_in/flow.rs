@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What is said to the server that signs a person in: the device flow's two
-//! requests (RFC 8628). Nothing here is any one server's, and nothing the
+//! requests (RFC 8628), and the one that renews a token (RFC 6749, section 6).
+//! Nothing here is any one server's, and nothing the
 //! server says is passed on in its own words: it could repeat what it was sent.
 
 use reqwest::{StatusCode, Url};
@@ -34,6 +35,19 @@ const CODES: [&str; 15] = [
     "unsupported_grant_type",
 ];
 
+/// Those that say, of a renewal, that the refresh token itself is no good. Any
+/// other is about the request, the application or something on the way, and
+/// says nothing of the sign-in. So is GitHub's `incorrect_client_credentials`,
+/// documented for a wrong client id or secret: one release with a mistyped id
+/// would otherwise sign everybody out.
+pub(super) const RENEWS_NO_MORE: [&str; 2] = [
+    // GitHub's "Generating a user access token for a GitHub App": the refresh
+    // token is "invalid or expired".
+    "bad_refresh_token",
+    // RFC 6749, section 5.2: "invalid, expired, revoked" or another client's.
+    "invalid_grant",
+];
+
 /// The server signed in with: its two endpoints, and the client the
 /// application is to it.
 #[derive(Debug, Clone)]
@@ -44,6 +58,7 @@ pub struct SignInServer {
 }
 
 /// A token, and what renews it, as `Kept` has them.
+#[derive(Clone)]
 pub(super) struct Tokens {
     pub access_token: Token,
     pub expires_at: Option<i64>,
@@ -122,6 +137,16 @@ impl SignInServer {
         let form = [
             ("device_code", device_code.secret()),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ];
+        tokens(&self.ask(&self.token_url, &form)?, now)
+    }
+
+    /// Renew a token with its refresh token, which this may use up, whether or
+    /// not the answer arrives.
+    pub(super) fn renew(&self, refresh_token: &Token, now: i64) -> Result<Tokens, SignInError> {
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.secret()),
         ];
         tokens(&self.ask(&self.token_url, &form)?, now)
     }

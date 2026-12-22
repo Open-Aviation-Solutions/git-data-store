@@ -413,7 +413,7 @@ fn a_keep_that_fails_to_load_says_so_and_ends_nothing() {
     };
     let sign_in = Fake::start([]).sign_in(keep.clone(), &clock);
     set(&keep.loads, true);
-    assert_eq!(sign_in.signed_in(), Err(SignInError::NotKept));
+    assert_eq!(sign_in.signed_in(), Err(SignInError::NotNow));
     set(&keep.loads, false);
     assert!(sign_in.signed_in().unwrap().is_some());
 }

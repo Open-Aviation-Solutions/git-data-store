@@ -961,7 +961,7 @@ git's smart HTTP is carried by `reqwest`, with the version and TLS of Tauri's HT
 The feature `sign-in`, off by default: without it nothing of this is built, and it brings no
 dependency. It is a port of pilot-logbook's `web/src/device-flow.ts` and `web/src/git/sign-in.ts`,
 so until pilot-logbook moves to it a fix to one goes to the other. `src/sign_in/flow.rs` is what
-is said to the server (RFC 8628), any server's; `src/sign_in.rs` is what a host calls, and what
+is said to the server (RFC 8628, and RFC 6749's section 6), any server's; `src/sign_in.rs` is what a host calls, and what
 is kept.
 
 - **No token or code is shown**: not in an error, a log, a panic or a `Debug`. The server's own
@@ -980,14 +980,53 @@ is kept.
   it, asked for or polled for as it may be (`Keeping::sign_outs`, looked at under the lock the
   sign-in is kept under). `DeviceCode::stop` waits for neither the server nor the keep: one that
   comes once the sign-in is being kept is too late, and the step says `SignedIn`.
-- **The locks**: a code's `polling`, then `keeping`, then the code's `ended`. `polling` alone is
-  held while the server is asked; `keeping` over each use of the keep; `ended` for a moment, over
-  neither. So a keep must not call its `SignIn`, or wait for a thread that does (`Keep`).
+- **The locks**: a code's `polling`, or `renewing`, then `keeping`, then the code's `ended`.
+  `polling` and `renewing` alone are held while the server is asked, and never together;
+  `keeping` over each use of the keep, so that a sign-out waits for no server; `ended` for a
+  moment, over neither. A token good now is found under `keeping` alone. So a keep must not call
+  its `SignIn`, or wait for a thread that does (`Keep`).
 - **Where it is kept is the host's** (`Keep`). `Kept` has no spelling here, so that
-  pilot-logbook's existing entries are read as they are. A keep that fails to save or clear is a
-  sign-out: what it may still hold is not used until it keeps another. That is known in memory
-  alone, so a host whose keep would not clear notes it beside the keep, as pilot-logbook does.
-  It counts as failed from before it is asked, so one that panics has failed too.
+  pilot-logbook's existing entries are read as they are. A keep that fails to clear, or to save a
+  new sign-in, leaves nobody signed in: what it may still hold is not used until it keeps another
+  (`Keeping::failed`). That is known in memory alone, so a host whose keep would not clear notes
+  it beside the keep, as pilot-logbook does. It counts as failed from before it is asked, so one
+  that panics has failed too. That is `NotKept`. Any other failure of the keep is `NotNow`, and
+  the sign-in stands: to load, to save renewed tokens, or to note a repository or an account.
+- **Only the server ends a sign-in, or the person.** A renewal is refused for good by the codes
+  of `RENEWS_NO_MORE` alone, each with what says so beside it; after any other answer
+  (`slow_down`, a proxy's own `error`) the sign-in stands. `incorrect_client_credentials` is not
+  one of them: GitHub documents it for a wrong client id or secret, so a release with a mistyped
+  id would sign everybody out. pilot-logbook's tests have it for a refresh token used already;
+  if GitHub does answer so, the host is told `Refused` at each ask, and may have the person sign
+  in again, which replaces what is kept. The clock here may be wrong, so it
+  ends none: a refresh token past its end is still asked with, a token with nothing to renew it
+  is given until its end and not forgotten after it, and one the server refuses is renewed at
+  the next ask, whatever its end, once the host says so (`refused`).
+- **A refresh token is good once** (GitHub's are), so a new pair that is lost signs the person
+  out. `SignIn::good` holds three rules, and each has its tests in `sign_in/renewal_tests.rs`:
+  one renewal at a time (`renewing`), what it came to being the answer of all who waited for it;
+  what is kept is read again once the server has answered, and decides, so that a sign-out or
+  another sign-in made meanwhile stands; and the new tokens are kept before any is handed out.
+  Where the keep can't be read or written just then, they are held in memory (`unsettled`), and
+  the next use of the keep tries again: every use loads through `SignIn::load`, which keeps them
+  first, so that none goes by the spent pair or saves it back. A keep that failed may have the
+  new pair in place all the same: that is ours, and is saved again before it is used, as it might
+  not outlast a kill. An answer lost on the
+  way, or an app killed before it was kept, ends the sign-in at the next renewal: nothing here can prevent that. One `SignIn` to a keep, and one
+  process: two processes that renew at once are not kept apart, though the one that is refused
+  uses what the other kept.
+- **A renewal may end the token before it** (GitHub's does at once), while another caller uses
+  it. That is not counted or prevented: that caller's way on is `refused`, and to ask again.
+  A host knows to by `Error::TokenRefused`. A save answers a refused token as `NotTaken`, as it
+  does a hook, so a save alone can't tell. With no refresh token the same token is given again,
+  and a second refusal may be about the repository, or be a sign-in ended at the server: the
+  store can't tell, so it ends nothing, and the host offers to sign in again beside what it says
+  of the repository.
+- **A token is given for the repository it is for** (`token_for`, by the store's
+  `same_repository`), and that is asked before anything is renewed. What was found with one
+  sign-in's token is not noted on another's (`Changed`): the tokens a sign-in has had here tell
+  it from another (`Keeping::tokens`). A repository or an account that can't be noted signs
+  nobody out, as no token changed.
 - **The time is handed in** (`Clock`), so that no test waits for it. A wait goes by the time
   gone by (`elapsed`), which no change of the device's clock moves; what is kept, and a code's
   `expires_at`, are by the clock (`now`).
