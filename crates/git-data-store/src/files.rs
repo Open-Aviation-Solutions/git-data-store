@@ -171,7 +171,11 @@ pub(crate) fn is_file(mode: EntryMode) -> bool {
     mode.is_blob()
 }
 
-fn find(repo: &Repository, commit: ObjectId, pattern: &str) -> Result<Vec<(String, ObjectId)>> {
+pub(crate) fn find(
+    repo: &Repository,
+    commit: ObjectId,
+    pattern: &str,
+) -> Result<Vec<(String, ObjectId)>> {
     let mut found = Vec::new();
     let (tree, ..) = repo.commit(commit)?;
     walk(repo, tree, "", pattern, &mut found)?;

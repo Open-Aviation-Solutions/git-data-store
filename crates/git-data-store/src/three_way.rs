@@ -203,7 +203,7 @@ fn merge(
 
 /// Each field at or under `path` where `asked` and `now` differ, as a clash
 /// whose base is unknown.
-fn differences(
+pub(crate) fn differences(
     path: &mut Vec<String>,
     asked: Option<&Value>,
     now: Option<&Value>,

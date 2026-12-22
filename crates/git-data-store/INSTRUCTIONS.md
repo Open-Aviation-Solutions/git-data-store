@@ -533,7 +533,9 @@ file, not the application's records:
       "read_at": "<the commit it was read at, or null>", "intent": "<the application's intent, as text>",
       "in_question": false,
       "depends_on": "<an earlier save in question that wrote its record, by its id, or null>",
-      "not_all_noted": false }
+      "not_all_noted": false,
+      "came_to_nothing": false,
+      "answers": ["<for a save held when an answer was given, the commits that say what it wrote>"] }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -566,7 +568,14 @@ own first commit as in 0.5; the hold (below) takes them all, with `answered`, to
 another was read over (git-data-store#29). **`not_all_noted`** says that they may not be all:
 the save, or a save it was kept in place of, was kept by version 2. An answer takes it from the
 save it answers, so a save in question that carries on one kept before 0.6.0 holds as that one
-did. It is false where it is not there. A save is a
+did. It is false where it is not there. **`came_to_nothing`** and **`answers`**
+(git-data-store#69, below) are for a save held when an answer was given: that it has come to
+nothing since it was kept, never unset; and, for each answer given since, its commit and the
+first of the save it answered. The version is still 3: an earlier one that reads version 3 reads
+the file, leaves the two out when it next writes it, and then replaces an answer as it always
+did. A file without `came_to_nothing` is read with each save to be tried taken to have come to
+nothing (`held_until_told`), so one held by 0.9.0 is asked about too; one it had put in question
+can't be told, and is not. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -828,6 +837,38 @@ and `not_sent` says why).
   now changes nothing is dropped once nothing waits to be sent ahead of it (the push taken,
   or none needed), and no save in question it was read over waits, as a replay apart drops one (`drop_nothing`; a failure to drop it is
   logged, the answer still made, and the next replay sent drops it).
+- **An answer in another's place stands over the saves held when it was given**
+  (git-data-store#69, `undoes.rs`): it is the person's last word. Such a save is tried after the
+  answer, and, read over the save answered, would fit wherever the answer puts back what that
+  one had. So one that would change something the answer wrote is put in question, as a
+  `Clash`, with all it asks, and none of it is made; one that changes other fields alone is
+  kept, as before
+  (`an_answer_stands_over_a_save_held_before_it_in_each_order_of_events`,
+  `a_held_save_of_another_field_is_carried_out`). **Held** is that it came to nothing at some
+  time before the answer (`came_to_nothing`), though it was put in question since. A save in
+  question that never did is released by an answer as before
+  (`a_save_in_question_answered_releases_the_one_that_depended_on_it`). **What the answer
+  wrote** is what its commit changed, with what the first commit of the save it answers did, as
+  the answer may find that there already and make no commit
+  (`an_answer_stands_after_a_correction_made_since_the_held_save`). The two are compared field
+  by field, as `three_way` compares, but in the stored files, as the store does not see an
+  application's views: a file that is not JSON is one value, and so is a list. A record moved
+  to another file is followed by its fields, in one commit or by a commit of another's since
+  (`an_answer_stands_over_a_record_moved`). Where a commit noted is not here (after a
+  `replace`), what it wrote can't be told, and any change is asked about. **A save that writes no file,
+  only deleting, is never asked about for this**: it is git-data-store#29's deletion, carried
+  out (`a_held_deletion_is_carried_out`).
+  **It holds over later replays and a restart**, as the commits are noted with the save
+  (`answers`), and are looked at each time it is tried. An answer dropped takes its own out
+  (`an_answer_dropped_no_longer_stands`). Saved again in its place, or dropped, the held save is
+  gone, and what is saved in its place is an answer, which nothing noted holds back
+  (`each_held_save_asked_about_can_be_answered_and_that_ends_it`). **The question** is the
+  application's own, asked of its `Replay` with no base (`was` none), as with its real one it
+  fits: so each field that differs is named with `was_unknown`, one that others changed since
+  it was read among them. Where it does not answer a `Clash`, the store's own names the file
+  alone (`the_store_asks_where_the_application_does_not`). An application that asks its rules
+  again for why a save is in question, as after a restart, is to do the same where they would
+  keep it.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

@@ -27,7 +27,9 @@ stay in the order they were tried. The drop's removal of saves that came to noth
 and taken out, so #26's known item stands. The paragraphs it changed say what they said
 before. Amended on 19 December 2026 by #31 (for 0.6.0), from its "Answers (2026-12-19)": a
 push known not to have been taken leaves no doubt, judged by how far it got. The paragraph it
-added, under step 4 of section 3, says so.
+added, under step 4 of section 3, says so. Amended on 22 December 2026 by #69, from its
+"Answers (2026-12-22)": an answer in another's place stands over the saves held when it was
+given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -440,6 +442,14 @@ What follows:
   the nearest earlier save in question whose first commit wrote or deleted the file at that
   path, and on none where that commit is not in the copy, or the question names no path. This replaces "hold
   everything after the first", answered "yes, for now" on pilot-logbook#440.
+- **Saved again is the person's last word** (#69, its answers of 22 December 2026; until then
+  a held save was always taken as later than the save it was read over, and could replace the
+  answer unasked). A save held when an answer in another's place is given is asked about, and
+  not kept, where it would change something the answer itself wrote. One that touches nothing
+  the answer wrote is carried out as before, and so is a deletion held behind the save that
+  made its record (#29). It holds over later replays and after a restart. What the answer wrote
+  is told by comparing its commit, field by field, in the stored files. A save in question that
+  was never held is not changed by this: an answer releases it as before.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer

@@ -163,6 +163,16 @@ pub(crate) struct Entry {
     /// answers. False where it is not there.
     #[serde(default)]
     pub not_all_noted: bool,
+    /// Whether it has come to nothing since it was kept, as it arrived or
+    /// tried later, and so was held if it still waits. Never unset. Not noted
+    /// before git-data-store#69 (`held_until_told`).
+    #[serde(default)]
+    pub came_to_nothing: bool,
+    /// The commits that say what the answers given while it was held wrote:
+    /// each answer's, and the first of the save it answered. What they
+    /// changed, it is not to change unasked (`undoes`, git-data-store#69).
+    #[serde(default)]
+    pub answers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -231,6 +241,7 @@ impl Record {
         if version < 3 {
             from_version_2(&mut record);
         }
+        held_until_told(&mut record);
         let record: Record = serde_json::from_value(record).map_err(unread)?;
         if same_repository(&record.repository, repository) {
             return Ok(Record {
@@ -356,6 +367,18 @@ fn from_version_2(record: &mut serde_json::Value) {
             Vec::<serde_json::Value>::new().into(),
         );
         save.insert("not_all_noted".to_string(), true.into());
+    });
+}
+
+/// A save kept before `came_to_nothing` was noted (git-data-store#69), in
+/// version 3 too, which did not change for it: one to be tried is taken to
+/// have come to nothing, as nearly every one has. One in question can't be
+/// told, and is taken not to.
+fn held_until_told(record: &mut serde_json::Value) {
+    each_save(record, &mut |save| {
+        let is = |field| save.get(field).is_some_and(|value| value == true);
+        let to_be_tried = save.get("commit").is_none_or(|c| c.is_null()) && !is("in_question");
+        save.entry("came_to_nothing").or_insert(to_be_tried.into());
     });
 }
 

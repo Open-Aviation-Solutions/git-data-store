@@ -18,6 +18,7 @@
 
 use crate::files::file_at;
 use crate::save;
+use crate::undoes::undoes;
 use crate::waiting::{self, Entry, Writer};
 use crate::{
     commit_id, journal, move_refs, reached, show_here, started_at, step, Changeset, Comparison,
@@ -43,8 +44,11 @@ pub trait Replay {
     /// be read, so that what it was read at is not known (`Base::Unknown`).
     ///
     /// It is asked again for the same save in every replay, and answers alike
-    /// for the same files. Everything else asked of the store's directory
-    /// waits until this answers, so it must ask nothing of a store itself.
+    /// for the same files. For one held while an answer was given, which would
+    /// change what that answer wrote, it may be asked once more with `was`
+    /// none, for a question that names the fields. Everything else asked of
+    /// the store's directory waits until this answers, so it must ask nothing
+    /// of a store itself.
     fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed;
 }
 
@@ -124,7 +128,9 @@ pub struct Question {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionKind {
-    /// Fields that the save and someone else changed differently.
+    /// Fields that the save and someone else changed differently; or that a
+    /// save held behind one in question would change, and an answer given
+    /// since wrote (`GitStore::in_place_of`).
     Clash,
     /// Cautions for the person to confirm.
     Cautions,
@@ -266,7 +272,11 @@ impl GitStore {
     /// new one's; `read_at` is the commit the panel was showing. If the new
     /// save fits, or there is nothing to do, the one in question is dropped,
     /// and every save in question, or to be tried, is tried again, on the
-    /// tip, in order: those that fit are kept after it. If it is asked about,
+    /// tip, in order: those that fit are kept after it. But the answer is the
+    /// person's last word (git-data-store#69): a save that was held
+    /// (`Saved::Held`) when it was given, and would change a field it wrote,
+    /// is put in question, as a `QuestionKind::Clash`, now and at every later
+    /// replay, unless all it does is delete files. If it is asked about,
     /// nothing is kept or tried, and the save in question stays as it was.
     /// Nothing is fetched: the saves kept are sent as far as they can be.
     /// `intent` is called while the copy is held, so it asks nothing of the
@@ -366,7 +376,14 @@ impl GitStore {
         if !record.saves.iter().any(dropped) {
             return Err(none());
         }
+        // An answer dropped is no longer one to stand (git-data-store#69).
+        let gone = record.saves.iter().filter(|entry| dropped(entry));
+        let gone = gone.flat_map(|entry| entry.commits.iter().chain(&entry.answered));
+        let gone: Vec<_> = gone.cloned().collect();
         record.saves.retain(|entry| !dropped(entry));
+        for entry in &mut record.saves {
+            entry.answers.retain(|commit| !gone.contains(commit));
+        }
         if record.saves.is_empty() {
             record.backed_up = record.backed_up.max(record.fetched);
         }
@@ -502,6 +519,8 @@ impl GitStore {
             in_question: false,
             depends_on: None,
             not_all_noted,
+            came_to_nothing: false,
+            answers: Vec::new(),
         };
         match self.try_on(
             repo,
@@ -534,6 +553,7 @@ impl GitStore {
                     .filter(|save| Some(save.id.as_str()) != answering);
                 let questions: Vec<_> = others.filter(|save| save.in_question).cloned().collect();
                 if held(repo, &entry, &questions)? {
+                    entry.came_to_nothing = true;
                     saved = Saved::Held {
                         save: entry.id.clone(),
                     };
@@ -567,15 +587,23 @@ impl GitStore {
             // what it was tried over here (git-data-store#29).
             let mut earlier = Vec::new();
             let mut stay = Vec::new();
+            // What the answer wrote: what its commit changed, and what the
+            // save it answers did, which may be there already.
+            let first = replaced.and_then(|save| save.commits.first()).cloned();
+            let first = first.filter(|id| commit_id(id).is_some_and(|id| repo.has(id)));
+            let wrote: Vec<_> = made.iter().map(ObjectId::to_string).chain(first).collect();
             for mut save in std::mem::take(&mut record.saves) {
                 if save.commit.is_some() {
                     stay.push(save);
                     continue;
                 }
+                if save.came_to_nothing {
+                    save.answers.extend(wrote.iter().cloned());
+                }
                 let read_at = save.read_at.as_deref().and_then(commit_id);
                 let authored = save.saved.into();
-                let (id, intent) = (Some(save.id.as_str()), save.intent.as_str());
-                let came = self.try_on(repo, id, intent, read_at, origin, tip, authored, app);
+                let (it, intent) = (Some(&save), save.intent.as_str());
+                let came = self.try_on(repo, it, intent, read_at, origin, tip, authored, app);
                 match came? {
                     Tried::Kept(commit) => {
                         tip = commit;
@@ -587,6 +615,7 @@ impl GitStore {
                     }
                     Tried::Nothing => {
                         (save.in_question, save.depends_on) = (false, None);
+                        save.came_to_nothing = true;
                         nothing.push(save.id.clone());
                         tried.push(save);
                     }
@@ -633,14 +662,15 @@ impl GitStore {
     /// `there`, given what it was read at, and make its commit there, on no
     /// ref, if it fits; authored `authored`. A failure of the disk or the
     /// copy is an error, and not a question; so is a replay the application
-    /// could not make (`Error::ReplayFailed`, naming `save`, the save's id if
-    /// it is one waiting). Either is met before the call writes anything, so
-    /// the try it stops writes nothing.
+    /// could not make (`Error::ReplayFailed`, naming `save`, if it is one
+    /// waiting). One that would change what an answer given while it was held
+    /// wrote is asked about (`undoes`). A failure is met before the call
+    /// writes anything, so the try it stops writes nothing.
     #[allow(clippy::too_many_arguments)]
     fn try_on(
         &self,
         repo: &Repository,
-        save: Option<&str>,
+        save: Option<&Entry>,
         intent: &str,
         read_at: Option<ObjectId>,
         there: ObjectId,
@@ -664,7 +694,7 @@ impl GitStore {
             Replayed::Keep { .. } | Replayed::Nothing => return Ok(Tried::Nothing),
             Replayed::Ask(question) => return Ok(Tried::Asked(question)),
             Replayed::Failed(why) => {
-                let save = save.map(str::to_string);
+                let save = save.map(|save| save.id.clone());
                 return Err(Error::ReplayFailed { save, why });
             }
         };
@@ -682,6 +712,24 @@ impl GitStore {
                     depends_on: None,
                 }));
             }
+        }
+        let answers = save.map_or(&[][..], |save| &save.answers);
+        if let Some(path) = undoes(repo, answers, &changeset, tip)? {
+            // Asked of the application with no base, as it is `was` that lets
+            // it fit: every field where it differs, in the application's terms.
+            return Ok(Tried::Asked(
+                match app.replay(intent, None, &files.at(tip)) {
+                    Replayed::Ask(question) if question.kind == QuestionKind::Clash => question,
+                    _ => Question {
+                        kind: QuestionKind::Clash,
+                        why: format!("it would change what an answer given since wrote in {path}"),
+                        path: Some(path),
+                        fields: Vec::new(),
+                        read_at: None,
+                        depends_on: None,
+                    },
+                },
+            ));
         }
         let times = (authored, gix_date::Time::now_local_or_utc());
         let made =
@@ -869,8 +917,8 @@ impl GitStore {
             }
             let read_at = save.read_at.as_deref().and_then(commit_id);
             let authored = save.saved.into();
-            let (id, intent) = (Some(save.id.as_str()), save.intent.as_str());
-            let tried = self.try_on(repo, id, intent, read_at, there, tip, authored, app);
+            let (it, intent) = (Some(&*save), save.intent.as_str());
+            let tried = self.try_on(repo, it, intent, read_at, there, tip, authored, app);
             match tried? {
                 Tried::Kept(id) => {
                     tip = id;
@@ -881,6 +929,7 @@ impl GitStore {
                 Tried::Nothing => {
                     save.commit = None;
                     (save.in_question, save.depends_on) = (false, None);
+                    save.came_to_nothing = true;
                     nothing.push(save.id.clone());
                 }
                 Tried::Asked(question) => {
