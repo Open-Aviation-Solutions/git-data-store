@@ -77,6 +77,9 @@ fn refused(why: &[u8]) -> Error {
 /// The refs a service said the server has, and what it said it can do.
 pub(crate) struct Refs {
     refs: Vec<(String, ObjectId)>,
+    /// Where the server's own history ends, if it has not all of it: commits
+    /// whose parents it lacks (a shallow repository).
+    pub ends: Vec<ObjectId>,
     can: Vec<String>,
 }
 
@@ -91,6 +94,7 @@ impl Refs {
         }
         let mut found = Refs {
             refs: Vec::new(),
+            ends: Vec::new(),
             can: Vec::new(),
         };
         while let Some(line) = read_line(&mut answer)? {
@@ -101,12 +105,15 @@ impl Refs {
                 .trim_end()
                 .split_once(' ')
                 .ok_or_else(|| not_gits("a ref has no name"))?;
-            // Where the server's own history ends, if it has not all of it.
+            let read = |id: &str| {
+                ObjectId::from_hex(id.as_bytes())
+                    .map_err(|_| not_gits("a ref is at no commit's id"))
+            };
             if id == "shallow" {
+                found.ends.push(read(name)?);
                 continue;
             }
-            let id = ObjectId::from_hex(id.as_bytes())
-                .map_err(|_| not_gits("a ref is at no commit's id"))?;
+            let id = read(id)?;
             // With no refs, what the server can do is still said, beside this.
             if name != "capabilities^{}" {
                 found.refs.push((name.to_string(), id));

@@ -334,7 +334,7 @@ needs no token: nothing is fetched or sent. The records and their history stay, 
 saves waiting that are commits stay as history**: they are on the branch already, and are
 simply no longer waiting. The copy is then one started here, as `start` would have left it
 with that history: no `remote.origin.url`, no ref under `refs/remotes/origin/` (a file of its
-own, or in `packed-refs`), no `waiting.json`, and `keeps-saves` in it (written where a copy
+own, or in `packed-refs`), no `waiting.json`, and `keeps-saves` in it, empty (written where a copy
 made before saves were kept lacks it). It is read and saved to through a store with no
 address, and `connect` connects it again: the server's branch is then at a commit of the
 copy's history, and what was saved since, the saves that waited among it, is sent.
@@ -387,7 +387,7 @@ until its last step the copy still reads as the repository's (any one piece of e
 enough for `copy_here`):
 
 1. `waiting.json`, with no saves and the journal (`disconnect: journal written`);
-2. the refs of the server's branches removed, from `packed-refs` first, then their own files
+2. `keeps-saves` emptied of whose the copy is, and the refs of the server's branches removed, from `packed-refs` first, then their own files
    (`disconnect: server's refs removed`);
 3. the address removed from the copy's `config`, replaced whole and synced
    (`disconnect: address removed`);
@@ -475,27 +475,41 @@ does not say it.
   damaged copy is there as it was. The saves waiting are kept, to be replayed at once. A copy
   that is sound is brought up to date where it is.
 - **What is damaged, before a fetch** (`look_over`, which `sync_state` and `disconnect` ask
-  too): the note a save left; a branch or `HEAD` that can't be read, or whose commit can't;
-  a branch at no commit where anything shows that there was one, a ref, `packed-refs`, an
-  object, or a save waiting with a commit (`had_a_commit`), as a copy fetched from an empty
-  repository has none of them; and a copy that doesn't say whose it is (`is_settings`).
+  too): the note a save left; a branch or `HEAD` that can't be read, or whose commit can't; a
+  branch at no commit where anything shows that there was one, a ref, `packed-refs`, an object,
+  or a save waiting with a commit (`lost_its_branch`), as a copy fetched from an empty
+  repository has none of them; what the saves waiting rest on (`saves`: where the server's
+  branch was last fetched, say); and a copy that doesn't say whose it is (`is_settings`). What
+  the system won't read is its failure all the same (`Error::Disk`), whatever is noted, and
+  nothing is replaced for it (`a_damaged_copy_the_system_wont_read_is_an_error_and_is_kept`).
 - **Another repository's copy** is replaced as before only where it is **shown** to be
   another's and is sound, every file read. Its configuration must be readable and whole and
-  name another address, and `waiting.json`, written beside every copy fetched, must name that
-  one too, where it is there: an address cut off or changed by damage reads as another's, and
-  only the file beside it says otherwise. With no `waiting.json` the configuration is taken at
-  its word.
+  name another address, and what was noted when the copy was made (`noted_repository`) must
+  name that one too: an address cut off or changed by damage reads as another's, and only the
+  note says otherwise. **The note is in the copy itself**, in `keeps-saves`, as its address on
+  a line, written before the copy is put in place, so that it is never behind it, whatever a
+  kill or the disk leaves of `waiting.json` (`a_copy_replaced_and_not_noted_is_not_damaged`). A
+  copy fetched before 0.10.0, or connected, has it empty, and `waiting.json` is asked instead;
+  `disconnect` empties it.
 - **A connect or disconnect stopped part-way is not damage**, and keeps its own errors
   (`a_connect_or_disconnect_stopped_part_way_is_not_damage`).
+- **A history the server has only a part of** (a shallow repository) is no damage: it says
+  where its history ends as it says its refs, and which of those commits are here without their
+  parents is noted in the copy's `shallow`, as git does (`Repository::note_ends`).
+  `Repository::commit` answers none behind them, and a commit missing anywhere else is still
+  damage (`a_copy_of_a_history_the_server_has_only_a_part_of_is_not_damaged`).
+- **A damaged copy is never answered as nothing waiting.** Where it can't be read, or can't be
+  told whose it is, and `waiting.json` names no save or is gone, `waiting` answers the
+  disagreement that it can't be told whether any was kept in it, and `sync_state` is `damaged`
+  (`a_damaged_copy_with_no_save_noted_is_not_said_to_have_none`).
 - **What can't be told, and left**: a copy that lost its branch's refs and every object, with
-  no save waiting that has a commit, reads as an empty repository's; one whose address was
-  changed by damage into another whole one, and whose `waiting.json` is lost as well, reads as
-  another repository's; and a copy that is no longer there at all is none. A pack the server
-  sends broken is taken for damage to the copy, as gitoxide's error is the same: the caller is
-  asked where nothing is wrong here, and trying again is enough. The other way about, a copy
-  put in another repository's place by an app killed before it wrote `waiting.json`, and asked
-  for next with the first repository's address, is called damaged though it is sound: the
-  caller is asked, and nothing is lost.
+  no save waiting that has a commit, reads as an empty repository's; and a copy that is no
+  longer there at all is none. A pack the server sends broken is taken for damage to the copy,
+  as gitoxide's error is the same: the caller is asked where nothing is wrong here, and trying
+  again is enough. So is a copy fetched before 0.10.0 from a server that then had only a part
+  of its history, and has more of it by the first refresh since. And one fetched before 0.10.0
+  in another repository's place, by an app killed before it wrote `waiting.json`, is called
+  damaged if the first repository is asked for next.
 
 git fails at what is here with `Error::Damaged`, and not at something
 of the system's, such as a full disk, which is **`Error::Disk`** wherever it is met, never
@@ -931,7 +945,7 @@ the entry. Every call first puts right a write its journal names (`GitStore::sav
 | a replay apart (`build`) | the server's ref to where it was fetched, then the branch to the tip built | finished: the commits are synced before the journal is written |
 | `connect` (git-data-store#38) | the copy's address, then the server's ref to the tip | finished: the server has the history |
 | `disconnect` (git-data-store#39) | the server's refs removed, then the copy's address, then the file | finished, by `disconnect` alone: every other call is refused until then |
-| `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not: the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
+| `replace` (while saves wait, or the old copy's journal is unfinished) | the fetched copy into the copy's place | finished if the copy's branch and server's ref are at what was fetched, and undone if not (each empty for a repository with no commit, whose copy is at none): the file is then as it was, and the journal it `carried` is put right on the old copy, which is still in place |
 
 - `put` and an answer tell a branch that moved and was not synced from one that did not move by reading
   it again: one that moved is a save made, and the failure is only logged.
@@ -971,7 +985,8 @@ save names are in no record, so they are not handed back.
 and not the system failing to read it, which is an error) still has
 the saves the file names: `waiting` answers them, with that the copy can't be read as the
 disagreement, so that nothing is taken to be backed up and dropped by signing out; so it does
-over one whose configuration doesn't say whose it is. A refresh allowed to
+over one whose configuration doesn't say whose it is. With none named, that it can't be told
+whether any was kept is the disagreement ("Damage", above). A refresh allowed to
 replace the copy does so, and they are then to be tried, or sent.
 
 **A save whose commit is not here at all** (it went with a copy that was replaced, or a backup

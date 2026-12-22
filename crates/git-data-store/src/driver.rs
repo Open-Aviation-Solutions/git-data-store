@@ -736,14 +736,19 @@ impl GitStore {
         rounds: u32,
         app: &impl Replay,
     ) -> Result<ReplayedApart> {
-        self.url()?;
+        let replayed = self.replay_rounds(token, rounds, app);
+        let _held = self.place.enter();
+        self.telling_readable(replayed)
+    }
+
+    fn replay_rounds(&self, token: &str, rounds: u32, app: &impl Replay) -> Result<ReplayedApart> {
+        let url = self.url()?;
         if self.waiting()?.in_doubt {
-            // Refused as its refresh would be, before anything is sent.
-            {
-                let _held = self.place.enter();
-                self.telling_readable(self.look_over(self.url()?))?;
-            }
-            match self.send(token) {
+            let _held = self.place.enter();
+            // Refused as its refresh would be, before anything is sent, and
+            // with no note left of damage the send meets, as by a refresh.
+            self.look_over(url)?;
+            match self.send_here(token) {
                 Ok(()) | Err(Error::MovedOn(_)) => {}
                 Err(error) => return Err(error),
             }

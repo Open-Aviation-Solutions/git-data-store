@@ -77,7 +77,8 @@ impl Unconfirmed {
 pub(crate) struct Journal {
     #[serde(rename = "write")]
     pub writer: Writer,
-    /// The commits the branch and `refs/remotes/origin/<branch>` are to be at.
+    /// The commits the branch and `refs/remotes/origin/<branch>` are to be at:
+    /// each empty for a `replace` by the copy of a repository with no commit.
     pub branch: String,
     pub origin: String,
     /// The saves as they were, for a write that is undone if it was not
@@ -303,7 +304,11 @@ impl Record {
         let at = |to: &str, at: Option<&str>| at == Some(to);
         let finished = match journal.writer {
             Writer::Keep => branch.is_none() || at(&journal.branch, branch),
-            Writer::Replace => at(&journal.branch, branch) && at(&journal.origin, origin),
+            // A copy fetched from a repository with no commit is at none.
+            Writer::Replace => {
+                journal.branch == branch.unwrap_or_default()
+                    && journal.origin == origin.unwrap_or_default()
+            }
             Writer::Send
             | Writer::StartAgain
             | Writer::Refresh

@@ -6,6 +6,7 @@
 //! its objects. Nothing of git's configuration is read but the copy's own, and
 //! that only for whose copy it is.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -31,7 +32,13 @@ pub(crate) struct Repository {
     directory: PathBuf,
     pub objects: gix_odb::Handle,
     refs: gix_ref::file::Store,
+    /// The commits whose parents are not here, as the server had only a part
+    /// of its history (`note_ends`).
+    ends: RefCell<BTreeSet<ObjectId>>,
 }
+
+/// Where git notes the same, one commit to a line.
+const ENDS: &str = "shallow";
 
 impl Repository {
     pub fn open(directory: &Path) -> Result<Repository> {
@@ -48,10 +55,16 @@ impl Repository {
         // In a pack most objects are kept as how they differ from another.
         // Reading them all takes several times as long without this.
         objects.set_pack_cache(|| Box::new(MemoryCappedHashmap::new(CACHED)));
+        let ends = match fs::read_to_string(directory.join(ENDS)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            read => read.map_err(Error::over_the_copy)?,
+        };
+        let ends = ends.lines().filter_map(crate::commit_id).collect();
         Ok(Repository {
             directory: directory.to_path_buf(),
             objects,
             refs,
+            ends: RefCell::new(ends),
         })
     }
 
@@ -303,13 +316,38 @@ impl Repository {
         }
     }
 
-    /// The tree of a commit's files, the commits it was made on, and its
-    /// message.
+    /// Note which of the commits where the server's history ends are here, so
+    /// that a parent of theirs that is not is not taken for damage: the server
+    /// had none to send. One missing anywhere else is.
+    pub fn note_ends(&self, ends: &[ObjectId]) -> Result<()> {
+        let mut noted = self.ends.borrow().clone();
+        for id in ends {
+            if self.has(*id) && !self.commit(*id)?.1.iter().all(|parent| self.has(*parent)) {
+                noted.insert(*id);
+            }
+        }
+        if noted == *self.ends.borrow() {
+            return Ok(());
+        }
+        let lines: String = noted.iter().map(|id| format!("{id}\n")).collect();
+        let new = self.directory.join(format!("{ENDS}.lock"));
+        fs::write(&new, lines)?;
+        fs::rename(new, self.directory.join(ENDS))?;
+        self.ends.replace(noted);
+        Ok(())
+    }
+
+    /// The tree of a commit's files, the commits it was made on (none where
+    /// the server's history ended, `note_ends`), and its message.
     pub fn commit(&self, id: ObjectId) -> Result<(ObjectId, Vec<ObjectId>, String)> {
         let mut data = Vec::new();
         let commit = CommitRef::from_bytes(self.read(id, Kind::Commit, &mut data)?, SHA1)?;
         let message = String::from_utf8_lossy(commit.message).into_owned();
-        Ok((commit.tree(), commit.parents().collect(), message))
+        let parents = match self.ends.borrow().contains(&id) {
+            true => Vec::new(),
+            false => commit.parents().collect(),
+        };
+        Ok((commit.tree(), parents, message))
     }
 
     /// What a directory of a commit's holds.

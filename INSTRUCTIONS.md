@@ -250,17 +250,20 @@ page's release was tested with, so that cargo has one choice for each crate
   `refresh_if`, `refresh_if_replacing_started` and `replay_apart` answer `Error::Damaged` over
   one, and leave it as it was, where they fetched another in its place and said so only in the
   log. `Error::Damaged` is `{ readable, why }`: in such a refusal, and `disconnect`'s,
-  `readable` is how much `read` still answers (`Readable`: `All`, `Part` or `Nothing`). **New**:
-  `GitStore::refresh_replacing_damaged` and `GitStore::refresh_if_replacing_damaged`, which
-  allow it for one call. **Also damaged now**, where it was another repository's copy, or an
-  empty one's: a copy whose configuration is damaged and doesn't say whose it is, one that lost
-  its branch and the server's ref while its objects are here, and another repository's copy
-  that is itself damaged. `sync_state` answers `damaged` for the first two, and for a copy a save
-  found damaged; `waiting` answers the saves waiting over one that doesn't say whose it is; and the
-  other calls refuse that one as `Damaged`, not `Other` or `OtherRepository`. A copy the system
-  won't read is `Error::Disk` from a refresh, and not replaced. `copy_here` is unchanged, and
-  so is everything stored. **What a caller moving from 0.9 does** is in the
-  [README](README.md#moving-from-09-to-010).
+  `readable` is how much `read` still answers (`Readable`: `All`, `Part` or `Nothing`).
+  **New**: `GitStore::refresh_replacing_damaged` and `GitStore::refresh_if_replacing_damaged`,
+  which allow it for one call. **Also damaged now**, where it was another repository's copy, or
+  an empty one's: a copy whose configuration is damaged and doesn't say whose it is, one that
+  lost its branch and the server's ref while its objects are here, and another repository's
+  copy that is itself damaged. `sync_state` answers `damaged` for the first two, and for a copy
+  a save found damaged; `waiting` answers the saves waiting over one that doesn't say whose it
+  is, and, where none is noted beside a copy that can't be read, that it can't be told whether
+  any was kept; and the other calls refuse that one as `Damaged`, not `Other` or
+  `OtherRepository`. A copy the system won't read is `Error::Disk` from a refresh, and not
+  replaced. `copy_here` is unchanged. Stored beside what was: `keeps-saves` holds the address
+  of a copy fetched, and `shallow` in the copy says where the history of a server that has only
+  a part of it ends; nothing is migrated, and 0.9 reads the copy as before. **What a caller
+  moving from 0.9 does** is in the [README](README.md#moving-from-09-to-010).
 
 ## Releasing
 

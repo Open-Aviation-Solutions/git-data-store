@@ -83,9 +83,11 @@ it was.
   damaged one. Now they are refused, each time, until you allow it. An application that does
   nothing else never mends a damaged copy.
 - **To allow it**, ask the person, as what only that copy holds is lost but for the saves
-  waiting (`waiting` says how many), then call `refresh_replacing_damaged`, or
-  `refresh_if_replacing_damaged` where you called `refresh_if`. Then `replay_apart`, as after
-  any copy replaced: the saves waiting are to be tried.
+  waiting (`waiting` says how many, or, as its `disagreement`, that it can't be told, as
+  where the note of them is lost too: say so, and never that nothing waits), then call
+  `refresh_replacing_damaged`, or `refresh_if_replacing_damaged` where you called
+  `refresh_if`. Then `replay_apart`, as after any copy replaced: the saves waiting are to be
+  tried.
 - **`Error::Damaged(why)` is `Error::Damaged { readable, why }`.** `readable` is
   `Some` in those refusals and in `disconnect`'s and `may_disconnect`'s, with a `Readable`:
   `All` of the files, `Part` of them, or `Nothing`. It is `None` from any other call.
@@ -94,7 +96,10 @@ it was.
   configuration doesn't say whose it is. With saves waiting it can be `disagreement` instead;
   `may_disconnect` answers `Damaged` either way, with nothing fetched. Damage in a file or the
   history is told only by the refresh that comes upon it.
-- Nothing stored changed, and a copy that is sound is refreshed as before.
+- **`waiting` answers a disagreement**, and no error, over a copy that can't be read or
+  doesn't say whose it is, with a save noted or none.
+- What 0.9 stored is read as it is, with nothing to migrate, and a copy that is sound is
+  refreshed as before.
 
 ## Reporting a problem, and contributing
 

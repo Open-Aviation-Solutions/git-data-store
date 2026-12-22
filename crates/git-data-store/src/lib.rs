@@ -175,6 +175,12 @@ pub struct GitStore {
 /// damaged (`look_over`).
 const DAMAGED: &str = "damaged";
 
+/// Why nothing noted as waiting beside a damaged copy is not nothing waiting
+/// (`GitStore::waiting`).
+const CANT_BE_TOLD: &str =
+    "the copy here is damaged, and no save is noted beside it: whether any was kept in it and \
+     not sent can't be told";
+
 /// A file inside the copy, there when it was made, or taken up, by a store
 /// that keeps saves beside it: one with no server's ref is then not taken to
 /// be the server's, as one made before is (`made_before_saves_were_kept`).
@@ -566,11 +572,17 @@ impl GitStore {
     pub fn disconnect(&self) -> Result<()> {
         let url = self.url()?;
         let _held = self.place.enter();
+        self.telling_readable(self.disconnect_from(url))
+    }
+
+    fn disconnect_from(&self, url: &str) -> Result<()> {
         match self.to_disconnect(url)? {
             ToDisconnect::Done => return Ok(()),
             ToDisconnect::Stopped => {}
             ToDisconnect::Ready(saves) => self.begin_disconnecting(saves)?,
         }
+        // No longer a note of whose the copy is (`noted_repository`).
+        fs::File::create(self.place.copy.join(KEEPS_SAVES))?.sync_all()?;
         repository::forget_server(&self.place.copy)?;
         step("disconnect: server's refs removed");
         Repository::open(&self.place.copy)?.remove_address()?;
@@ -603,7 +615,7 @@ impl GitStore {
         self.not_from_within()?;
         let url = self.url()?;
         let _held = self.place.enter();
-        self.to_disconnect(url).map(drop)
+        self.telling_readable(self.to_disconnect(url)).map(drop)
     }
 
     /// What `disconnect` is to do here, with the copy's place held, or why it
@@ -630,12 +642,12 @@ impl GitStore {
                 return Ok(ToDisconnect::Stopped);
             }
         }
-        if !self.telling_readable(self.is_settings(url))? {
+        if !self.is_settings(url)? {
             return Err(Error::OtherRepository(
                 "the copy here is another repository's than the settings'".to_string(),
             ));
         }
-        self.telling_readable(self.look_over(url))?;
+        self.look_over(url)?;
         let repo = Repository::open(&self.place.copy)?;
         let saves = self.saves(&repo)?;
         let origin = saves.settled()?;
@@ -935,8 +947,13 @@ impl GitStore {
         self.clone_apart(token, on_progress)?;
         // Files that can't be listed may still be there to save, and so may
         // those of a branch that was lost.
-        let none_here = self.files().list("**").is_ok_and(|paths| paths.is_empty());
-        let none_here = none_here && !repository::had_a_commit(&self.place.copy).unwrap_or(true);
+        let none_here = match self.files().reading() {
+            Ok(Reading::Usable) => self.files().list("**").is_ok_and(|paths| paths.is_empty()),
+            Ok(Reading::AtNone) => {
+                repository::had_a_commit(&self.place.copy).is_ok_and(|shown| !shown)
+            }
+            _ => false,
+        };
         if !none_here && !Files::new(&self.place.apart).exists() {
             self.drop_apart();
             return Err(no_commit());
@@ -1060,12 +1077,12 @@ impl GitStore {
             }
             Ok(usable)
         });
-        match in_place {
+        match self.telling_readable(in_place) {
             Err(Error::Damaged { why, .. }) if may == May::Damaged => {
                 log::warn!("the copy is damaged, so another is fetched: {why}");
                 Ok(false)
             }
-            in_place => self.telling_readable(in_place),
+            told => told,
         }
     }
 
@@ -1082,21 +1099,23 @@ impl GitStore {
         if self.what_is_here()? != CopyHere::Repository {
             return Ok(false);
         }
+        // First, as what the system won't read is not damage, noted or not.
+        let reading = self.files().reading()?;
         if self.place.copy.join(DAMAGED).try_exists()? {
             return Err(Error::damaged("a save found the copy here damaged"));
         }
-        match self.files().reading()? {
-            Reading::Usable if ours => Ok(true),
+        match reading {
+            Reading::Usable if ours => {
+                let repo = Repository::open(&self.place.copy)?;
+                self.saves(&repo).map(|_| true)
+            }
             Reading::Usable => self.files().read("**").map(|_| false),
             Reading::Damaged => Err(Error::damaged(
                 "the copy here is not on a branch at a commit that can be read",
             )),
             Reading::AtNone => {
-                // A save's commit was in this copy: one that a copy with no
-                // commit was put in place under has none (`replace`).
-                let saves = Record::read(&self.place.waiting, url).map(|record| record.saves);
-                let saved = saves.is_ok_and(|saves| saves.iter().any(|it| it.commit.is_some()));
-                match repository::had_a_commit(&self.place.copy)? || saved {
+                let record = Record::read(&self.place.waiting, url).ok();
+                match self.lost_its_branch(record.as_ref())? {
                     true => Err(Error::damaged("the branch of the copy here is lost")),
                     false => Ok(false),
                 }
@@ -1104,19 +1123,40 @@ impl GitStore {
         }
     }
 
-    /// Damage, told with how much `read` still answers of the files here.
+    /// Whether a copy whose branch is at no commit had one: what is in it
+    /// shows that it did (`had_a_commit`), or a save noted here has its commit
+    /// in it. One put in place over a save, of a repository with no commit,
+    /// left the save none (`replace`), as its journal says until that is noted.
+    fn lost_its_branch(&self, record: Option<&Record>) -> Result<bool> {
+        let saved = record.cloned().is_some_and(|mut record| {
+            record.settle(None, None);
+            record.saves.iter().any(|save| save.commit.is_some())
+        });
+        // Looked at either way, as what the system won't read is its error.
+        Ok(repository::had_a_commit(&self.place.copy)? || saved)
+    }
+
+    /// Damage, told with how much `read` still answers of the files here; but
+    /// where the system won't read them, that failure, as what is damaged and
+    /// what is only not to be read now can't then be told apart.
     fn telling_readable<T>(&self, done: Result<T>) -> Result<T> {
-        done.map_err(|error| match error {
-            Error::Damaged { why, .. } => {
-                let files = self.own_files().ok().filter(Files::exists);
-                let readable = files.map_or(Readable::Nothing, |files| match files.read("**") {
-                    Ok(_) => Readable::All,
-                    Err(_) => Readable::Part,
-                });
-                let readable = Some(readable);
-                Error::Damaged { readable, why }
+        let why = match done {
+            Err(Error::Damaged { why, .. }) => why,
+            done => return done,
+        };
+        let usable = self.files().usable()?;
+        let read = self.files().read("**");
+        let readable = match (self.own_files(), read) {
+            (Err(error @ Error::Disk(_)), _) | (_, Err(error @ Error::Disk(_))) => {
+                return Err(error)
             }
-            error => error,
+            (Ok(_), Ok(_)) if usable => Readable::All,
+            (Ok(_), Err(_)) if usable => Readable::Part,
+            _ => Readable::Nothing,
+        };
+        Err(Error::Damaged {
+            readable: Some(readable),
+            why,
         })
     }
 
@@ -1244,12 +1284,14 @@ impl GitStore {
         self.url()?;
         let _held = self.place.enter();
         self.is_ours()?;
-        let sent = (|| {
-            let repo = Repository::open(&self.place.copy)?;
-            let mut saves = self.saves(&repo)?;
-            self.send_waiting(&repo, token, &mut saves)
-        })();
-        self.noting_damage(sent)
+        self.noting_damage(self.send_here(token))
+    }
+
+    /// `send`, with the copy's place held already, and no note left of damage.
+    fn send_here(&self, token: &str) -> Result<()> {
+        let repo = Repository::open(&self.place.copy)?;
+        let mut saves = self.saves(&repo)?;
+        self.send_waiting(&repo, token, &mut saves)
     }
 
     fn send_waiting(&self, repo: &Repository, token: &str, saves: &mut Saves) -> Result<()> {
@@ -1327,9 +1369,13 @@ impl GitStore {
     /// What is waiting here to be sent, and when the server was last fetched
     /// and last held everything, and whether the saves and the copy disagree.
     /// Refused where the copy is another repository's. Where the copy can't
-    /// be used (none, or one so damaged that its branch can't be read, or that
-    /// it doesn't say whose it is), the saves noted still
-    /// wait, and with any, that the copy can't be read is the disagreement.
+    /// be used (none, or one so damaged that its branch or what waits on it
+    /// can't be read, or that it doesn't say whose it is), the saves noted
+    /// still wait, and with any, that the copy can't be read is the
+    /// disagreement. With none noted beside a copy that is damaged so, the
+    /// disagreement is that it can't be told whether any was kept in it, as
+    /// the note of them may be lost too: never that nothing waits
+    /// (git-data-store#59).
     /// Where the system fails to read it, that is the error.
     /// With no repository in the settings, refused where one's saves are kept.
     pub fn waiting(&self) -> Result<Waiting> {
@@ -1347,33 +1393,37 @@ impl GitStore {
             self.no_saves_kept()?;
             return Ok(Waiting::default());
         };
-        let usable = match files {
-            Err(Error::Damaged { .. }) => false,
-            files => files?.usable()?,
+        let read = files.and_then(|files| match files.reading()? {
+            Reading::Usable => self.saves(&Repository::open(&self.place.copy)?).map(Some),
+            Reading::AtNone => Ok(None),
+            Reading::Damaged => Err(Error::damaged("the copy here can't be read")),
+        });
+        let (record, disagreement) = match read {
+            Ok(Some(saves)) => (saves.record, saves.disagreement),
+            Ok(None) | Err(Error::Damaged { .. }) => {
+                let record = Record::read(&self.place.waiting, url)?;
+                let damaged = match read {
+                    Ok(_) => {
+                        self.place.copy.try_exists()? && self.lost_its_branch(Some(&record))?
+                    }
+                    Err(_) => true,
+                };
+                let disagreement = match record.saves.is_empty() {
+                    false => Some(
+                        "the copy here can't be read, so the saves waiting here can't be \
+                         checked against it",
+                    ),
+                    true => damaged.then_some(CANT_BE_TOLD),
+                };
+                (record, disagreement.map(str::to_string))
+            }
+            Err(error) => return Err(error),
         };
-        if !usable {
-            let record = Record::read(&self.place.waiting, url)?;
-            let disagreement = (!record.saves.is_empty()).then(|| {
-                "the copy here can't be read, so the saves waiting here can't be checked \
-                 against it"
-                    .to_string()
-            });
-            return Ok(Waiting {
-                saves: record.saves.iter().map(waiting_save).collect(),
-                fetched: record.fetched,
-                backed_up: record.backed_up,
-                disagreement,
-                in_doubt: record.unconfirmed.is_some(),
-            });
-        }
-        let repo = Repository::open(&self.place.copy)?;
-        let saves = self.saves(&repo)?;
-        let record = saves.record;
         Ok(Waiting {
             saves: record.saves.iter().map(waiting_save).collect(),
             fetched: record.fetched,
             backed_up: record.backed_up,
-            disagreement: saves.disagreement,
+            disagreement,
             in_doubt: record.unconfirmed.is_some(),
         })
     }
@@ -1516,7 +1566,11 @@ impl GitStore {
         if origin.is_none() && self.made_before_saves_were_kept(&record)? {
             // A copy made before saves were kept here, which is the server's.
             match repo.set_ref(&server_ref(&branch), tip) {
-                Ok(()) => self.note_keeps_saves(&self.place.copy),
+                Ok(()) => {
+                    if let Err(error) = self.note_keeps_saves(&self.place.copy) {
+                        log::warn!("could not note that the copy keeps saves: {error}");
+                    }
+                }
                 Err(error) => log::warn!("could not note where the server's branch is: {error}"),
             }
             origin = Some(tip);
@@ -1572,12 +1626,26 @@ impl GitStore {
             && !self.place.copy.join(KEEPS_SAVES).try_exists()?)
     }
 
-    /// Note in a copy that it is one this store keeps saves beside. One that
-    /// can't be noted is the same, as long as its server's ref is there.
-    fn note_keeps_saves(&self, copy: &Path) {
-        if let Err(error) = fs::write(copy.join(KEEPS_SAVES), "") {
-            log::warn!("could not note that the copy keeps saves: {error}");
-        }
+    /// Note in a copy of the settings' repository that it is one this store
+    /// keeps saves beside, and whose it is, on a line of its own: so that a
+    /// copy put in another's place says so itself, whatever becomes of
+    /// `waiting.json` after (`noted_repository`).
+    fn note_keeps_saves(&self, copy: &Path) -> Result<()> {
+        Ok(fs::write(
+            copy.join(KEEPS_SAVES),
+            format!("{}\n", self.url()?),
+        )?)
+    }
+
+    /// Which repository the copy here was noted to be of when it was made,
+    /// beside what its configuration says: in the copy itself, or for one made
+    /// by a store that noted it nowhere there (before 0.10.0, or by a
+    /// `connect`), in `waiting.json`. None where neither says.
+    fn noted_repository(&self) -> Option<String> {
+        let noted = fs::read_to_string(self.place.copy.join(KEEPS_SAVES)).ok();
+        noted
+            .and_then(|noted| noted.strip_suffix('\n').map(str::to_string))
+            .or_else(|| Record::repository(&self.place.waiting))
     }
 
     /// Refused where there is no copy of the settings' repository, or with
@@ -1632,6 +1700,10 @@ impl GitStore {
     /// (`Record::settle`): finished, or undone, with the file as it was. So
     /// the old copy's journal is never finished on the new copy, and is
     /// carried, to be put right on the old one if that is still in place.
+    ///
+    /// Whose the new copy is is noted in the copy itself, before it is put in
+    /// place (`noted_repository`), and that it is at no commit in the journal:
+    /// so what is noted is never behind the copy in place, wherever this stops.
     fn replace(&self) -> Result<()> {
         let noted = (|| -> Result<(Record, Option<Record>, bool)> {
             let mut record = Record::read(&self.place.waiting, self.url()?)?;
@@ -1646,7 +1718,6 @@ impl GitStore {
             let (at, there) = old.unwrap_or_default();
             let unsettled = record.journal.is_some();
             record.settle(at.as_deref(), there.as_deref());
-            let before = record.clone();
 
             let apart = Repository::open(&self.place.apart)?;
             let there = apart.branch().and_then(|branch| apart.at(&branch))?;
@@ -1668,20 +1739,19 @@ impl GitStore {
             if record.saves.is_empty() {
                 record.backed_up = record.fetched;
             }
-            if let Some(there) = there.filter(|_| committed || unsettled) {
-                let mut replacing =
-                    journal(Writer::Replace, there, there, Some(original.saves.clone()));
-                replacing.carried = original.journal.clone().map(Box::new);
-                record.journal = Some(replacing);
-                record.write(&self.place.waiting)?;
-                step("replace: journal written");
-            } else if unsettled {
-                // Else the next use would finish it on the new copy, and move
-                // its refs back towards the old one's commits.
-                before.write(&self.place.waiting)?;
-            } else {
+            if !committed && !unsettled {
                 return Ok((record, None, settled));
             }
+            let there = there.map(|there| there.to_string()).unwrap_or_default();
+            record.journal = Some(Journal {
+                writer: Writer::Replace,
+                branch: there.clone(),
+                origin: there,
+                undo: Some(original.saves.clone()),
+                carried: original.journal.clone().map(Box::new),
+            });
+            record.write(&self.place.waiting)?;
+            step("replace: journal written");
             Ok((record, Some(original), settled))
         })();
         let (mut record, original, settled) = noted.inspect_err(|_| self.drop_apart())?;
@@ -1718,9 +1788,8 @@ impl GitStore {
     /// one started here, or shown to be another repository's (false).
     /// `Error::Damaged` where it is a repository's that can't be shown to be
     /// either: its configuration can't be read, names no address or one cut
-    /// off, or names another than the settings' where `waiting.json`, written
-    /// beside every copy fetched, doesn't name that one too
-    /// (git-data-store#59).
+    /// off, or names another than the settings' where what was noted when it
+    /// was made (`noted_repository`) isn't that one too (git-data-store#59).
     fn is_settings(&self, url: &str) -> Result<bool> {
         match self.what_is_here()? {
             CopyHere::Repository => {}
@@ -1741,7 +1810,7 @@ impl GitStore {
         if repo.has_no_address() && Record::connecting(&self.place.waiting).is_some() {
             return Ok(false);
         }
-        let noted = Record::repository(&self.place.waiting);
+        let noted = self.noted_repository();
         match repo.address()? {
             Some(named)
                 if !waiting::same_repository(&named, url)
@@ -1850,7 +1919,7 @@ impl GitStore {
         let url = self.url()?;
         let cloned = (|| {
             let repo = Repository::init(&self.place.apart, Some(url))?;
-            self.note_keeps_saves(&self.place.apart);
+            self.note_keeps_saves(&self.place.apart)?;
             if let Some((branch, commit)) = fetch(&repo, url, token, None, on_progress)? {
                 repo.set_head(&branch)?;
                 show(&repo, &branch, commit)?;
@@ -2233,11 +2302,13 @@ fn fetch(
         let Some(there) = refs.at(branch) else {
             return Ok(None);
         };
+        repo.note_ends(&refs.ends)?;
         if !repo.has(there) {
             let here = repo
                 .at(branch)?
                 .map_or(Ok(Vec::new()), |at| behind(repo, at))?;
             protocol::fetch(connection, &refs, repo, there, &here, on_progress)?;
+            repo.note_ends(&refs.ends)?;
         }
         Ok(Some((branch.to_string(), there)))
     });

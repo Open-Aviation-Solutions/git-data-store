@@ -5,7 +5,7 @@
 //! One sync state for a host to show: what the copy here is and what waits,
 //! put together (git-data-store#50, for pilot-logbook#520).
 
-use crate::{CopyHere, Error, GitStore, Result, Waiting};
+use crate::{CopyHere, Error, GitStore, Result, Waiting, CANT_BE_TOLD};
 
 /// What a host shows of the copy here and its saves (`GitStore::sync_state`):
 /// one state, and beside it, whichever it is, the counts and times. Spelled so
@@ -73,7 +73,9 @@ impl SyncState {
             CopyHere::Started => SyncStateKind::OnThisDevice,
             // With saves waiting over a copy that can't be read, that it
             // can't be read is the disagreement, which says what is at stake.
+            // With none noted, that it is damaged says as much.
             CopyHere::Repository => match waiting.disagreement {
+                Some(why) if why == CANT_BE_TOLD => SyncStateKind::Damaged,
                 Some(why) => SyncStateKind::Disagreement { why },
                 None if !sound => SyncStateKind::Damaged,
                 None if waiting.in_doubt => SyncStateKind::InDoubt,

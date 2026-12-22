@@ -8,12 +8,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use tempfile::{tempdir, TempDir};
 
 use crate::connect_tests::{empty, on_device, started};
 use crate::testing::{
-    feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, writes, Server, MAY_WRITE,
+    feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, when_at, writes, Server,
+    MAY_WRITE,
 };
 use crate::{CopyHere, Error, Files, GitStore, Readable, Replay, Replayed, SyncStateKind};
 
@@ -30,7 +33,7 @@ struct Case {
     before_a_fetch: bool,
 }
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 15] = [
     case("a save's note", note, All, true),
     case("a record gone", lose_a_record, Part, false),
     case("the branch lost", lose_the_branch, Nothing, true),
@@ -72,6 +75,16 @@ const CASES: [Case; 14] = [
     case(
         "another address",
         |root| configured(root, |held| held.replace("data.git", "dat!.git")),
+        Nothing,
+        true,
+    ),
+    // And with that gone, what the copy itself was noted to be of.
+    case(
+        "another address, and no waiting.json",
+        |root| {
+            configured(root, |held| held.replace("data.git", "dat!.git"));
+            remove(root, "waiting.json");
+        },
         Nothing,
         true,
     ),
@@ -427,4 +440,286 @@ fn a_connect_or_disconnect_stopped_part_way_is_not_damage() {
         there.disconnect().unwrap();
         assert_eq!(there.copy_here().unwrap(), CopyHere::Started);
     }
+}
+
+/// A server with only a part of its history is no damage here: fetched from
+/// again and again, by a copy made before where that history ends was noted,
+/// and once the server has the rest. A save over it is replayed and sent.
+#[test]
+fn a_copy_of_a_history_the_server_has_only_a_part_of_is_not_damaged() {
+    let server = Server::start();
+    Server::move_on(&server.repo());
+    let ends = server.repo().join("shallow");
+    fs::write(&ends, format!("{}\n", server.head())).unwrap();
+    let (store, root) = fetched(&server.url());
+    let noted = root.path().join("copy/shallow");
+    for round in 0..4 {
+        if round == 1 {
+            fs::remove_file(&noted).unwrap();
+        }
+        if round == 2 {
+            fs::remove_file(&ends).unwrap();
+        }
+        let file = format!("round-{round}.json");
+        Server::change(&server.repo(), &[(&file, "{}")]);
+        refresh(&store).unwrap();
+        assert_eq!(store.commit().unwrap(), server.head(), "{round}");
+        assert_eq!(store.sync_state().unwrap().state, SyncStateKind::Synced);
+    }
+    keep(&store, None, &kept(), "Kept", "kept", None).unwrap();
+    Server::change(&server.repo(), &[("last.json", "{}")]);
+    let replayed = store.replay_apart(MAY_WRITE, 3, &Kept).unwrap();
+    assert_eq!(replayed.not_sent, None);
+    assert_eq!(store.commit().unwrap(), server.head());
+}
+
+/// With no save noted, a copy that is there and can't be read is never
+/// answered as one with nothing waiting: what was kept in it can't be told.
+/// A host is shown that it is damaged.
+#[test]
+fn a_damaged_copy_with_no_save_noted_is_not_said_to_have_none() {
+    let server = Server::start();
+    let damages: [fn(&Path); 2] = [
+        |root| fs::write(root.join("copy/config"), "").unwrap(),
+        lose_the_branch,
+    ];
+    let told = |store: &GitStore| {
+        let waiting = store.waiting().unwrap();
+        assert!(waiting.saves.is_empty());
+        assert!(waiting.disagreement.is_some(), "{waiting:?}");
+        let state = store.sync_state().unwrap().state;
+        assert_eq!(state, SyncStateKind::Damaged);
+    };
+    for damage in damages {
+        let (store, root) = prepared(&server, true);
+        fs::remove_file(root.path().join("waiting.json")).unwrap();
+        damage(root.path());
+        told(&store);
+        git(&server.repo(), &["update-ref", "refs/heads/main", "main~2"]);
+    }
+
+    let root = tempdir().unwrap();
+    started(root.path());
+    remove(root.path(), "copy/keeps-saves");
+    told(&store(root.path(), &server.url()));
+}
+
+/// Another repository's sound copy, at a commit of no files, has nothing in
+/// it that a repository with no commit would take the place of.
+#[test]
+fn another_repositorys_copy_of_no_files_is_replaced_by_an_empty_repositorys() {
+    let server = Server::start();
+    let tree = feed_git(&server.repo(), &["mktree"], b"");
+    let author = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+    let none = [&author[..], &["commit-tree", &tree, "-m", "None"]].concat();
+    let none = git(&server.repo(), &none);
+    git(&server.repo(), &["update-ref", "refs/heads/main", &none]);
+    let (_, root) = fetched(&server.url());
+    let (url, _) = empty(&server);
+    let there = store(root.path(), &url);
+    refresh(&there).unwrap();
+    assert_eq!(there.sync_state().unwrap().state, SyncStateKind::Synced);
+    assert!(there.may_disconnect().is_err());
+}
+
+/// What the system won't let be read is its failure, whatever a save noted
+/// or the configuration says: never damage, and never replaced for it.
+#[test]
+fn a_damaged_copy_the_system_wont_read_is_an_error_and_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    let server = Server::start();
+    let damages: [fn(&Path); 2] = [note, |root| {
+        fs::write(root.join("copy/config"), "").unwrap()
+    }];
+    for damage in damages {
+        for unread in ["copy/HEAD", "copy/refs"] {
+            let (store, root) = fetched(&server.url());
+            damage(root.path());
+            let before = snapshot(root.path());
+            let path = root.path().join(unread);
+            let was = fs::metadata(&path).unwrap().permissions().mode();
+            mode(&path, 0o000).unwrap();
+            if fs::File::open(&path).is_ok() {
+                mode(&path, was).unwrap();
+                eprintln!("skipped: run as root, which reads any file");
+                return;
+            }
+            let answers = [
+                refresh(&store),
+                store.may_disconnect(),
+                store.refresh_replacing_damaged(MAY_WRITE, &mut |_| {}),
+            ];
+            mode(&path, was).unwrap();
+            for answer in answers {
+                assert!(
+                    matches!(answer, Err(Error::Disk(_))),
+                    "{unread}: {answer:?}"
+                );
+            }
+            assert_eq!(snapshot(root.path()), before);
+        }
+    }
+}
+
+/// A copy whose saves wait on a push in doubt, or on none.
+fn waiting_and(in_doubt: bool, server: &Server) -> (GitStore, TempDir) {
+    let (store, root) = prepared(server, true);
+    if in_doubt {
+        server.before_next_push(|| false);
+        store.send(MAY_WRITE).unwrap_err();
+        assert!(store.waiting().unwrap().in_doubt);
+    }
+    (store, root)
+}
+
+/// Damage where the server's branch was last fetched, met only once the saves
+/// are looked at, is told as any other is.
+#[test]
+fn damage_to_the_servers_ref_is_told_with_what_can_be_read() {
+    for in_doubt in [false, true] {
+        let server = Server::start();
+        let (store, root) = waiting_and(in_doubt, &server);
+        fs::write(root.path().join("copy/refs/remotes/origin/main"), "").unwrap();
+        for answer in [
+            refresh(&store),
+            store.may_disconnect(),
+            store.disconnect(),
+            store.replay_apart(MAY_WRITE, 3, &NotAsked).map(drop),
+        ] {
+            assert!(
+                matches!(
+                    answer,
+                    Err(Error::Damaged {
+                        readable: Some(All),
+                        ..
+                    })
+                ),
+                "{in_doubt}: {answer:?}"
+            );
+        }
+        let state = store.sync_state().unwrap();
+        assert!(matches!(state.state, SyncStateKind::Disagreement { .. }));
+        assert_eq!(state.waiting, 1);
+    }
+}
+
+/// Settling a push in doubt, a replay that meets damage leaves no note of it
+/// in the copy, which is as it was.
+#[test]
+fn a_replay_in_doubt_that_meets_damage_leaves_the_copy_as_it_was() {
+    let server = Server::start();
+    let (store, root) = waiting_and(true, &server);
+    let copy = root.path().join("copy");
+    let blob = git(&copy, &["rev-parse", "main:kept.json"]);
+    remove(root.path(), &object(&blob));
+    let before = snapshot(root.path());
+    let refused = store.replay_apart(MAY_WRITE, 3, &NotAsked).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Damaged {
+                readable: Some(Part),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(snapshot(root.path()), before);
+}
+
+/// Replace the copy here by a refresh, with `waiting.json` left as it is just
+/// before it says so: by a kill, or by a disk that will not write it.
+fn replaced_and_not_noted(store: &GitStore, root: &Path, killed: bool) {
+    let point = "replace: copy replaced";
+    if killed {
+        return stopped_at(point, || refresh(store));
+    }
+    let beside = root.join("waiting.json.new");
+    let in_its_way = beside.clone();
+    when_at(point, move || fs::create_dir(in_its_way).unwrap());
+    refresh(store).unwrap();
+    fs::remove_dir(beside).unwrap();
+}
+
+/// A copy put in another repository's place says itself whose it is, so that
+/// it is sound whatever `waiting.json` came to say, for whichever repository
+/// is asked for next.
+#[test]
+fn a_copy_replaced_and_not_noted_is_not_damaged() {
+    let (first, second, third) = (Server::start(), Server::start(), Server::start());
+    for killed in [true, false] {
+        for next in [&first, &second, &third] {
+            let (_, root) = fetched(&first.url());
+            let root = root.path();
+            replaced_and_not_noted(&store(root, &second.url()), root, killed);
+            let there = store(root, &next.url());
+            refresh(&there).unwrap();
+            assert_eq!(there.commit().unwrap(), next.head());
+            assert_eq!(there.sync_state().unwrap().state, SyncStateKind::Synced);
+        }
+    }
+}
+
+/// The same of a copy with no commit, put in place with a save waiting: the
+/// save is to be tried, as its commit went with the old copy.
+#[test]
+fn an_empty_repositorys_copy_replaced_and_not_noted_is_not_damaged() {
+    let points = [
+        None,
+        Some("replace: journal written"),
+        Some("replace: copy replaced"),
+    ];
+    for point in points {
+        let server = Server::start();
+        let (there, root) = fetched(&server.url());
+        keep(&there, None, &kept(), "Kept", "kept", None).unwrap();
+        fs::remove_dir_all(root.path().join("copy")).unwrap();
+        git(&server.repo(), &["update-ref", "-d", "refs/heads/main"]);
+        match point {
+            Some(point) => stopped_at(point, || refresh(&there)),
+            None => replaced_and_not_noted(&there, root.path(), false),
+        }
+        assert_eq!(there.waiting().unwrap().saves.len(), 1, "{point:?}");
+        for _ in 0..2 {
+            refresh(&there).unwrap();
+            let waiting = there.waiting().unwrap();
+            assert_eq!(waiting.saves.len(), 1, "{point:?}");
+            assert!(!waiting.saves[0].committed, "{point:?}");
+        }
+        Server::move_on(&server.repo());
+        there.replay_apart(MAY_WRITE, 3, &Kept).unwrap();
+        assert!(there.waiting().unwrap().saves.is_empty());
+    }
+}
+
+/// Allowed to be replaced, with the server out of reach: the damaged copy is
+/// there byte for byte, and is replaced once the server is reached.
+#[test]
+fn a_damaged_copy_allowed_to_be_replaced_is_kept_while_the_server_is_out_of_reach() {
+    let away = Arc::new(AtomicBool::new(false));
+    let hangs_up = away.clone();
+    let server = Server::start_with(Box::new(move |stream| {
+        match hangs_up.load(Ordering::Relaxed) {
+            true => Err(std::io::ErrorKind::ConnectionReset.into()),
+            false => Ok(Box::new(stream)),
+        }
+    }));
+    let (store, root) = prepared(&server, true);
+    lose_the_branch(root.path());
+    let before = snapshot(root.path());
+    away.store(true, Ordering::Relaxed);
+    for answer in [
+        store.refresh_replacing_damaged(MAY_WRITE, &mut |_| {}),
+        store.refresh_if_replacing_damaged(MAY_WRITE, never, &mut |_| {}),
+    ] {
+        assert!(matches!(answer, Err(Error::Unreachable(_))), "{answer:?}");
+        assert_eq!(snapshot(root.path()), before);
+    }
+    away.store(false, Ordering::Relaxed);
+    store
+        .refresh_replacing_damaged(MAY_WRITE, &mut |_| {})
+        .unwrap();
+    assert_eq!(store.commit().unwrap(), server.head());
+    assert_eq!(store.waiting().unwrap().saves.len(), 1);
 }
