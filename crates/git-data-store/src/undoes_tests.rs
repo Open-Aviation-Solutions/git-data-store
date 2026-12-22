@@ -508,76 +508,36 @@ fn a_save_made_after_the_answer_is_not_asked_about() {
     }
 }
 
-/// What a save is asked about for another reason doesn't say that it would
-/// change the answer: the one made in its place is asked about for that, once,
-/// a send meanwhile or none, and is then kept. Where the question was of the
-/// same field, or the save in its place leaves the answer as it is, nothing
-/// more is asked.
+/// A save waiting that would change the answer, saved again in its place, is
+/// kept at once over it: the person was asked about that save, by the store
+/// for the answer's sake, which its question says, or by the application for a
+/// reason of its own (a caution), which doesn't (known, and left).
 #[test]
-fn a_save_asked_about_for_another_reason_is_asked_about_the_answer_once() {
+fn a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once() {
     let (third, mine) = (record("Third", 1), record("Mine", 1));
-    for sent_between in [false, true] {
+    for caution in [false, true] {
         let two = Two::new();
         two.save(None, &mine);
-        // Its caution is one the rules have only since it was saved.
-        two.save(None, &record("Third", 1));
-        caution_the_last(&two);
-        two.theirs(&record("Theirs", 1));
-        let asked = two.send();
-        let second = asked[1].save.clone();
-        let put = two.answer(Some(MAY_WRITE), &asked[0].save, &mine);
-        assert_eq!(one_kind(&put.in_question), QuestionKind::Cautions);
-
-        let put = two.answer(Some(MAY_WRITE), &second, &third);
-        let Saved::Asked(question) = put.saved else {
-            panic!("{put:?}");
-        };
-        let asked = InQuestion {
-            save: second.clone(),
-            question,
-        };
-        asked_about_the_notes(&[asked], &second, "Third", "Mine");
-        assert_eq!(two.on_the_server(), mine);
-        if sent_between {
-            assert_eq!(one_kind(&two.send()), QuestionKind::Cautions);
+        two.save(None, &third);
+        if caution {
+            caution_the_last(&two);
         }
+        two.theirs(&record("Theirs", 1));
+        let first = two.send().remove(0).save;
+        let put = two.answer(Some(MAY_WRITE), &first, &mine);
+        let second = one(put.in_question.clone());
+        if caution {
+            let question = &put.in_question[0].question;
+            assert_eq!(question.kind, QuestionKind::Cautions);
+        } else {
+            asked_about_the_notes(&put.in_question, &second, "Third", "Mine");
+        }
+
         let put = two.answer(Some(MAY_WRITE), &second, &third);
         assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
         assert!(two.send().is_empty());
-        assert_eq!(two.on_the_server(), third);
+        assert_eq!((two.on_the_server(), two.waiting()), (third.clone(), 0));
     }
-
-    // Another device's landings clash; or its notes, which are what the
-    // person is asked about, beside the answer's.
-    for (theirs, answered, asks) in [
-        (record("Mine", 9), record("Third", 7), true),
-        (record("Mine", 9), record("Mine", 7), false),
-        (record("Other", 1), record("Third", 5), false),
-    ] {
-        let two = Two::new();
-        two.save(None, &mine);
-        two.save(None, &record("Third", 5));
-        two.theirs(&record("Theirs", 1));
-        let asked = two.send();
-        two.answer(Some(MAY_WRITE), &asked[0].save, &mine);
-        two.theirs(&theirs);
-        assert_eq!(one_kind(&two.send()), QuestionKind::Clash);
-        let put = two.answer(Some(MAY_WRITE), &asked[1].save, &answered);
-        assert_eq!(matches!(put.saved, Saved::Asked(_)), asks, "{put:?}");
-        if asks {
-            let put = two.answer(Some(MAY_WRITE), &asked[1].save, &answered);
-            assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
-        }
-        assert_eq!(two.on_the_server(), answered);
-        assert_eq!(two.waiting(), 0);
-    }
-}
-
-fn one_kind(in_question: &[InQuestion]) -> QuestionKind {
-    let [asked] = in_question else {
-        panic!("{in_question:?}");
-    };
-    asked.question.kind
 }
 
 /// Have the last save waiting ask a caution when it is replayed.
@@ -782,7 +742,7 @@ fn a_save_kept_by_0_9_0_is_asked_about() {
         two.edit(|saves| {
             for save in saves {
                 let save = save.as_object_mut().unwrap();
-                save.retain(|field, _| !["came_to_nothing", "answers", "told"].contains(&&**field));
+                save.retain(|field, _| field != "answers");
             }
         });
         let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
@@ -839,7 +799,7 @@ fn a_change_is_compared_by_field_and_by_record() {
             after: Vec::new(),
         };
         let undone = undoes(&repo, &[&answer], &changeset, tip).unwrap();
-        undone.first().map(|undone| undone.paths[0].clone())
+        undone.into_iter().next()
     };
     let found = |commit: &str, files: &[_], deletes: &[_]| found_at(tip, commit, files, deletes);
     let a = Some("a.json".to_string());

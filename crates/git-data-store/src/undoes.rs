@@ -21,7 +21,7 @@ use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
 use crate::waiting::Answer;
-use crate::{commit_id, Changeset, Question, QuestionKind, Result};
+use crate::{commit_id, Changeset, Result};
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -38,11 +38,11 @@ struct Change {
     now: Option<Value>,
 }
 
-/// Each field that `changeset`, made on `tip`, would change from what these
-/// answers wrote, oldest first, as the last of them to write it left it, with
-/// the file it is in: none that it would leave as the answer did. Where an
-/// answer's commit is not here, as after a `replace`, what it wrote can't be
-/// told, and each field changed is one.
+/// The file of each record that `changeset`, made on `tip`, would change from
+/// what these answers wrote, oldest first, in a field as the last of them to
+/// write it left it: moved to another file, both. Where an answer's commit is
+/// not here, as after a `replace`, what it wrote can't be told, and each
+/// record changed is one.
 ///
 /// None in a record it deletes where the save answered was the one that made
 /// it (`made`): a deletion that waits behind the save that made its record is
@@ -52,7 +52,7 @@ pub(crate) fn undoes(
     answers: &[&Answer],
     changeset: &Changeset,
     tip: ObjectId,
-) -> Result<Vec<Undone>> {
+) -> Result<Vec<String>> {
     if answers.is_empty() {
         return Ok(Vec::new());
     }
@@ -72,14 +72,8 @@ pub(crate) fn undoes(
         let left_at = match commit_id(&answer.at) {
             Some(id) if repo.has_commit(id)? => id,
             _ => {
-                for change in &asked {
-                    undone.extend(
-                        change
-                            .fields()
-                            .into_iter()
-                            .map(|field| change.undone(field)),
-                    );
-                }
+                let changed = asked.iter().filter(|change| !change.fields().is_empty());
+                undone.extend(changed.flat_map(|change| change.paths.clone()));
                 return Ok(undone);
             }
         };
@@ -103,7 +97,7 @@ pub(crate) fn undoes(
                         continue;
                     }
                     if !alike_at(&change.now, &left, &field) {
-                        undone.push(change.undone(field.clone()));
+                        undone.extend(change.paths.clone());
                     }
                     by_this.push((n, field));
                 }
@@ -112,28 +106,6 @@ pub(crate) fn undoes(
         settled.extend(by_this);
     }
     Ok(undone)
-}
-
-/// A field of a record that a save would change from what an answer wrote.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Undone {
-    /// The file the record is in, or, moved to another, both.
-    pub paths: Vec<String>,
-    pub field: Vec<String>,
-}
-
-impl Undone {
-    /// Whether a question shows the person this field already: a clash over
-    /// it, or over the whole of its record, which one that names no field is.
-    /// The fields are the application's, so one it spells otherwise than it
-    /// stores it is not found.
-    pub fn is_shown_by(&self, question: &Question) -> bool {
-        let of_it = |path: &String| self.paths.contains(path);
-        let fields = &question.fields;
-        question.kind == QuestionKind::Clash
-            && question.path.as_ref().is_some_and(of_it)
-            && (fields.is_empty() || fields.iter().any(|by| self.field.starts_with(&by.field)))
-    }
 }
 
 /// Whether a save's commit changed a field that one of the commits `wrote`
@@ -258,13 +230,6 @@ impl Change {
     /// The file it left the record in, or deleted.
     fn left(&self) -> &str {
         &self.paths[self.paths.len() - 1]
-    }
-
-    fn undone(&self, field: Vec<String>) -> Undone {
-        Undone {
-            paths: self.paths.clone(),
-            field,
-        }
     }
 }
 

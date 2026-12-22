@@ -538,8 +538,7 @@ file, not the application's records:
         { "wrote": ["<each commit that carried the save answered, then the answer's own>"],
           "at": "<the commit the branch was at once it was given>",
           "after": ["<for a save on the branch then, each save after it that put there what the answer settled, by its id>"] }
-      ],
-      "told": false }
+      ] }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -572,10 +571,9 @@ own first commit as in 0.5; the hold (below) takes them all, with `answered`, to
 another was read over (git-data-store#29). **`not_all_noted`** says that they may not be all:
 the save, or a save it was kept in place of, was kept by version 2. An answer takes it from the
 save it answers, so a save in question that carries on one kept before 0.6.0 holds as that one
-did. It is false where it is not there. **`answers`** and **`told`**
-(git-data-store#69, below) are of the answers given while the save waited, oldest first, and
-whether the person was asked about them as they saved in its place. The version is still 3.
-**A file from 0.9.0** has neither, and is read with none noted: an answer given from then on is
+did. It is false where it is not there. **`answers`**
+(git-data-store#69, below) are those given while the save waited, oldest first. The version is
+still 3. **A file from 0.9.0** has none, and is read with none noted: an answer given from then on is
 noted on every save waiting, one that 0.9.0 held or had put in question among them, but one
 given on 0.9.0 is not known, and does not stand. **0.9.0 reads a file with them**, leaves them
 out when it next writes it, and then replaces an answer as it always did. A save is a
@@ -889,19 +887,17 @@ and `not_sent` says why).
     own names the file alone (`the_store_asks_where_the_application_does_not`). An application
     that asks its rules again for why a save is in question, as after a restart, is to do the same
     where they would keep it.
-  - **Where the application asks about the save for another reason** (a caution, a clash of other
-    fields), its question doesn't say that the save would change the answer, and the store can't
-    tell, as it is given no changeset. So the save made in its place is asked about for that, once
-    (`Saved::Asked`, `told`), and saved again is kept
-    (`a_save_asked_about_for_another_reason_is_asked_about_the_answer_once`). It is not where the
-    question was a clash of the same field, or of the record as a whole. To know what the question
-    was, the store asks the application's `Replay` for it again.
+  - **A save made in place of one waiting is the person's word on it**, so it is kept over an
+    earlier answer at once, and not asked about for that: whether the store had asked, for the
+    answer's sake, or the application, for a reason of its own
+    (`a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once`).
   - **Known, and left.** A field the answer states at a value already there, which the save
     answered had not changed, is not one the answer wrote, so a save waiting may still change it
     unasked. After a `replace`, where the answer's commit is not here, what it wrote can't be told,
     and any change by a save it is noted on is asked about; what the save answered wrote is left
-    out where only its commits are not here. A clash of a field that the application names
-    otherwise than it is stored is not known for the same field, and is asked about once more.
+    out where only its commits are not here. Where the application asks about a save waiting for a reason of
+    its own (a caution, a clash of other fields), the person is not told that it would also change
+    their earlier answer. They still have to confirm it, and both values stay in the history.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the
