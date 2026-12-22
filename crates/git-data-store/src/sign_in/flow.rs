@@ -2,14 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What is said to the server that signs a person in: the device flow's
+//! What is said to the server that signs a person in: the device flow's two
 //! requests (RFC 8628). Nothing here is any one server's, and nothing the
 //! server says is passed on in its own words: it could repeat what it was sent.
 
 use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value};
 
-use super::SignInError;
+use super::{Kept, SignInError, Token};
 use crate::transport::{checked, post_form};
 use crate::Error;
 
@@ -40,16 +40,38 @@ const CODES: [&str; 15] = [
 pub struct SignInServer {
     client_id: String,
     device_code_url: Url,
-    /// Checked with the other, and not asked yet: the wait for the code will.
-    #[expect(dead_code)]
     token_url: Url,
+}
+
+/// A token, and what renews it, as `Kept` has them.
+pub(super) struct Tokens {
+    pub access_token: Token,
+    pub expires_at: Option<i64>,
+    pub refresh_token: Option<Token>,
+    pub refresh_expires_at: Option<i64>,
+}
+
+impl Tokens {
+    pub fn kept(self, repository: Option<String>, account: Option<String>) -> Kept {
+        Kept {
+            access_token: self.access_token,
+            expires_at: self.expires_at,
+            refresh_token: self.refresh_token,
+            refresh_expires_at: self.refresh_expires_at,
+            repository,
+            account,
+        }
+    }
 }
 
 /// A code just asked for.
 pub(super) struct Code {
+    pub device_code: Token,
     pub user_code: String,
     pub verification_uri: String,
     pub expires_at: i64,
+    /// The least time between polls, in milliseconds.
+    pub interval: i64,
 }
 
 impl SignInServer {
@@ -72,7 +94,7 @@ impl SignInServer {
     /// Ask for a code for the person to enter.
     pub(super) fn code(&self, now: i64) -> Result<Code, SignInError> {
         let answer = self.ask(&self.device_code_url, &[])?;
-        let (Some(_), Some(user_code), Some(verification_uri), Some(expires_at)) = (
+        let (Some(device_code), Some(user_code), Some(verification_uri), Some(expires_at)) = (
             text(&answer, "device_code"),
             text(&answer, "user_code"),
             text(&answer, "verification_uri"),
@@ -80,13 +102,28 @@ impl SignInServer {
         ) else {
             return Err(other("the server answered without a code"));
         };
+        let interval = answer.get("interval").and_then(Value::as_f64);
+        // RFC 8628, section 3.2: five seconds when the server names none.
+        let interval = interval.filter(|&seconds| seconds > 0.0).unwrap_or(5.0);
         // A page may open it as it is.
         let verification_uri = address(verification_uri, "the address the code is entered at")?;
         Ok(Code {
+            device_code: Token::new(device_code),
             user_code: user_code.to_string(),
             verification_uri: verification_uri.to_string(),
             expires_at,
+            interval: milliseconds(interval),
         })
+    }
+
+    /// Ask once whether the person has entered the code. While they have not,
+    /// that is `Refused` as `authorization_pending` or `slow_down`.
+    pub(super) fn poll(&self, device_code: &Token, now: i64) -> Result<Tokens, SignInError> {
+        let form = [
+            ("device_code", device_code.secret()),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ];
+        tokens(&self.ask(&self.token_url, &form)?, now)
     }
 
     /// POST a form and read the JSON answer. An `error` it names is `Refused`,
@@ -139,6 +176,18 @@ fn other(why: &str) -> SignInError {
 fn out_of_reach(why: &str, status: StatusCode) -> SignInError {
     let status = status.as_u16();
     SignInError::OutOfReach(Error::Unreachable(format!("{why} (HTTP status {status})")))
+}
+
+fn tokens(answer: &Map<String, Value>, now: i64) -> Result<Tokens, SignInError> {
+    let Some(access_token) = text(answer, "access_token") else {
+        return Err(other("the server answered without a token"));
+    };
+    Ok(Tokens {
+        access_token: Token::new(access_token),
+        expires_at: after(answer, "expires_in", now),
+        refresh_token: text(answer, "refresh_token").map(Token::new),
+        refresh_expires_at: after(answer, "refresh_token_expires_in", now),
+    })
 }
 
 /// A field's text, or none where it is empty.
