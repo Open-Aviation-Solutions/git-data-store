@@ -28,8 +28,8 @@ and taken out, so #26's known item stands. The paragraphs it changed say what th
 before. Amended on 19 December 2026 by #31 (for 0.6.0), from its "Answers (2026-12-19)": a
 push known not to have been taken leaves no doubt, judged by how far it got. The paragraph it
 added, under step 4 of section 3, says so. Amended on 22 December 2026 by #69, from its
-"Answers (2026-12-22)": an answer in another's place stands over the saves held when it was
-given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so.
+"Answers (2026-12-22)" and "Answers (2026-12-22, second question)": an answer in another's
+place stands over the saves waiting when it was given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -443,13 +443,18 @@ What follows:
   path, and on none where that commit is not in the copy, or the question names no path. This replaces "hold
   everything after the first", answered "yes, for now" on pilot-logbook#440.
 - **Saved again is the person's last word** (#69, its answers of 22 December 2026; until then
-  a held save was always taken as later than the save it was read over, and could replace the
-  answer unasked). A save held when an answer in another's place is given is asked about, and
-  not kept, where it would change something the answer itself wrote. One that touches nothing
-  the answer wrote is carried out as before, and so is a deletion held behind the save that
-  made its record (#29). It holds over later replays and after a restart. What the answer wrote
-  is told by comparing its commit, field by field, in the stored files. A save in question that
-  was never held is not changed by this: an answer releases it as before.
+  a save waiting was always taken as later than the save in question before it, and could
+  replace the answer unasked). Any save still waiting when an answer in another's place is
+  given is asked about, and not kept, where it would change something the answer itself wrote,
+  whether or not it was ever held. One that touches nothing the answer wrote is carried out as
+  before. So is a deletion of a record that the save answered had made (#29), and only that: one
+  of a record there before is asked about. A save made after the answer is the person's later
+  word, and is never asked about for it; a later answer stands over an earlier one. A save that
+  was already a commit when the answer was given was shown to the person, and the answer was
+  given over it: it stays before the answer, and is asked about only if it would come to be
+  written after it. It holds over later replays and after a restart. What the answer wrote
+  is told by comparing its commit, field by field, in the stored files, and a record moved to
+  another file by its `id`. Where it can't be told, the save is asked about.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer
