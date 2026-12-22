@@ -196,13 +196,28 @@ pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode,
         .post(url.clone())
         .header(ACCEPT, "application/json")
         .form(form);
-    let (status, _, body) = whole(request, FORM_ANSWER)?;
-    Ok((status, body))
+    // Within one wait, all of it: an answer is short.
+    wait_for(async move {
+        let mut answer = request.send().await?;
+        let mut body = Vec::new();
+        while let Some(part) = answer.chunk().await? {
+            body.extend_from_slice(&part);
+            if body.len() > FORM_ANSWER {
+                // Longer than any answer to a sign-in: not one.
+                body.clear();
+                break;
+            }
+        }
+        Ok::<_, reqwest::Error>((answer.status(), body))
+    })?
+    .map_err(raise_from)
 }
 
 /// GET what a server's own API has at an address that was `checked`, with a
 /// token, and answer the status, the headers and the body. No redirect is
-/// followed here either.
+/// followed here either. As with git's answers, each wait for more of it is
+/// limited and not the whole; how much is read is, too. An answer longer than
+/// that is none of the API's, and its body is answered as empty.
 #[cfg(feature = "sign-in")]
 pub(crate) fn get(
     url: &Url,
@@ -212,26 +227,23 @@ pub(crate) fn get(
     let client = client(url, Policy::none()).map_err(raise_from)?;
     let request = client.get(url.clone()).bearer_auth(token);
     let with = |request: RequestBuilder, &(name, value): &(&str, &str)| request.header(name, value);
-    whole(headers.iter().fold(request, with), API_ANSWER)
-}
-
-/// Send a request and read all of its answer, within one wait. One longer than
-/// `most` is none of the server's, and its body is answered as empty.
-#[cfg(feature = "sign-in")]
-fn whole(request: RequestBuilder, most: usize) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
-    wait_for(async move {
-        let mut answer = request.send().await?;
-        let mut body = Vec::new();
-        while let Some(part) = answer.chunk().await? {
-            body.extend_from_slice(&part);
-            if body.len() > most {
-                body.clear();
-                break;
-            }
+    let request = headers.iter().fold(request, with);
+    let mut answer = wait_for(request.send())?.map_err(raise_from)?;
+    let (status, headers) = (answer.status(), answer.headers().clone());
+    let mut body = Vec::new();
+    loop {
+        let (part, rest) = wait_for(async move { (answer.chunk().await, answer) })?;
+        let Some(part) = part.map_err(raise_from)? else {
+            break;
+        };
+        body.extend_from_slice(&part);
+        if body.len() > API_ANSWER {
+            body.clear();
+            break;
         }
-        Ok::<_, reqwest::Error>((answer.status(), answer.headers().clone(), body))
-    })?
-    .map_err(raise_from)
+        answer = rest;
+    }
+    Ok((status, headers, body))
 }
 
 fn is_this_machine(url: &Url) -> bool {

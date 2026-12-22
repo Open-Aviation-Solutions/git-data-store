@@ -26,13 +26,16 @@
 //!     found = api.installations(&token);
 //! }
 //! let repositories: Vec<_> = found?.into_iter().flat_map(|on| on.repositories).collect();
-//! // Where an application wants the only one, say:
+//! // Where an application wants the only one, say. Before it says that there is
+//! // none, it looks for an installation that is `suspended` or `unreadable`.
 //! if let [repository] = &repositories[..] {
 //!     sign_in.reaches(&token, &repository.url)?;
 //! }
 //! # Ok(())
 //! # }
 //! ```
+
+use std::collections::BTreeSet;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
@@ -94,7 +97,13 @@ pub struct Installation {
     /// Whether it is suspended, which keeps the App from that account. Its
     /// repositories are then not asked for, and `repositories` is empty.
     pub suspended: bool,
+    /// Whether GitHub refused to list its repositories, or no longer finds it:
+    /// an organisation may let in only some networks, or ask for a sign-in of
+    /// its own, or the App was removed just now. `repositories` is then empty,
+    /// which does not mean that there are none.
+    pub unreadable: bool,
     /// Those the App is installed on and the person can reach. It may be none.
+    /// It is empty, too, where they are not known: `suspended`, `unreadable`.
     pub repositories: Vec<Repository>,
 }
 
@@ -136,6 +145,31 @@ struct RepositoryAnswer {
     clone_url: String,
 }
 
+/// Why nothing was read.
+enum Unread {
+    /// GitHub refused what was asked for (403), or has no such thing for this
+    /// person (404), with the status. It is not the token (401) or a limit.
+    Refused(StatusCode),
+    Failed(Error),
+}
+
+impl From<Error> for Unread {
+    fn from(error: Error) -> Unread {
+        Unread::Failed(error)
+    }
+}
+
+impl From<Unread> for Error {
+    fn from(unread: Unread) -> Error {
+        match unread {
+            Unread::Refused(status) => turned_down(status),
+            Unread::Failed(error) => error,
+        }
+    }
+}
+
+type Read<T> = std::result::Result<T, Unread>;
+
 impl Default for Api {
     fn default() -> Api {
         Api::at("https://api.github.com").expect("GitHub's address is https")
@@ -164,11 +198,14 @@ impl Api {
 
     /// Everywhere the App is installed that the person signed in can reach,
     /// with its repositories: all of it, or an error. None where it is
-    /// installed nowhere they can.
+    /// installed nowhere they can. One whose repositories GitHub refuses to
+    /// list is `unreadable`, and hides no other.
     ///
-    /// It is a request for the installations, and one for each of them, or for
-    /// each hundred where there are more, one after another. So it takes a
-    /// while for an account that reaches thousands of repositories.
+    /// It is a request for the installations, and one for each of them, one
+    /// after another. A list of more than a hundred is a request for each
+    /// hundred, and all but the last are asked for twice, to see that nothing
+    /// changed. So it takes a while for an account that reaches thousands of
+    /// repositories.
     ///
     /// `TokenRefused` is for `SignIn::refused`. With `Unreachable` the same may
     /// be asked again later: GitHub was not reached or could not answer, it was
@@ -178,13 +215,21 @@ impl Api {
         let installation = |found: InstallationAnswer| {
             let suspended = found.suspended_at.is_some();
             let path = format!("/user/installations/{}/repositories", found.id);
-            let repositories = match suspended {
-                true => Vec::new(),
-                false => self.list(&path, "repositories", token)?,
+            let listed = match suspended {
+                true => Ok(Vec::new()),
+                false => self.list(&path, "repositories", token),
+            };
+            // The token was good for the installations a moment ago, so a
+            // refusal is about this one.
+            let (repositories, unreadable) = match listed {
+                Ok(repositories) => (repositories, false),
+                Err(Unread::Refused(_)) => (Vec::new(), true),
+                Err(Unread::Failed(error)) => return Err(error),
             };
             Ok(Installation {
                 account: found.account.and_then(|on| on.login.or(on.slug)),
                 suspended,
+                unreadable,
                 repositories: repositories
                     .into_iter()
                     .map(repository)
@@ -194,35 +239,59 @@ impl Api {
         found.into_iter().map(installation).collect()
     }
 
-    /// The whole of a list, a page at a time. Each page says how many there are
-    /// in all, so that a part is never taken for the whole: if that changes
-    /// between pages, or that many don't come, something may have been passed
-    /// over.
-    fn list<T: DeserializeOwned>(&self, path: &str, of: &str, token: &Token) -> Result<Vec<T>> {
+    /// The whole of a list, a page at a time, as it was when its last page was
+    /// read. Each page says how many there are in all: that must not change, and
+    /// that many must come. One removed and another added leave the number as it
+    /// was, and could move one past a page's edge unread, so the pages before the
+    /// last are then read again, and must hold what they did.
+    fn list<T: DeserializeOwned>(&self, path: &str, of: &str, token: &Token) -> Read<Vec<T>> {
+        let changed = || unreachable("GitHub's list changed as it was read");
         let mut all: Vec<T> = Vec::new();
+        let mut pages = Vec::new();
         let mut total = None;
-        for page in 1.. {
-            let query = format!("per_page={PAGE}&page={page}");
-            let mut answer = self.ask(path, Some(&query), token)?;
-            let count = answer.get("total_count").and_then(Value::as_u64);
-            let count = count.ok_or_else(not_githubs)?;
-            let more: Vec<T> = read(answer.remove(of).unwrap_or_default())?;
+        loop {
+            let (count, ids, more) = self.page(path, of, pages.len() + 1, token)?;
             let no_more = more.is_empty();
             all.extend(more);
+            pages.push(ids);
             let have = all.len() as u64;
             if *total.get_or_insert(count) != count || have > count || (no_more && have < count) {
-                return Err(unreachable("GitHub's list changed as it was read"));
+                return Err(changed().into());
             }
             if have == count {
                 break;
             }
         }
+        pages.pop();
+        for (before, ids) in pages.iter().enumerate() {
+            if self.page::<T>(path, of, before + 1, token)?.1 != *ids {
+                return Err(changed().into());
+            }
+        }
         Ok(all)
+    }
+
+    /// A page of a list: how many there are in all, and the ids and the items
+    /// of those on it.
+    fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        of: &str,
+        page: usize,
+        token: &Token,
+    ) -> Read<(u64, BTreeSet<u64>, Vec<T>)> {
+        let query = format!("per_page={PAGE}&page={page}");
+        let mut answer = self.ask(path, Some(&query), token)?;
+        let count = answer.get("total_count").and_then(Value::as_u64);
+        let items: Vec<Value> = read(answer.remove(of).unwrap_or_default())?;
+        let ids = items.iter().map(|item| item.get("id")?.as_u64()).collect();
+        let (count, ids) = count.zip(ids).ok_or_else(not_githubs)?;
+        Ok((count, ids, read(items)?))
     }
 
     /// GET a path of the API's, and read the JSON answer. Nothing GitHub says is
     /// passed on in its own words, which could repeat the token.
-    fn ask(&self, path: &str, query: Option<&str>, token: &Token) -> Result<Map<String, Value>> {
+    fn ask(&self, path: &str, query: Option<&str>, token: &Token) -> Read<Map<String, Value>> {
         let mut url = self.0.clone();
         url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
         url.set_query(query);
@@ -234,27 +303,28 @@ impl Api {
         let answer = serde_json::from_slice(&body).ok();
         if status == StatusCode::UNAUTHORIZED {
             let why = "GitHub refused the sign-in (HTTP status 401)";
-            return Err(Error::TokenRefused(why.to_string()));
+            return Err(Error::TokenRefused(why.to_string()).into());
         }
         let status_is = format!("(HTTP status {})", status.as_u16());
         if status == StatusCode::TOO_MANY_REQUESTS
             || (status == StatusCode::FORBIDDEN && asked_too_often(&headers, answer.as_ref()))
         {
-            return Err(unreachable(&format!(
-                "GitHub was asked too often {status_is}"
-            )));
+            return Err(unreachable(&format!("GitHub was asked too often {status_is}")).into());
         }
         if status.is_server_error() {
-            return Err(unreachable(&format!("GitHub could not answer {status_is}")));
+            return Err(unreachable(&format!("GitHub could not answer {status_is}")).into());
+        }
+        if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            return Err(Unread::Refused(status));
         }
         if !status.is_success() {
             // A redirect among them, which is not followed.
-            let why = format!("GitHub turned down the request {status_is}");
-            return Err(Error::Other(why));
+            return Err(turned_down(status).into());
         }
         // As a network's own sign-in page is, or one cut short for its length.
         answer.ok_or_else(|| {
             unreachable("something other than GitHub answered, or gave no answer that can be read")
+                .into()
         })
     }
 }
@@ -284,6 +354,13 @@ fn repository(found: RepositoryAnswer) -> Result<Repository> {
 /// is instead.
 fn read<T: DeserializeOwned>(answer: impl Into<Value>) -> Result<T> {
     serde_json::from_value(answer.into()).map_err(|_| not_githubs())
+}
+
+fn turned_down(status: StatusCode) -> Error {
+    let status = status.as_u16();
+    Error::Other(format!(
+        "GitHub turned down the request (HTTP status {status})"
+    ))
 }
 
 fn not_githubs() -> Error {

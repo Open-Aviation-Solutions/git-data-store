@@ -4,12 +4,18 @@
 
 //! What a sign-in to GitHub reaches, asked of a made-up server on this machine.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
 
 use super::github::{server, Account, Api, Installation, Repository};
 use super::testing::*;
 use super::*;
 use crate::testing::thief;
+use crate::transport::{post_form, TEST_WAIT};
 
 fn api(fake: &Fake) -> Api {
     Api::at(&format!("http://127.0.0.1:{}", fake.port)).unwrap()
@@ -30,7 +36,11 @@ fn on(id: u64, login: &str) -> Value {
 /// A page of so many repositories in all.
 fn repositories(total: usize, names: &[&str]) -> Answer {
     let repository = |name: &&str| {
+        let id = name
+            .bytes()
+            .fold(0, |id, byte| id * 31 % 1_000_003 + u64::from(byte));
         json!({
+            "id": id,
             "full_name": name,
             "clone_url": format!("https://github.com/{name}.git"),
             "default_branch": "main",
@@ -48,8 +58,16 @@ fn installed(account: &str, names: &[&str]) -> Installation {
     Installation {
         account: Some(account.to_string()),
         suspended: false,
+        unreadable: false,
         repositories: names.iter().map(repository).collect(),
     }
+}
+
+/// A 403 with one more header.
+fn forbidden(header: &str) -> Answer {
+    raw(&format!(
+        "HTTP/1.1 403 Forbidden\r\n{header}\r\nContent-Length: 2\r\n\r\n{{}}"
+    ))
 }
 
 fn paths(fake: &Fake) -> Vec<String> {
@@ -150,17 +168,79 @@ fn a_suspended_installation_is_said_and_its_repositories_not_asked_for() {
     assert_eq!(fake.sent().len(), 3);
 }
 
+/// An organisation that lets in no sign-in without its own, or only some
+/// networks, or an installation removed since: the others are still found.
+#[test]
+fn an_installation_github_refuses_to_list_hides_no_other() {
+    let words = "{\"message\": \"hush-why\"}";
+    let refusals = || {
+        [
+            status(403, words),
+            forbidden("X-GitHub-SSO: required; url=https://example.test/hush-sso"),
+            status(404, words),
+        ]
+    };
+    for n in 0..refusals().len() {
+        let refusal = || refusals().into_iter().nth(n).unwrap();
+        let fake = Fake::start([
+            installations(3, &[on(7, "strict"), on(8, "part"), on(9, "amelia")]),
+            refusal(),
+            repositories(2, &["part/a"]),
+            refusal(),
+            repositories(1, &["amelia/my-flying"]),
+        ]);
+        let unreadable = |account| Installation {
+            unreadable: true,
+            ..installed(account, &[])
+        };
+        let expected = vec![
+            unreadable("strict"),
+            unreadable("part"),
+            installed("amelia", &["amelia/my-flying"]),
+        ];
+        assert_eq!(api(&fake).installations(&token()), Ok(expected), "{n}");
+
+        // Of the installations themselves, it leaves nothing to answer.
+        let error = api(&Fake::start([refusal()])).installations(&token());
+        assert!(matches!(error, Err(Error::Other(_))), "{n}: {error:?}");
+    }
+}
+
+/// What is about the token, or the asking, is not taken for one
+/// installation's.
+#[test]
+fn a_limit_as_an_installation_is_read_fails_the_call() {
+    for limit in [
+        status(429, ""),
+        forbidden("X-RateLimit-Remaining: 0"),
+        forbidden("Retry-After: 60"),
+        status(
+            403,
+            "{\"message\": \"You have exceeded a secondary rate limit\"}",
+        ),
+    ] {
+        let fake = Fake::start([installations(1, &[on(7, "amelia")]), limit]);
+        let found = api(&fake).installations(&token());
+        assert!(matches!(found, Err(Error::Unreachable(_))), "{found:?}");
+    }
+}
+
 /// Of installations and of repositories, and however short a page is.
 #[test]
 fn every_page_of_a_list_is_read() {
     let names: Vec<String> = (0..250).map(|n| format!("amelia/{n}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let reversed: Vec<&str> = names[..100].iter().rev().copied().collect();
     let fake = Fake::start([
         installations(2, &[on(7, "amelia")]),
         installations(2, &[on(8, "example-school")]),
+        installations(2, &[on(7, "amelia")]),
         repositories(250, &names[..100]),
         repositories(250, &names[100..190]),
         repositories(250, &names[190..]),
+        // Again, all but the last: the order within one says nothing.
+        repositories(250, &reversed),
+        repositories(250, &names[100..190]),
         repositories(1, &["example-school/records"]),
     ]);
     let found = api(&fake).installations(&token());
@@ -171,9 +251,10 @@ fn every_page_of_a_list_is_read() {
     assert_eq!(found, Ok(expected));
     let asked = paths(&fake);
     assert_eq!(asked[1], "/user/installations?per_page=100&page=2");
+    let pages = [1, 2, 3, 1, 2];
     assert_eq!(
-        asked[4],
-        "/user/installations/7/repositories?per_page=100&page=3"
+        asked[3..8],
+        pages.map(|n| format!("/user/installations/7/repositories?per_page=100&page={n}"))
     );
 }
 
@@ -201,6 +282,73 @@ fn a_part_of_a_list_is_never_answered_as_the_whole() {
         );
         assert_eq!(fake.sent().len(), 3, "{what}");
     }
+}
+
+/// One removed and one added as the list is read, of a, b, c, d and e in pages
+/// of two: there are as many as before, and as many come.
+#[test]
+fn a_list_that_changed_and_kept_its_length_is_not_answered() {
+    for (what, pages) in [
+        (
+            "b went from page 1, so c was passed over",
+            ["a b", "d e", "f", "a c", "d e"],
+        ),
+        (
+            "c went from page 2, so e was passed over",
+            ["a b", "c d", "f", "a b", "d e"],
+        ),
+        (
+            "one came first, so b came twice",
+            ["a b", "b c", "d", "f a", "b c"],
+        ),
+    ] {
+        let page = |names: &str| repositories(5, &names.split(' ').collect::<Vec<_>>());
+        let fake = Fake::start([installations(1, &[on(7, "amelia")])]);
+        for names in pages {
+            fake.answers(page(names));
+        }
+        let found = api(&fake).installations(&token());
+        assert!(
+            matches!(found, Err(Error::Unreachable(_))),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+/// An answer that takes longer than a wait, but never stops for as long, is
+/// read. One that stops is given up, and so is one to a sign-in, which is short.
+#[test]
+fn a_slow_answer_is_given_time() {
+    const WAIT: Duration = Duration::from_secs(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.read(&mut [0; 4096]);
+                let body = json!({ "login": "amelia", "id": 42 }).to_string();
+                let length = body.len();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes());
+                for part in body.as_bytes().chunks(length.div_ceil(6)) {
+                    // The second stops there.
+                    sleep(if n == 1 { 5 * WAIT } else { WAIT / 4 });
+                    let _ = stream.write_all(part);
+                }
+            });
+        }
+    });
+    TEST_WAIT.set(WAIT);
+    let api = Api::at(&url).unwrap();
+    let start = Instant::now();
+    assert_eq!(api.account(&token()).unwrap().login, "amelia");
+    assert!(start.elapsed() > WAIT, "too fast to show anything");
+
+    let stopped = api.account(&token());
+    assert!(matches!(stopped, Err(Error::Unreachable(_))), "{stopped:?}");
+    let form = post_form(&url.parse().unwrap(), &[]);
+    assert!(matches!(form, Err(Error::Unreachable(_))), "{form:?}");
 }
 
 /// Another caller's renewal ends the token as the list is read. What a host
@@ -241,16 +389,11 @@ fn a_token_renewed_part_way_is_refused_and_the_next_one_finds_it_all() {
 
 #[test]
 fn a_refusal_is_told_from_a_limit_and_from_a_failure() {
-    let limited = |header: &str| {
-        raw(&format!(
-            "HTTP/1.1 403 Forbidden\r\n{header}\r\nContent-Length: 2\r\n\r\n{{}}"
-        ))
-    };
     let asks = |answer| api(&Fake::start([answer])).account(&token()).unwrap_err();
     assert!(matches!(asks(status(401, "")), Error::TokenRefused(_)));
     for again_later in [
-        limited("X-RateLimit-Remaining: 0"),
-        limited("Retry-After: 60"),
+        forbidden("X-RateLimit-Remaining: 0"),
+        forbidden("Retry-After: 60"),
         status(
             403,
             "{\"message\": \"You have exceeded a secondary rate limit\"}",
@@ -264,7 +407,7 @@ fn a_refusal_is_told_from_a_limit_and_from_a_failure() {
         assert!(matches!(error, Error::Unreachable(_)), "{error:?}");
     }
     for other in [
-        limited("X-RateLimit-Remaining: 4999"),
+        forbidden("X-RateLimit-Remaining: 4999"),
         status(404, "{\"message\": \"Not Found\"}"),
         status(410, "{\"message\": \"That version is gone\"}"),
         says(json!({ "login": "amelia" })),
@@ -278,13 +421,13 @@ fn a_refusal_is_told_from_a_limit_and_from_a_failure() {
 #[test]
 fn an_answer_that_is_not_githubs_is_an_error() {
     let with = |url: &str| {
-        let repository = json!({ "full_name": "amelia/hush-", "clone_url": url });
+        let repository = json!({ "id": 1, "full_name": "amelia/hush-", "clone_url": url });
         says(json!({ "total_count": 1, "repositories": [repository] }))
     };
     for answer in [
         says(json!({ "repositories": [] })),
         says(json!({ "total_count": 0 })),
-        says(json!({ "total_count": 1, "repositories": [{ "full_name": "hush-" }] })),
+        says(json!({ "total_count": 1, "repositories": [{ "id": 1, "full_name": "hush-" }] })),
         with("http://example.test/hush-.git"),
         with("https://user:hush-password@example.test/a.git"),
         with("hush-not an address"),
@@ -327,11 +470,18 @@ fn no_failure_shows_the_token() {
             failure(),
         ]);
         let api = api(&fake);
-        for error in [
+        let mut errors = vec![
             api.account(&token()).unwrap_err(),
             api.installations(&token()).unwrap_err(),
-            api.installations(&token()).unwrap_err(),
-        ] {
+        ];
+        match api.installations(&token()) {
+            Ok(found) => {
+                assert!(found[0].unreadable, "answer {n}: {found:?}");
+                assert!(!format!("{found:?}").contains(SECRET), "{found:?}");
+            }
+            Err(error) => errors.push(error),
+        }
+        for error in errors {
             shows_no_secret(&format!("answer {n}"), &SignInError::OutOfReach(error));
         }
         assert_eq!(fake.sent().len(), 4);

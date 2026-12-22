@@ -257,7 +257,7 @@ page's release was tested with, so that cargo has one choice for each crate
   good now, renewed once and kept by the host's own `Keep` before it is handed out
   (git-data-store#61, designed there); and `sign_in::github`, GitHub's addresses, and what a
   sign-in reaches there (the account, and each installation of the application's App with its
-  repositories), as data (git-data-store#62). Nothing breaks: without the feature the crate is
+  repositories, or that it is suspended or could not be read), as data (git-data-store#62). Nothing breaks: without the feature the crate is
   0.9.0's, with the same dependencies, and nothing stored changed.
 
 ## Releasing
