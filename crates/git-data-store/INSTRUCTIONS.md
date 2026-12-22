@@ -873,9 +873,10 @@ and `not_sent` says why).
     (`an_answer_stands_over_a_record_moved`,
     `a_save_of_another_record_is_carried_out_though_every_file_moved`). A file's name may be shared
     by records in directories of their own, and likeness, as git tells a rename, takes a record
-    made from another (a renewal) for it. With no `id`, the file tells: one gone and one made in one commit are
-    a deletion and a new record, each compared whole; and a file that has come since the answer,
-    where the answer's has gone, is taken for it. Both ask more than they need to, never less
+    made from another (a renewal) for it. With no `id`, the file tells: one gone and one made in
+    one commit are a deletion and a new record, each compared whole; and a file that has come
+    since the answer, where the answer's has gone, is taken for it. Both ask more than they need
+    to, and less only of a deletion (below)
     (`a_change_is_compared_by_field_and_by_record`). So an application whose records move is to
     keep an `id` in them.
   - **It holds over later replays and a restart**, as it is noted in the file. Dropped, or saved
@@ -885,20 +886,29 @@ and `not_sent` says why).
   - **The question** is the application's own, asked of its `Replay` with no base (`was` none),
     as with its real one it fits: so each field that differs is named with `was_unknown`, one that
     others changed since it was read among them. Where it does not answer a `Clash` naming the
-    file of a record that would be changed so, the store's own names that file alone (`the_store_asks_where_the_application_does_not`). An application
-    that asks its rules again for why a save is in question, as after a restart, is to do the same
-    where they would keep it.
+    file of a record that would be changed so, the store's own names that file alone
+    (`the_store_asks_where_the_application_does_not`). An application that asks its rules again
+    for why a save is in question, as after a restart, is to do the same where they would keep it.
   - **A save made in place of one waiting is the person's word on it**, so it is kept over an
     earlier answer at once, and not asked about for that: whether the store had asked, for the
     answer's sake, or the application, for a reason of its own
     (`a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once`).
-  - **Known, and left.** A field the answer states at a value already there, which the save
-    answered had not changed, is not one the answer wrote, so a save waiting may still change it
-    unasked. After a `replace`, where the answer's commit is not here, what it wrote can't be told,
-    and any change by a save it is noted on is asked about; what the save answered wrote is left
-    out where only its commits are not here. Where the application asks about a save waiting for a reason of
-    its own (a caution, a clash of other fields), the person is not told that it would also change
-    their earlier answer. They still have to confirm it, and both values stay in the history.
+  - **Known, and left.** In each, both values stay in the history.
+    - A person's answer gives a field the value it has already, and the save it answers had not
+      changed that field. It is not one the answer wrote, so a save waiting may still change it.
+      They are not asked.
+    - The application asks a person about a save waiting for a reason of its own (a caution, a
+      clash of other fields). They are not told that it would also change their earlier answer.
+      They still have to confirm it.
+    - A person answers over a save on the branch, then drops, or answers in its turn, a save
+      written after it (`after` still names that one). Built again, the older save is asked about
+      though it needn't be, and the answer may be too.
+    - A person corrects a record that has no `id`, so that it moves to another file, and then
+      deletes it. Once they answer the correction, the deletion is carried out, and they are not
+      asked, as the record counts as one the correction made. Neither application has such records.
+    - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a
+      person is asked about any change by a save it is noted on. Where only the commits of the save
+      answered are not here, what those changed is left out.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

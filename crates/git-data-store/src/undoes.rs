@@ -12,7 +12,7 @@
 //! directories of their own, and records that are not one may be alike in all
 //! else (a renewal). Where there is no `id` to tell by, the file tells, and one
 //! gone and one made are a deletion and a new record, each compared whole,
-//! which asks more and never less.
+//! which asks more, and less only of a deletion of one so made (`made`).
 
 use std::collections::BTreeMap;
 
