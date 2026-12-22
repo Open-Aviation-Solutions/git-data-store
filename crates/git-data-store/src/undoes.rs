@@ -6,6 +6,12 @@
 //! answer wrote (git-data-store#69): what the answer's commit changed, against
 //! what the save would, field by field as `three_way` compares, in the stored
 //! files. A file that is not JSON is one value, as a list is.
+//!
+//! A record moved to another file is told by its `id`, a field of its JSON,
+//! alone. A file's name may be shared by records in directories of their own,
+//! and records that are not one may be alike in all else (a renewal). Where
+//! there is no `id` to tell by, a file gone and one made are a deletion and a
+//! new record, each compared whole, which asks more and never less.
 
 use std::collections::BTreeMap;
 
@@ -81,14 +87,14 @@ pub(crate) fn undoes(
         let made = made(repo, answer)?;
         let mut by_this = Vec::new();
         for (n, change) in asked.iter().enumerate() {
-            if change.now.is_none() && made.contains(&change.paths[0]) {
+            if change.now.is_none() && made.iter().any(|made| made.is_of(change)) {
                 continue;
             }
             for written in &wrote {
                 if !same_record(repo, change, written, left_at, tip)? {
                     continue;
                 }
-                let left = at(repo, left_at, written.left())?;
+                let left = left(repo, written, &wrote, left_at)?;
                 for field in overlap(change, written) {
                     if settled
                         .iter()
@@ -122,19 +128,17 @@ pub(crate) fn settles(repo: &Repository, commit: &String, wrote: &[String]) -> R
     let commit = std::slice::from_ref(commit);
     let (one, other) = (settled_by(repo, commit)?, settled_by(repo, wrote)?);
     let mut pairs = one.iter().flat_map(|a| other.iter().map(move |b| (a, b)));
-    Ok(pairs.any(|(a, b)| {
-        a.paths.iter().any(|path| b.paths.contains(path)) && !overlap(a, b).is_empty()
-    }))
+    Ok(pairs.any(|(a, b)| a.is_of(b) && !overlap(a, b).is_empty()))
 }
 
-/// The files of the records that the save answered had made, by its first
+/// The records that the save answered had made, by its first
 /// commit, or that of the first save where answers were answered in turn.
 /// None where that commit is not here.
-fn made(repo: &Repository, answer: &Answer) -> Result<Vec<String>> {
+fn made(repo: &Repository, answer: &Answer) -> Result<Vec<Change>> {
     let first = answer.wrote.first().filter(|first| **first != answer.at);
     let first = settled_by(repo, first.map_or(&[], std::slice::from_ref))?;
-    let made = first.iter().filter(|change| change.was.is_none());
-    Ok(made.map(|change| change.left().to_string()).collect())
+    let made = first.into_iter().filter(|change| change.was.is_none());
+    Ok(made.collect())
 }
 
 /// What these commits changed, but for those not here.
@@ -149,8 +153,9 @@ fn settled_by(repo: &Repository, commits: &[String]) -> Result<Vec<Change>> {
 }
 
 /// Whether a save's change and an answer's are of one record: they share a
-/// file; or the answer's is no longer where the answer left it, and the
-/// save's has come since, so that it may have been moved there.
+/// file; or the answer's is no longer where the answer left it, and the two
+/// have one `id`. Where either has none, the save's may be the answer's moved
+/// if its file has come since, and is taken for it.
 fn same_record(
     repo: &Repository,
     change: &Change,
@@ -158,13 +163,34 @@ fn same_record(
     commit: ObjectId,
     tip: ObjectId,
 ) -> Result<bool> {
-    if change.paths.iter().any(|path| written.paths.contains(path)) {
+    if change.shares_a_file(written) {
         return Ok(true);
     }
-    Ok(written.now.is_some()
-        && change.was.is_some()
-        && file_at(repo, tip, written.left())?.is_none()
-        && file_at(repo, commit, &change.paths[0])?.is_none())
+    if file_at(repo, tip, written.left())?.is_some() {
+        return Ok(false);
+    }
+    match (change.id(), written.id()) {
+        (Some(one), Some(other)) => Ok(one == other),
+        _ => Ok(change.was.is_some() && file_at(repo, commit, &change.paths[0])?.is_none()),
+    }
+}
+
+/// A record as an answer left it, at `commit`: where a commit it settled left
+/// it, or where another of those, `wrote`, moved it. None where it is not
+/// there.
+fn left(
+    repo: &Repository,
+    written: &Change,
+    wrote: &[Change],
+    commit: ObjectId,
+) -> Result<Option<Value>> {
+    let others = wrote.iter().rev().filter(|other| other.is_of(written));
+    for change in std::iter::once(written).chain(others) {
+        if let Some(record) = at(repo, commit, change.left())? {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
 }
 
 /// Each field both changes are of, or, where one is within the other, the one
@@ -201,6 +227,20 @@ impl Change {
         fields.into_iter().map(|clash| clash.field).collect()
     }
 
+    /// The record's `id`, if it is JSON with one.
+    fn id(&self) -> Option<&Value> {
+        id(&self.was).or(id(&self.now))
+    }
+
+    fn shares_a_file(&self, other: &Change) -> bool {
+        self.paths.iter().any(|path| other.paths.contains(path))
+    }
+
+    /// Whether two changes are of one record, by its file or its `id`.
+    fn is_of(&self, other: &Change) -> bool {
+        self.shares_a_file(other) || (self.id().is_some() && self.id() == other.id())
+    }
+
     /// The file it left the record in, or deleted.
     fn left(&self) -> &str {
         &self.paths[self.paths.len() - 1]
@@ -214,37 +254,47 @@ impl Change {
     }
 }
 
+fn id(record: &Option<Value>) -> Option<&Value> {
+    let id = record.as_ref()?.get("id");
+    id.filter(|id| id.is_string() || id.is_number())
+}
+
 /// The files changed, each as it was and as it is, by record: one made as
-/// another goes is that one moved, where they have a field alike.
+/// another with its `id` goes is that one moved. Where several have one `id`,
+/// those most alike are paired first.
 fn changes(files: Vec<File>) -> Vec<Change> {
-    let (mut gone, others): (Vec<_>, Vec<_>) =
-        files.into_iter().partition(|(_, _, now)| now.is_none());
-    let mut changes = Vec::new();
-    for (path, was, now) in others {
-        let from = (0..gone.len())
-            .filter(|_| was.is_none())
-            .map(|at| (alike(&gone[at].1, &now), at))
-            .filter(|(alike, _)| *alike > 0)
-            .max();
-        changes.push(match from {
-            Some((_, at)) => {
-                let (from, was, _) = gone.remove(at);
-                let paths = vec![from, path];
-                Change { paths, was, now }
+    let mut changes: Vec<_> = files.into_iter().map(Some).collect();
+    let mut pairs = Vec::new();
+    for (from, gone) in changes.iter().enumerate() {
+        for (to, made) in changes.iter().enumerate() {
+            if let (Some((_, was, None)), Some((_, None, now))) = (gone, made) {
+                if id(was).is_some() && id(was) == id(now) {
+                    pairs.push((alike(was, now), from, to));
+                }
             }
-            None => Change {
-                paths: vec![path],
-                was,
-                now,
-            },
-        });
+        }
     }
-    changes.extend(gone.into_iter().map(|(path, was, now)| Change {
-        paths: vec![path],
-        was,
-        now,
-    }));
-    changes
+    pairs.sort_by_key(|(alike, ..)| std::cmp::Reverse(*alike));
+    let mut moved = Vec::new();
+    for (_, from, to) in pairs {
+        if changes[from].is_some() && changes[to].is_some() {
+            let (gone, made) = (changes[from].take(), changes[to].take());
+            if let (Some((from, was, _)), Some((to, _, now))) = (gone, made) {
+                let paths = vec![from, to];
+                moved.push(Change { paths, was, now });
+            }
+        }
+    }
+    let others = changes
+        .into_iter()
+        .flatten()
+        .map(|(path, was, now)| Change {
+            paths: vec![path],
+            was,
+            now,
+        });
+    moved.extend(others);
+    moved
 }
 
 /// How many fields two records have alike.

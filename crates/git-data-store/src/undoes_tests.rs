@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
 
 use crate::repository::Repository;
-use crate::testing::{git, stopped_at, writes, Server, MAY_WRITE};
+use crate::testing::{feed_git, git, stopped_at, writes, Server, MAY_WRITE};
 use crate::undoes::undoes;
 use crate::waiting::Answer;
 use crate::{
@@ -502,6 +502,36 @@ fn a_save_made_after_the_answer_is_not_asked_about() {
     }
 }
 
+/// Move a directory on the server's branch, as another device would.
+fn move_all(repo: &std::path::Path, from: &str, to: &str) {
+    let commit = format!(
+        "commit refs/heads/main\ncommitter E <e@example.invalid> 1765800000 +0000\n\
+         data 5\nMoved\nfrom refs/heads/main^0\nR {from} {to}\n"
+    );
+    feed_git(repo, &["fast-import", "--quiet"], commit.as_bytes());
+}
+
+/// Every record moved to another directory by another device since the
+/// answer: a save of another record, waiting, is told from the answer's by
+/// its id, and is carried out.
+#[test]
+fn a_save_of_another_record_is_carried_out_though_every_file_moved() {
+    let two = Two::new();
+    two.save(None, &record("Mine", 1));
+    two.save(None, &record_of("r2", "Other", 1));
+    two.theirs(&record("Theirs", 1));
+    two.theirs(&record_of("r2", "Other", 1));
+    let first = one(two.send());
+    two.answer(None, &first, &record("Mine", 1));
+    assert_eq!(two.waiting(), 2, "r2's is there already, and is held");
+    two.theirs(&record_of("r2", "As logged", 1));
+    move_all(&two.server.repo(), "logs", "logs/moved");
+    assert!(two.send().is_empty());
+    let (path, r2) = read(&two.store().files(), "r2").unwrap();
+    assert_eq!(path, "logs/moved/2025-03-01--r2.json");
+    assert_eq!(r2, record_of("r2", "Other", 1));
+}
+
 /// Two saves held, the second read over the first: each is asked about, and
 /// each can be dropped, saved again as it was, or changed, which ends it.
 #[test]
@@ -685,6 +715,7 @@ fn a_change_is_compared_by_field_and_by_record() {
         &work,
         &[
             ("a.json", r#"{"id":1,"x":1,"y":{"p":1,"q":1}}"#),
+            ("in/n.json", r#"{"x":1,"y":1}"#),
             ("n.json", r#"{"x":1,"y":1}"#),
             ("t.txt", "one\ntwo"),
         ],
@@ -694,9 +725,12 @@ fn a_change_is_compared_by_field_and_by_record() {
         &[
             ("a.json", r#"{"id":1,"x":1,"y":{"p":2,"q":1}}"#),
             ("n.json", r#"{"x":1,"y":2}"#),
+            ("in/n.json", r#"{"x":1,"y":2}"#),
             ("t.txt", "one\n2"),
         ],
     );
+    move_all(&work, "in", "out");
+    let moved = git(&work, &["rev-parse", "main"]);
     crate::testing::refresh(&store).unwrap();
     let copy = std::fs::read_dir(root.path())
         .unwrap()
@@ -707,7 +741,7 @@ fn a_change_is_compared_by_field_and_by_record() {
         .unwrap();
     let repo = Repository::open(&copy).unwrap();
     let tip = commit_id(&answer).unwrap();
-    let found = |commit: &str, files: &[(&str, &str)], deletes: &[&str]| {
+    let found_at = |tip, commit: &str, files: &[(&str, &str)], deletes: &[&str]| {
         let changeset = Changeset {
             deletes: deletes.iter().map(|path| path.to_string()).collect(),
             ..writes(files)
@@ -720,6 +754,7 @@ fn a_change_is_compared_by_field_and_by_record() {
         let undone = undoes(&repo, &[&answer], &changeset, tip).unwrap();
         undone.first().map(|undone| undone.paths[0].clone())
     };
+    let found = |commit: &str, files: &[_], deletes: &[_]| found_at(tip, commit, files, deletes);
     let a = Some("a.json".to_string());
     let other_field = r#"{"id":1,"x":2,"y":{"p":2,"q":3}}"#;
     let same_field = r#"{"id":1,"x":1,"y":{"p":3,"q":1}}"#;
@@ -736,5 +771,31 @@ fn a_change_is_compared_by_field_and_by_record() {
         Some("t.txt".to_string())
     );
     assert_eq!(found(&answer, &[], &["a.json"]), a);
+    // Its record deleted as another like it is made (a renewal), beside its
+    // own moved or not; and where no id tells whether it was moved, deleted.
+    let like = ("b.json", r#"{"id":2,"x":1,"y":{"p":2,"q":1}}"#);
+    assert_eq!(found(&answer, &[like], &["a.json"]), a);
+    assert_eq!(
+        found(&answer, &[like, ("c.json", same_field)], &["a.json"]),
+        a
+    );
+    assert_eq!(
+        found(&answer, &[like, ("c.json", other_field)], &["a.json"]),
+        None
+    );
+    let no_id = ("m.json", r#"{"x":2,"y":2}"#);
+    assert_eq!(
+        found(&answer, &[no_id], &["n.json"]),
+        Some("n.json".to_string())
+    );
     assert_eq!(found(&"0".repeat(40), &[("a.json", other_field)], &[]), a);
+
+    // Moved by another's commit since, with no id to tell which it was: it
+    // may be the answer's, and is taken for it.
+    let moved = commit_id(&moved).unwrap();
+    let with_none = ("out/n.json", r#"{"x":1,"y":3}"#);
+    assert_eq!(
+        found_at(moved, &answer, &[with_none], &[]),
+        Some("out/n.json".to_string())
+    );
 }
