@@ -782,6 +782,9 @@ fn a_change_is_compared_by_field_and_by_record() {
             ("t.txt", "one\n2"),
         ],
     );
+    move_all(&work, "a.json", "z.json");
+    let like = r#"{"id":2,"x":1,"y":{"p":2,"q":1}}"#;
+    let taken = Server::change(&work, &[("a.json", like)]);
     move_all(&work, "in", "out");
     let moved = git(&work, &["rev-parse", "main"]);
     crate::testing::refresh(&store).unwrap();
@@ -826,7 +829,7 @@ fn a_change_is_compared_by_field_and_by_record() {
     assert_eq!(found(&answer, &[], &["a.json"]), a);
     // Its record deleted as another like it is made (a renewal), beside its
     // own moved or not; and where no id tells whether it was moved, deleted.
-    let like = ("b.json", r#"{"id":2,"x":1,"y":{"p":2,"q":1}}"#);
+    let like = ("b.json", like);
     assert_eq!(found(&answer, &[like], &["a.json"]), a);
     assert_eq!(
         found(&answer, &[like, ("c.json", same_field)], &["a.json"]),
@@ -850,5 +853,18 @@ fn a_change_is_compared_by_field_and_by_record() {
     assert_eq!(
         found_at(moved, &answer, &[with_none], &[]),
         Some("out/n.json".to_string())
+    );
+
+    // Another record at the path the answer's was in, which has moved: the
+    // ids tell them apart, and not the paths.
+    let taken = commit_id(&taken).unwrap();
+    let another = r#"{"id":2,"x":1,"y":{"p":3,"q":1}}"#;
+    let found = |files: &[_]| found_at(taken, &answer, files, &[]);
+    assert_eq!(
+        (
+            found(&[("z.json", same_field)]),
+            found(&[("a.json", another)])
+        ),
+        (Some("z.json".to_string()), None)
     );
 }

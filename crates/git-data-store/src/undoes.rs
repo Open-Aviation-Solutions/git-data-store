@@ -7,11 +7,12 @@
 //! what the save would, field by field as `three_way` compares, in the stored
 //! files. A file that is not JSON is one value, as a list is.
 //!
-//! A record moved to another file is told by its `id`, a field of its JSON,
-//! alone. A file's name may be shared by records in directories of their own,
-//! and records that are not one may be alike in all else (a renewal). Where
-//! there is no `id` to tell by, a file gone and one made are a deletion and a
-//! new record, each compared whole, which asks more and never less.
+//! Two records are one where they have one `id`, a field of their JSON,
+//! whatever files they are in. A file's name may be shared by records in
+//! directories of their own, and records that are not one may be alike in all
+//! else (a renewal). Where there is no `id` to tell by, the file tells, and one
+//! gone and one made are a deletion and a new record, each compared whole,
+//! which asks more and never less.
 
 use std::collections::BTreeMap;
 
@@ -138,10 +139,10 @@ fn settled_by(repo: &Repository, commits: &[String]) -> Result<Vec<Change>> {
     Ok(all)
 }
 
-/// Whether a save's change and an answer's are of one record: they share a
-/// file; or the answer's is no longer where the answer left it, and the two
-/// have one `id`. Where either has none, the save's may be the answer's moved
-/// if its file has come since, and is taken for it.
+/// Whether a save's change and an answer's are of one record (`is_of`). Where
+/// either has no `id`, the save's may also be the answer's moved, if that is
+/// no longer where the answer left it and the save's file has come since, and
+/// is taken for it.
 fn same_record(
     repo: &Repository,
     change: &Change,
@@ -149,16 +150,14 @@ fn same_record(
     commit: ObjectId,
     tip: ObjectId,
 ) -> Result<bool> {
-    if change.shares_a_file(written) {
+    if change.is_of(written) {
         return Ok(true);
     }
-    if file_at(repo, tip, written.left())?.is_some() {
+    let told = !change.ids().is_empty() && !written.ids().is_empty();
+    if told || file_at(repo, tip, written.left())?.is_some() {
         return Ok(false);
     }
-    match (change.id(), written.id()) {
-        (Some(one), Some(other)) => Ok(one == other),
-        _ => Ok(change.was.is_some() && file_at(repo, commit, &change.paths[0])?.is_none()),
-    }
+    Ok(change.was.is_some() && file_at(repo, commit, &change.paths[0])?.is_none())
 }
 
 /// A record as an answer left it, at `commit`: where a commit it settled left
@@ -213,18 +212,20 @@ impl Change {
         fields.into_iter().map(|clash| clash.field).collect()
     }
 
-    /// The record's `id`, if it is JSON with one.
-    fn id(&self) -> Option<&Value> {
-        id(&self.was).or(id(&self.now))
+    /// The record's `id`, if it is JSON with one: two, where another record
+    /// was written over it.
+    fn ids(&self) -> Vec<&Value> {
+        [&self.was, &self.now].into_iter().filter_map(id).collect()
     }
 
-    fn shares_a_file(&self, other: &Change) -> bool {
-        self.paths.iter().any(|path| other.paths.contains(path))
-    }
-
-    /// Whether two changes are of one record, by its file or its `id`.
+    /// Whether two changes are of one record: by its `id` alone, or by its
+    /// file where either has none.
     fn is_of(&self, other: &Change) -> bool {
-        self.shares_a_file(other) || (self.id().is_some() && self.id() == other.id())
+        let (ids, others) = (self.ids(), other.ids());
+        if ids.is_empty() || others.is_empty() {
+            return self.paths.iter().any(|path| other.paths.contains(path));
+        }
+        ids.iter().any(|id| others.contains(id))
     }
 
     /// The file it left the record in, or deleted.

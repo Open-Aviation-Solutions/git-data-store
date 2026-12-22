@@ -868,11 +868,12 @@ and `not_sent` says why).
   - **Of several answers, the last to write a field stands** (`a_later_answer_stands_over_an_earlier`).
     An answer answered in its turn is noted no more, the new one taking its place; nor is one
     dropped (`an_answer_dropped_no_longer_stands`).
-  - **A record moved to another file is told by its `id`**, a field of its JSON, and by nothing
-    else (`an_answer_stands_over_a_record_moved`,
+  - **A record is told by its `id`**, a field of its JSON, and by nothing else where both have
+    one: moved to another file it is the same, and another at its path is not
+    (`an_answer_stands_over_a_record_moved`,
     `a_save_of_another_record_is_carried_out_though_every_file_moved`). A file's name may be shared
     by records in directories of their own, and likeness, as git tells a rename, takes a record
-    made from another (a renewal) for it. With no `id`, a file gone and one made in one commit are
+    made from another (a renewal) for it. With no `id`, the file tells: one gone and one made in one commit are
     a deletion and a new record, each compared whole; and a file that has come since the answer,
     where the answer's has gone, is taken for it. Both ask more than they need to, never less
     (`a_change_is_compared_by_field_and_by_record`). So an application whose records move is to
