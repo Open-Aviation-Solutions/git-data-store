@@ -18,8 +18,13 @@
 //!
 //! As the store's, every call waits for the disk or the network, and can be
 //! made from any thread, and from within tokio.
+//!
+//! What is GitHub's own is apart, in [`github`].
 
 mod flow;
+pub mod github;
+#[cfg(test)]
+mod github_tests;
 #[cfg(test)]
 mod renewal_tests;
 #[cfg(test)]

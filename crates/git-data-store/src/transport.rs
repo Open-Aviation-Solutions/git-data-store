@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use futures_util::stream;
+#[cfg(feature = "sign-in")]
+use reqwest::header::HeaderMap;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use reqwest::{Body, Client, Method, RequestBuilder, Response, StatusCode, Url};
@@ -178,6 +180,10 @@ pub(crate) fn checked(url: &str, what: &str) -> Result<Url> {
 #[cfg(feature = "sign-in")]
 const FORM_ANSWER: usize = 64 * 1024;
 
+/// And to `get`: a hundred repositories, each of several KB, are under 1 MB.
+#[cfg(feature = "sign-in")]
+const API_ANSWER: usize = 4 * 1024 * 1024;
+
 /// POST a form to an address that was `checked`, for the sign-in, and answer
 /// the status with the body. No redirect is followed, not even within the
 /// server: the form holds a code or a token, and one that is good once may be
@@ -190,6 +196,7 @@ pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode,
         .post(url.clone())
         .header(ACCEPT, "application/json")
         .form(form);
+    // Within one wait, all of it: an answer is short.
     wait_for(async move {
         let mut answer = request.send().await?;
         let mut body = Vec::new();
@@ -204,6 +211,39 @@ pub(crate) fn post_form(url: &Url, form: &[(&str, &str)]) -> Result<(StatusCode,
         Ok::<_, reqwest::Error>((answer.status(), body))
     })?
     .map_err(raise_from)
+}
+
+/// GET what a server's own API has at an address that was `checked`, with a
+/// token, and answer the status, the headers and the body. No redirect is
+/// followed here either. As with git's answers, each wait for more of it is
+/// limited and not the whole; how much is read is, too. An answer longer than
+/// that is none of the API's, and its body is answered as empty.
+#[cfg(feature = "sign-in")]
+pub(crate) fn get(
+    url: &Url,
+    token: &str,
+    headers: &[(&str, &str)],
+) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
+    let client = client(url, Policy::none()).map_err(raise_from)?;
+    let request = client.get(url.clone()).bearer_auth(token);
+    let with = |request: RequestBuilder, &(name, value): &(&str, &str)| request.header(name, value);
+    let request = headers.iter().fold(request, with);
+    let mut answer = wait_for(request.send())?.map_err(raise_from)?;
+    let (status, headers) = (answer.status(), answer.headers().clone());
+    let mut body = Vec::new();
+    loop {
+        let (part, rest) = wait_for(async move { (answer.chunk().await, answer) })?;
+        let Some(part) = part.map_err(raise_from)? else {
+            break;
+        };
+        body.extend_from_slice(&part);
+        if body.len() > API_ANSWER {
+            body.clear();
+            break;
+        }
+        answer = rest;
+    }
+    Ok((status, headers, body))
 }
 
 fn is_this_machine(url: &Url) -> bool {

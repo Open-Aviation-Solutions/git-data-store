@@ -142,6 +142,7 @@ pub struct Fake {
     pub port: u16,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     sent: Arc<Mutex<Vec<(String, Form)>>>,
+    heads: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -152,14 +153,18 @@ impl Fake {
             port: listener.local_addr().unwrap().port(),
             answers: Arc::new(Mutex::new(answers.into_iter().collect())),
             sent: Arc::default(),
+            heads: Arc::default(),
         };
         let (answers, sent) = (server.answers.clone(), server.sent.clone());
+        let heads = server.heads.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (answers, sent) = (answers.clone(), sent.clone());
+                let heads = heads.clone();
                 // One of its own, so that an answer's `first` may ask too.
                 thread::spawn(move || {
-                    let request = read(&stream);
+                    let (head, request) = read(&stream);
+                    heads.lock().unwrap().push(head);
                     sent.lock().unwrap().push(request);
                     let answer = answers.lock().unwrap().pop_front();
                     let mut answer =
@@ -183,6 +188,11 @@ impl Fake {
         self.sent.lock().unwrap().clone()
     }
 
+    /// Each request's first line and headers, in lower case.
+    pub fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
+    }
+
     pub fn server(&self) -> SignInServer {
         let at = |path| format!("http://127.0.0.1:{}{path}", self.port);
         SignInServer::new("client", &at("/code"), &at("/token")).unwrap()
@@ -196,14 +206,15 @@ impl Fake {
     }
 }
 
-fn read(stream: &TcpStream) -> (String, Form) {
+fn read(stream: &TcpStream) -> (String, (String, Form)) {
     let mut lines = BufReader::new(stream);
-    let (mut path, mut length) = (String::new(), 0);
+    let (mut head, mut path, mut length) = (String::new(), String::new(), 0);
     loop {
         let mut line = String::new();
         if lines.read_line(&mut line).unwrap_or(0) <= 2 {
             break;
         }
+        head += &line.to_lowercase();
         if path.is_empty() {
             path = line.split(' ').nth(1).unwrap_or_default().to_string();
         } else if let Some(count) = line.to_lowercase().strip_prefix("content-length:") {
@@ -214,7 +225,7 @@ fn read(stream: &TcpStream) -> (String, Form) {
     lines.read_exact(&mut body).unwrap();
     let query = format!("http://form/?{}", String::from_utf8(body).unwrap());
     let query = reqwest::Url::parse(&query).unwrap();
-    (path, query.query_pairs().into_owned().collect())
+    (head, (path, query.query_pairs().into_owned().collect()))
 }
 
 /// A clock that moves only when it is paused on or set, and notes each pause.
