@@ -89,10 +89,14 @@ pub struct Kept {
 /// makes none of those calls on it. Only `DeviceCode::stop` never waits for the
 /// keep.
 pub trait Keep: Send + Sync {
-    /// What is kept, or none; none too for what can't be read as a sign-in.
+    /// What is kept, or none; none too for what can't be read as a sign-in,
+    /// but not where the keep can't be reached for now: that is `NotKept`, and
+    /// ends nothing.
     fn load(&self) -> std::result::Result<Option<Kept>, NotKept>;
     /// Keep this in place of what is kept, whole or not at all, and answer
-    /// once it would outlast the application being killed.
+    /// once it would outlast the application being killed. Renewed tokens that
+    /// it fails to keep are held in memory, and it is asked again at the next
+    /// use of the sign-in.
     fn save(&self, kept: &Kept) -> std::result::Result<(), NotKept>;
     /// Forget what is kept. Done already where nothing is.
     fn clear(&self) -> std::result::Result<(), NotKept>;
@@ -134,7 +138,9 @@ pub enum SignInError {
     /// nobody was signed in by it.
     Stopped,
     /// The server refused the application or its request, by the standard's
-    /// error code (or GitHub's), where it is one known here.
+    /// error code (or GitHub's), where it is one known here. A sign-in kept
+    /// stands, and a corrected release renews it; where it goes on, the host
+    /// may still have the person sign in again, which replaces it.
     Refused(&'static str),
     /// There is no sign-in here to give a token: none was made, or it is over,
     /// and the person signs in again.
@@ -144,12 +150,19 @@ pub enum SignInError {
     /// The sign-in kept is no longer the one asked with: another was made
     /// meanwhile, here or in another process. Ask again with `SignIn::token`'s.
     Changed,
-    /// The host's keep failed. Where that was in keeping new tokens or
-    /// forgetting (and not in noting a repository or an account), nobody is
-    /// signed in as far as this `SignIn` goes, whatever the keep holds; a
+    /// The host's keep failed to keep a new sign-in, or to forget one that is
+    /// over. Nobody is signed in as far as this `SignIn` goes, whatever the
+    /// keep holds: the person signs in again, if they were not signing out. A
     /// host whose keep may still hold a sign-in notes that beside it, so as
     /// not to load it once it starts again.
     NotKept,
+    /// The host's keep could not be read just now, or would not keep renewed
+    /// tokens yet, or a repository or an account. Whoever was signed in still
+    /// is: the host asks the same again later, and neither says that they are
+    /// signed out nor has them sign in. Renewed tokens are held in memory
+    /// meanwhile, and given to nobody; they are lost if the application ends
+    /// before they are kept.
+    NotNow,
     /// The server was not reached, or what answered was not it deciding
     /// anything, as the store says it of a save: `Error::Unreachable` or
     /// `Error::Certificate`. The same may be asked again.
@@ -203,6 +216,7 @@ impl fmt::Display for SignInError {
             }
             SignInError::Changed => f.write_str("the sign-in kept here has changed"),
             SignInError::NotKept => f.write_str("the sign-in could not be kept here"),
+            SignInError::NotNow => f.write_str("the sign-in could not be read or kept just now"),
             SignInError::OutOfReach(why) => why.fmt(f),
             SignInError::Other(why) => f.write_str(why),
         }
@@ -210,12 +224,6 @@ impl fmt::Display for SignInError {
 }
 
 impl std::error::Error for SignInError {}
-
-impl From<NotKept> for SignInError {
-    fn from(_: NotKept) -> Self {
-        SignInError::NotKept
-    }
-}
 
 /// Who is signed in, as a page may be told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,8 +362,9 @@ pub struct SignIn {
 
 #[derive(Default)]
 struct Keeping {
-    /// Whether the keep failed to keep or forget a sign-in: what it holds is
-    /// not used until it keeps another.
+    /// Whether the keep failed to forget a sign-in that is over, or to keep a
+    /// new one: what it holds is not used until it keeps another. Renewed
+    /// tokens not kept are no such failure (`unsettled`).
     failed: bool,
     /// How often the person has signed out: a wait begun before the last is
     /// over.
@@ -365,7 +374,7 @@ struct Keeping {
     /// The last of them, for those who waited for it.
     last: Option<Renewal>,
     /// What the server gave for a refresh token, and is not kept yet: only
-    /// until the keep can next be read.
+    /// until the keep can next be read and written (`SignIn::load`).
     unsettled: Option<(Token, Tokens)>,
     /// The token the server refused, as the host said.
     refused: Option<Token>,
@@ -514,8 +523,9 @@ impl SignIn {
     }
 
     /// Who is signed in, or none. The sign-in may yet turn out to have ended.
+    /// `NotNow` is not none: it is not known just now, or not kept yet.
     pub fn signed_in(&self) -> Result<Option<SignedIn>> {
-        let kept = self.load(&lock(&self.keeping))?;
+        let kept = self.load(&mut lock(&self.keeping))?;
         Ok(kept.map(|kept| SignedIn {
             repository: kept.repository,
             account: kept.account,
@@ -531,10 +541,9 @@ impl SignIn {
     /// using can be refused in the middle of its call. The way on from any
     /// refusal is `refused`, and then to ask here again.
     ///
-    /// `Ended` and `NotKept` are for the person to sign in again; but
-    /// `NotKept` where the keep only failed to load ends nothing. With
-    /// `OutOfReach`, `Refused` or `Other` the sign-in stands, and the next to
-    /// ask tries again.
+    /// `Ended` and `NotKept` are for the person to sign in again. With
+    /// `NotNow`, `OutOfReach`, `Refused` or `Other` the sign-in stands, and
+    /// the next to ask tries again.
     pub fn token(&self) -> Result<Token> {
         Ok(self.good()?.access_token)
     }
@@ -550,7 +559,7 @@ impl SignIn {
             let found = kept.repository.as_deref();
             found.is_some_and(|found| same_repository(found, repository))
         };
-        let kept = self.load(&lock(&self.keeping))?;
+        let kept = self.load(&mut lock(&self.keeping))?;
         if !kept.as_ref().is_some_and(is_for_it) {
             return Err(SignInError::NotForRepository);
         }
@@ -565,11 +574,16 @@ impl SignIn {
     /// kept. The host then makes its call once more, and takes a second
     /// refusal as being about something else: the repository, say.
     ///
+    /// A host calls this on `Error::TokenRefused`, which `GitStore::refresh`
+    /// and all else that only asks the server answer. A save alone can't tell:
+    /// it answers a refused token as `Error::NotTaken`, as it does a hook or a
+    /// protected branch. The next refresh with that token tells.
+    ///
     /// It ends nothing. Where there is nothing to renew with, the same token
-    /// is given again.
+    /// is given again. With `NotNow` it is not noted.
     pub fn refused(&self, token: &Token) -> Result<()> {
         let mut keeping = lock(&self.keeping);
-        let kept = self.load(&keeping)?;
+        let kept = self.load(&mut keeping)?;
         if kept.is_some_and(|kept| kept.access_token == *token) {
             keeping.refused = Some(token.clone());
         }
@@ -579,7 +593,7 @@ impl SignIn {
     /// Note the repository the sign-in is for, found by asking the server with
     /// `token`: `token_for` then answers for that one. `Changed` where another
     /// sign-in is kept by now, which never found it; the same one renewed
-    /// since is no other. With `NotKept` it is not noted, and the sign-in
+    /// since is no other. With `NotNow` it is not noted, and the sign-in
     /// stands.
     pub fn reaches(&self, token: &Token, repository: &str) -> Result<()> {
         self.note(token, |kept| kept.repository = Some(repository.to_string()))
@@ -592,15 +606,15 @@ impl SignIn {
     }
 
     fn note(&self, token: &Token, found: impl FnOnce(&mut Kept)) -> Result<()> {
-        let keeping = lock(&self.keeping);
-        let kept = self.load(&keeping)?;
+        let mut keeping = lock(&self.keeping);
+        let kept = self.load(&mut keeping)?;
         let mut kept = kept.ok_or(SignInError::Ended(Ended::NotSignedIn))?;
         if !keeping.is_of(&kept, token) {
             return Err(SignInError::Changed);
         }
         found(&mut kept);
         // Not `save`: no token changed, so what is kept is good if this fails.
-        Ok(self.keep.save(&kept)?)
+        self.keep.save(&kept).map_err(not_now)
     }
 
     /// The sign-in kept, renewed first if its token is about to end or was
@@ -649,27 +663,10 @@ impl SignIn {
     }
 
     /// The sign-in kept, and its refresh token where it is to be renewed
-    /// first. What the server gave to renew it is kept now, if it is not yet:
-    /// before any of it is handed out, as the old refresh token is spent, so
-    /// that a new one used and not kept could never be renewed.
+    /// first.
     fn look(&self, keeping: &mut Keeping) -> Result<(Kept, Option<Token>)> {
-        // Where this fails, what is not settled is held until it can be.
         let kept = self.load(keeping)?;
-        let unsettled = keeping.unsettled.take();
-        let mut kept = kept.ok_or(SignInError::Ended(Ended::NotSignedIn))?;
-        if let Some((with, tokens)) = unsettled {
-            // If it is not the one asked for any more, what came back is dropped.
-            if kept.refresh_token.as_ref() == Some(&with) {
-                let was = kept.access_token.clone();
-                kept = renewed(kept, tokens);
-                if let Err(error) = self.save(keeping, &kept) {
-                    let outcome = Err(error.clone());
-                    keeping.last = Some(Renewal { with, outcome });
-                    return Err(error);
-                }
-                keeping.was_renewed(was, kept.access_token.clone());
-            }
-        }
+        let kept = kept.ok_or(SignInError::Ended(Ended::NotSignedIn))?;
         let now = self.clock.now();
         let refused = keeping.refused.as_ref() == Some(&kept.access_token);
         match kept.refresh_token.clone() {
@@ -717,15 +714,32 @@ impl SignIn {
         self.clear(&mut keeping)
     }
 
-    fn load(&self, keeping: &Keeping) -> Result<Option<Kept>> {
-        match keeping.failed {
-            true => Ok(None),
-            false => Ok(self.keep.load()?),
+    /// The sign-in kept, for every use of it. What the server gave to renew it
+    /// is kept now, if it is not yet: before any of it is handed out, as the
+    /// old refresh token is spent, so that a new one used and not kept could
+    /// never be renewed. Where the keep fails (or panics) it is still held, and
+    /// the next use tries again.
+    fn load(&self, keeping: &mut Keeping) -> Result<Option<Kept>> {
+        let mut kept = match keeping.failed {
+            true => None,
+            false => self.keep.load().map_err(not_now)?,
+        };
+        if let Some((with, tokens)) = keeping.unsettled.clone() {
+            // If it is not the one asked for any more, what came back is dropped.
+            if let Some(old) = kept.take_if(|kept| kept.refresh_token.as_ref() == Some(&with)) {
+                let was = old.access_token.clone();
+                let new = renewed(old, tokens);
+                self.keep.save(&new).map_err(not_now)?;
+                keeping.was_renewed(was, new.access_token.clone());
+                kept = Some(new);
+            }
+            keeping.unsettled = None;
         }
+        Ok(kept)
     }
 
-    /// Keep a sign-in, or be signed out: what was kept before is not used in
-    /// its place, as its refresh token may be spent.
+    /// Keep a new sign-in, or be signed out: the one kept before is not used in
+    /// its place, as the person has signed in anew.
     fn save(&self, keeping: &mut Keeping, kept: &Kept) -> Result<()> {
         // Failed until it has not: a keep may panic.
         keeping.failed = true;
@@ -735,7 +749,7 @@ impl SignIn {
             // So that it is not found once the application starts again.
             let _ = self.keep.clear();
         }
-        Ok(saved?)
+        saved.map_err(|NotKept| SignInError::NotKept)
     }
 
     fn clear(&self, keeping: &mut Keeping) -> Result<()> {
@@ -747,7 +761,7 @@ impl SignIn {
             renewals: keeping.renewals,
             ..Keeping::default()
         };
-        Ok(cleared?)
+        cleared.map_err(|NotKept| SignInError::NotKept)
     }
 }
 
@@ -793,6 +807,11 @@ impl Renewal {
             (looked, _) => looked,
         }
     }
+}
+
+/// The keep failed, and the sign-in stands.
+fn not_now(_: NotKept) -> SignInError {
+    SignInError::NotNow
 }
 
 /// `kept` with the tokens the server gave to renew it.

@@ -6,6 +6,7 @@
 //! whatever else happens to the sign-in while the server is asked.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::thread;
 
@@ -108,12 +109,7 @@ fn a_renewal_out_of_reach_or_turned_down_ends_nothing() {
 
 #[test]
 fn a_renewal_refused_for_the_refresh_token_itself_ends_the_sign_in() {
-    for code in [
-        "bad_refresh_token",
-        "invalid_grant",
-        // What GitHub answers to a refresh token used already.
-        "incorrect_client_credentials",
-    ] {
+    for code in ["bad_refresh_token", "invalid_grant"] {
         let clock = clock();
         let keep = stale(&clock);
         let fake = Fake::start([error(code)]);
@@ -130,6 +126,8 @@ fn a_renewal_refused_for_anything_else_ends_nothing() {
     for refusal in [
         error("slow_down"),
         error("invalid_client"),
+        // A release with a mistyped client id, which the next one corrects.
+        error("incorrect_client_credentials"),
         error("invalid_request"),
         error("expired_token"),
         error("access_denied"),
@@ -149,6 +147,23 @@ fn a_renewal_refused_for_anything_else_ends_nothing() {
         assert_eq!(refresh_token(&keep).as_deref(), Some("hush-refresh-1"));
         assert_eq!(sign_in.token(), answered("hush-access-2"));
     }
+}
+
+/// A refusal that lasts leaves the person a way on.
+#[test]
+fn signing_in_again_replaces_a_sign_in_the_server_will_not_renew() {
+    let clock = clock();
+    let keep = stale(&clock);
+    let refusal = || error("incorrect_client_credentials");
+    let fake = Fake::start([refusal(), refusal(), code(), grant(2)]);
+    let sign_in = fake.sign_in(keep.clone(), &clock);
+    for _ in 0..2 {
+        let refused = Err(SignInError::Refused("incorrect_client_credentials"));
+        assert_eq!(sign_in.token(), refused);
+    }
+    signs_in(&sign_in, &clock);
+    assert_eq!(sign_in.token(), answered("hush-access-2"));
+    assert_eq!(refresh_token(&keep).as_deref(), Some("hush-refresh-2"));
 }
 
 /// As another process may, whatever the server then says to this one.
@@ -358,11 +373,11 @@ fn a_renewal_does_not_undo_the_repository_or_the_account_found_meanwhile() {
     assert_eq!(signed_in.account.as_deref(), Some("amelia"));
 }
 
-/// The old refresh token is spent, and the new one would be lost: neither the
-/// new token nor the old one is handed out, whether or not the keep can be
-/// cleared of the old.
+/// Neither the new token nor the old one is handed out until the new is kept,
+/// and nobody is signed out by it. But a sign-out meanwhile is one, though the
+/// keep would not forget the old sign-in, and takes what it is asked to later.
 #[test]
-fn a_renewed_token_that_could_not_be_kept_is_handed_to_nobody() {
+fn a_renewed_token_not_yet_kept_is_handed_to_nobody_and_a_sign_out_drops_it() {
     for clears in [true, false] {
         let clock = clock();
         // Its token still has a minute, which is not to be used either.
@@ -371,70 +386,137 @@ fn a_renewed_token_that_could_not_be_kept_is_handed_to_nobody() {
             ..Failing::default()
         };
         set(&keep.saves, true);
-        set(&keep.clears, !clears);
-        let fake = Fake::start([grant(2)]);
-        let sign_in = fake.sign_in(keep.clone(), &clock);
-        assert_eq!(sign_in.token(), Err(SignInError::NotKept));
-        assert_eq!(sign_in.token(), ended(Ended::NotSignedIn));
-        assert_eq!(keep.inner.load().unwrap().is_none(), clears);
-        assert_eq!(fake.sent().len(), 1);
-    }
-}
-
-/// What is kept decides, and it can't be read: the new tokens are held until
-/// it can, as the old refresh token is spent.
-#[test]
-fn a_keep_that_fails_to_load_once_the_server_has_answered_loses_nothing() {
-    let clock = clock();
-    let keep = Failing {
-        inner: stale(&clock),
-        ..Failing::default()
-    };
-    let held = || {
-        let loads = keep.loads.clone();
-        let fake = Fake::start([grant(2).after(move || set(&loads, true))]);
+        let fake = Fake::start([grant(2), code(), grant(3)]);
         let sign_in = fake.sign_in(keep.clone(), &clock);
         for _ in 0..2 {
-            assert_eq!(sign_in.token(), Err(SignInError::NotKept));
+            assert_eq!(sign_in.token(), Err(SignInError::NotNow));
         }
-        set(&keep.loads, false);
         assert_eq!(
             refresh_token(&keep.inner).as_deref(),
             Some("hush-refresh-1")
         );
-        (fake, sign_in)
-    };
-    // Signed out, or renewed elsewhere, before it could be read: they are
-    // dropped.
-    let (fake, sign_in) = held();
-    sign_in.sign_out().unwrap();
-    assert_eq!(sign_in.token(), ended(Ended::NotSignedIn));
-    assert_eq!(fake.sent().len(), 1);
-    keep.save(&kept(&clock, -HOUR)).unwrap();
-    let (fake, sign_in) = held();
-    let mut elsewhere = kept(&clock, HOUR);
-    elsewhere.access_token = Token::new("hush-access-3");
-    elsewhere.refresh_token = Some(Token::new("hush-refresh-3"));
-    keep.save(&elsewhere).unwrap();
-    assert_eq!(sign_in.token(), answered("hush-access-3"));
-    assert_eq!(fake.sent().len(), 1);
+        assert_eq!(fake.sent().len(), 1);
 
-    keep.save(&kept(&clock, -HOUR)).unwrap();
-    let (fake, sign_in) = held();
+        set(&keep.clears, !clears);
+        assert_eq!(sign_in.sign_out().is_ok(), clears);
+        set(&keep.saves, false);
+        assert_eq!(sign_in.token(), ended(Ended::NotSignedIn));
+        assert_eq!(sign_in.signed_in(), Ok(None));
+        assert_eq!(keep.inner.load().unwrap().is_none(), clears);
+        signs_in(&sign_in, &clock);
+        assert_eq!(sign_in.token(), answered("hush-access-3"));
+        assert_eq!(fake.sent().len(), 3);
+    }
+}
+
+/// The old refresh token is spent, so the new tokens are held until what is
+/// kept can be read, which decides, and they can be kept.
+#[test]
+fn a_keep_that_fails_once_the_server_has_answered_loses_nothing() {
+    let clock = clock();
+    let keep = Failing::default();
+    for fails in [&keep.loads, &keep.saves] {
+        let held = || {
+            keep.save(&kept(&clock, -HOUR)).unwrap();
+            let failing = fails.clone();
+            let fake = Fake::start([grant(2).after(move || set(&failing, true))]);
+            let sign_in = fake.sign_in(keep.clone(), &clock);
+            for _ in 0..2 {
+                assert_eq!(sign_in.token(), Err(SignInError::NotNow));
+            }
+            set(fails, false);
+            assert_eq!(
+                refresh_token(&keep.inner).as_deref(),
+                Some("hush-refresh-1")
+            );
+            (fake, sign_in)
+        };
+        // Signed out, renewed elsewhere, or another signed in, before they
+        // could be kept: they are dropped.
+        let (fake, sign_in) = held();
+        sign_in.sign_out().unwrap();
+        assert_eq!(sign_in.token(), ended(Ended::NotSignedIn));
+        assert_eq!(fake.sent().len(), 1);
+        let (fake, sign_in) = held();
+        let mut elsewhere = kept(&clock, HOUR);
+        elsewhere.access_token = Token::new("hush-access-3");
+        elsewhere.refresh_token = Some(Token::new("hush-refresh-3"));
+        keep.save(&elsewhere).unwrap();
+        assert_eq!(sign_in.token(), answered("hush-access-3"));
+        assert_eq!(fake.sent().len(), 1);
+        let (fake, sign_in) = held();
+        fake.answers(code());
+        fake.answers(grant(4));
+        signs_in(&sign_in, &clock);
+        assert_eq!(sign_in.token(), answered("hush-access-4"));
+
+        let (fake, sign_in) = held();
+        assert_eq!(sign_in.token(), answered("hush-access-2"));
+        assert_eq!(
+            refresh_token(&keep.inner).as_deref(),
+            Some("hush-refresh-2")
+        );
+        assert_eq!(fake.sent().len(), 1);
+
+        // Held for longer than the new token lasts: renewed in its turn.
+        let (fake, sign_in) = held();
+        clock.moves(9 * HOUR);
+        fake.answers(grant(3));
+        assert_eq!(sign_in.token(), answered("hush-access-3"));
+        assert_eq!(fake.sent()[1].1["refresh_token"], "hush-refresh-2");
+    }
+}
+
+/// Whatever the host asks first once the keep works again: none goes by the
+/// tokens that are spent, or keeps them again.
+#[test]
+fn every_use_of_the_keep_first_keeps_what_a_renewal_brought() {
+    let uses: [fn(&SignIn) -> Result<()>; 5] = [
+        |sign_in| sign_in.signed_in().map(|who| assert!(who.is_some())),
+        |sign_in| sign_in.refused(&Token::new("hush-access-1")),
+        |sign_in| sign_in.reaches(&Token::new("hush-access-1"), REPOSITORY),
+        |sign_in| sign_in.signed_in_as(&Token::new("hush-access-1"), "amelia"),
+        |sign_in| match sign_in.token_for("https://elsewhere.test/a.git") {
+            Err(SignInError::NotForRepository) => Ok(()),
+            other => other.map(|_| ()),
+        },
+    ];
+    for (n, uses) in uses.into_iter().enumerate() {
+        let clock = clock();
+        let keep = Failing {
+            inner: stale(&clock),
+            ..Failing::default()
+        };
+        set(&keep.saves, true);
+        let fake = Fake::start([grant(2)]);
+        let sign_in = fake.sign_in(keep.clone(), &clock);
+        assert_eq!(sign_in.token(), Err(SignInError::NotNow));
+        assert_eq!(uses(&sign_in), Err(SignInError::NotNow), "use {n}");
+        set(&keep.saves, false);
+        assert_eq!(uses(&sign_in), Ok(()), "use {n}");
+        let now_kept = refresh_token(&keep.inner);
+        assert_eq!(now_kept.as_deref(), Some("hush-refresh-2"), "use {n}");
+        assert_eq!(sign_in.token(), answered("hush-access-2"));
+        assert_eq!(fake.sent().len(), 1);
+    }
+}
+
+/// As one that failed.
+#[test]
+fn a_keep_that_panics_over_a_renewal_loses_nothing() {
+    let clock = clock();
+    let panics = Arc::new(AtomicBool::new(true));
+    let panicking = panics.clone();
+    let keep = OnSave(stale(&clock), move || {
+        assert!(!panicking.load(Ordering::SeqCst), "the keep's own");
+    });
+    let fake = Fake::start([grant(2)]);
+    let sign_in = fake.sign_in(keep, &clock);
+    let asked = catch_unwind(AssertUnwindSafe(|| sign_in.token()));
+    assert!(asked.is_err());
+    set(&panics, false);
     assert_eq!(sign_in.token(), answered("hush-access-2"));
-    assert_eq!(
-        refresh_token(&keep.inner).as_deref(),
-        Some("hush-refresh-2")
-    );
     assert_eq!(fake.sent().len(), 1);
-
-    // Held for longer than the new token lasts: renewed in its turn.
-    keep.save(&kept(&clock, -HOUR)).unwrap();
-    let (fake, sign_in) = held();
-    clock.moves(9 * HOUR);
-    fake.answers(grant(3));
-    assert_eq!(sign_in.token(), answered("hush-access-3"));
-    assert_eq!(fake.sent()[1].1["refresh_token"], "hush-refresh-2");
 }
 
 /// No token changed, so nothing is lost by what is kept staying.
@@ -449,9 +531,9 @@ fn a_repository_or_account_that_could_not_be_noted_signs_nobody_out() {
     let sign_in = Fake::start([]).sign_in(keep.clone(), &clock);
     let token = sign_in.token().unwrap();
     set(&keep.saves, true);
-    let not_kept = Err(SignInError::NotKept);
-    assert_eq!(sign_in.reaches(&token, REPOSITORY), not_kept);
-    assert_eq!(sign_in.signed_in_as(&token, "amelia"), not_kept);
+    let not_noted = Err(SignInError::NotNow);
+    assert_eq!(sign_in.reaches(&token, REPOSITORY), not_noted);
+    assert_eq!(sign_in.signed_in_as(&token, "amelia"), not_noted);
     assert_eq!(keep.inner.load(), Ok(Some(before)));
     assert_eq!(sign_in.token(), Ok(token.clone()));
     set(&keep.saves, false);
