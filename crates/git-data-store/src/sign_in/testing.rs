@@ -137,7 +137,9 @@ pub fn form(fields: &[(&str, &str)]) -> Form {
     fields.iter().map(owned).collect()
 }
 
-/// A server that gives each answer in turn, one request a connection.
+/// A server that gives each answer in turn, one request a connection. A GET,
+/// which asks an API, it refuses as GitHub's does where the request names
+/// itself as git, or not at all: that takes no answer's turn.
 pub struct Fake {
     pub port: u16,
     answers: Arc<Mutex<VecDeque<Answer>>>,
@@ -164,9 +166,13 @@ impl Fake {
                 // One of its own, so that an answer's `first` may ask too.
                 thread::spawn(move || {
                     let (head, request) = read(&stream);
+                    let refused = head.starts_with("get ") && !named_as_no_git(&head);
                     heads.lock().unwrap().push(head);
                     sent.lock().unwrap().push(request);
-                    let answer = answers.lock().unwrap().pop_front();
+                    let answer = match refused {
+                        true => Some(status(403, "<html>Made-up refusal of a name.</html>")),
+                        false => answers.lock().unwrap().pop_front(),
+                    };
                     let mut answer =
                         answer.unwrap_or_else(|| status(418, "asked more often than expected"));
                     if let Some(first) = answer.first.take() {
@@ -204,6 +210,16 @@ impl Fake {
             ..SignIn::new(self.server(), keep)
         }
     }
+}
+
+/// Whether a request's head, in lower case, has a `User-Agent` that does not
+/// begin as git's does.
+fn named_as_no_git(head: &str) -> bool {
+    let name = head
+        .lines()
+        .find_map(|line| line.strip_prefix("user-agent:"));
+    name.map(str::trim)
+        .is_some_and(|name| !name.is_empty() && !name.starts_with("git/"))
 }
 
 fn read(stream: &TcpStream) -> (String, (String, Form)) {

@@ -18,7 +18,7 @@ use tempfile::tempdir;
 use crate::testing::{
     digits, fetched, refresh, store, thief, tls, writes, Server, Stream, When, MAY_WRITE, TRUSTED,
 };
-use crate::transport::TEST_WAIT;
+use crate::transport::{Connection, Service, TEST_WAIT};
 use crate::Error;
 
 /// How long this test's waits are, where it waits for them to run out.
@@ -191,6 +191,21 @@ fn a_redirect_to_another_server_is_not_given_the_token() {
             assert!(heard.lock().unwrap().is_empty(), "{when:?} to {to}");
         }
     }
+}
+
+/// Git's servers look for git's name, so git's requests keep it, whatever an
+/// API is asked as.
+#[test]
+fn gits_requests_name_themselves_as_git() {
+    let (port, heard) = thief();
+    let address = format!("http://127.0.0.1:{port}/data.git");
+    let mut connection = Connection::new(&address, MAY_WRITE).unwrap();
+    assert!(connection.ask(Service::Fetch).is_err());
+    let head = heard.lock().unwrap()[0].to_lowercase();
+    assert!(
+        head.contains("user-agent: git/2.0 (git-data-store)\r\n"),
+        "{head}"
+    );
 }
 
 /// As GitHub answers for a repository that was renamed: for every step, and

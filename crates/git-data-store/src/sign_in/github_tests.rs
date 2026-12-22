@@ -122,10 +122,12 @@ fn the_account_is_who_signed_in_with_an_email_only_where_it_is_shown() {
         "authorization: bearer hush-access-1\r\n",
         "accept: application/vnd.github+json\r\n",
         "x-github-api-version: 2026-03-10\r\n",
-        "user-agent: ",
+        "user-agent: git-data-store\r\n",
     ] {
         assert!(head.contains(line), "{line:?} is not in {head}");
     }
+    // Once: not git's name beside it.
+    assert_eq!(head.matches("user-agent:").count(), 1, "{head}");
 }
 
 #[test]
