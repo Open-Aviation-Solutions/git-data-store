@@ -404,6 +404,49 @@ fn a_list_that_changed_and_kept_its_length_is_not_answered() {
     }
 }
 
+/// The first page of two is read again, and one thing GitHub says of its
+/// repository is another by then. Only what is answered of it counts.
+#[test]
+fn a_repository_that_changed_as_the_list_was_read_is_not_answered_as_it_was() {
+    let before = json!({
+        "id": 1,
+        "full_name": "amelia/a",
+        "clone_url": "https://github.com/amelia/a.git",
+        "private": true,
+        "stargazers_count": 0,
+    });
+    let page = |one: &Value| says(json!({ "total_count": 2, "repositories": [one] }));
+    for (field, now, stands) in [
+        ("private", json!(false), false),
+        ("private", json!(null), false),
+        ("full_name", json!("amelia/b"), false),
+        ("clone_url", json!("https://github.com/amelia/b.git"), false),
+        ("stargazers_count", json!(1), true),
+    ] {
+        let mut after = before.clone();
+        after[field] = now;
+        let fake = Fake::start([
+            installations(1, &[on(7, "amelia")]),
+            page(&before),
+            repositories(2, &["amelia/last"]),
+            page(&after),
+        ]);
+        let found = api(&fake).installations(&token());
+        if stands {
+            assert_eq!(
+                found,
+                Ok(vec![installed("amelia", &["amelia/a", "amelia/last"])])
+            );
+        } else {
+            assert!(
+                matches!(found, Err(Error::Unreachable(_))),
+                "{after}: {found:?}"
+            );
+        }
+        assert_eq!(fake.sent().len(), 4, "{after}");
+    }
+}
+
 /// An answer that takes longer than a wait, but never stops for as long, is
 /// read. One that stops is given up, and so is one to a sign-in, which is short.
 #[test]

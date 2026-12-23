@@ -1201,8 +1201,10 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   so no address GitHub gives is followed with the token, and each says how many there are in all:
   they must agree, and that many must come. An item that can't be read fails the call too. One
   removed and one added between two pages leave the number as it was, so a list of several pages is
-  read again but for its last, and must have the same ids on each. That costs a list of up to a
-  hundred nothing. Only what changed and changed back meanwhile is missed.
+  read again but for its last, and each page must have the same items, in any order, with all that is
+  read of each (a repository's name, address and `private`) as it was: one made public meanwhile is
+  not answered as private. What GitHub says that is not read here, as its stars, doesn't count. That
+  costs a list of up to a hundred nothing. Only what changed and changed back meanwhile is missed.
 - **A list is what GitHub lists, which may lack an organisation that uses single sign-on**, with
   nothing to say so. GitHub's "SAML and GitHub Apps": "When you sign in to an app, a credential
   authorization is created for each organization that you have an SSO session for", and without one

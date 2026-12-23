@@ -36,7 +36,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
@@ -150,7 +150,7 @@ struct UserAnswer {
     email: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct InstallationAnswer {
     id: u64,
     account: Option<AccountAnswer>,
@@ -158,13 +158,13 @@ struct InstallationAnswer {
 }
 
 /// An enterprise has a `slug`, and no `login`.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct AccountAnswer {
     login: Option<String>,
     slug: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct RepositoryAnswer {
     full_name: String,
     clone_url: String,
@@ -276,18 +276,24 @@ impl Api {
     /// read. Each page says how many there are in all: that must not change, and
     /// that many must come. One removed and another added leave the number as it
     /// was, and could move one past a page's edge unread, so the pages before the
-    /// last are then read again, and must hold what they did.
-    fn list<T: DeserializeOwned>(&self, path: &str, of: &str, token: &Token) -> Read<Vec<T>> {
+    /// last are then read again, and must hold what they did: the same items,
+    /// in any order, with all that is read of each as it was. So a repository
+    /// made public meanwhile is not answered as private.
+    fn list<T: DeserializeOwned + PartialEq>(
+        &self,
+        path: &str,
+        of: &str,
+        token: &Token,
+    ) -> Read<Vec<T>> {
         let changed = || unreachable("GitHub's list changed as it was read");
-        let mut all: Vec<T> = Vec::new();
-        let mut pages = Vec::new();
+        let mut pages: Vec<Vec<(u64, T)>> = Vec::new();
+        let mut have = 0;
         let mut total = None;
         loop {
-            let (count, ids, more) = self.page(path, of, pages.len() + 1, token)?;
+            let (count, more) = self.page(path, of, pages.len() + 1, token)?;
             let no_more = more.is_empty();
-            all.extend(more);
-            pages.push(ids);
-            let have = all.len() as u64;
+            have += more.len() as u64;
+            pages.push(more);
             if *total.get_or_insert(count) != count || have > count || (no_more && have < count) {
                 return Err(changed().into());
             }
@@ -295,31 +301,32 @@ impl Api {
                 break;
             }
         }
-        pages.pop();
-        for (before, ids) in pages.iter().enumerate() {
-            if self.page::<T>(path, of, before + 1, token)?.1 != *ids {
+        for (before, page) in pages[..pages.len() - 1].iter().enumerate() {
+            let (_, again) = self.page(path, of, before + 1, token)?;
+            if by_id(page) != by_id(&again) {
                 return Err(changed().into());
             }
         }
-        Ok(all)
+        Ok(pages.into_iter().flatten().map(|(_, item)| item).collect())
     }
 
-    /// A page of a list: how many there are in all, and the ids and the items
-    /// of those on it.
+    /// A page of a list: how many there are in all, and those on it, each with
+    /// its id.
     fn page<T: DeserializeOwned>(
         &self,
         path: &str,
         of: &str,
         page: usize,
         token: &Token,
-    ) -> Read<(u64, BTreeSet<u64>, Vec<T>)> {
+    ) -> Read<(u64, Vec<(u64, T)>)> {
         let query = format!("per_page={PAGE}&page={page}");
         let mut answer = self.ask(path, Some(&query), token)?;
         let count = answer.get("total_count").and_then(Value::as_u64);
         let items: Vec<Value> = read(answer.remove(of).unwrap_or_default())?;
         let ids = items.iter().map(|item| item.get("id")?.as_u64()).collect();
-        let (count, ids) = count.zip(ids).ok_or_else(not_githubs)?;
-        Ok((count, ids, read(items)?))
+        let (count, ids): (u64, Vec<u64>) = count.zip(ids).ok_or_else(not_githubs)?;
+        let items: Vec<T> = read(items)?;
+        Ok((count, ids.into_iter().zip(items).collect()))
     }
 
     /// GET a path of the API's, and read the JSON answer. Nothing GitHub says is
@@ -364,6 +371,11 @@ impl Api {
         }
         answer.ok_or_else(|| unread().into())
     }
+}
+
+/// The items of a page, whatever order they came in.
+fn by_id<T>(page: &[(u64, T)]) -> BTreeMap<u64, &T> {
+    page.iter().map(|(id, item)| (*id, item)).collect()
 }
 
 /// Whether a 403 is for asking too often, and nothing of the token's: GitHub's
