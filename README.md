@@ -90,6 +90,10 @@ An answer's `read_at` is the commit whose record the answer was made over: the r
 `in_place_of`'s documentation. Older values said to be read at a newer commit replace what is
 there, a later correction of the person's own included, with nobody asked.
 
+In `0.13.0`, which is breaking, each repository a sign-in finds says whether everybody can read
+it (`sign_in::github::Repository`'s new field `visibility`): `Private`, `Internal`, `Public` or
+`NotSaid`. One that keeps something from the public goes on only with `Private`.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's
