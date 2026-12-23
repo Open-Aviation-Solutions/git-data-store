@@ -36,7 +36,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
@@ -279,10 +279,10 @@ impl Api {
 
     /// The whole of a list, a page at a time, as it was when its last page was
     /// read. Each page says how many there are in all: that must not change, and
-    /// that many must come. One removed and another added leave the number as it
-    /// was, and could move one past a page's edge unread, so the pages before the
-    /// last are then read again, and must hold what they did: the same items,
-    /// in any order, with all that is read of each as it was. So a repository
+    /// that many must come, none of them twice. One removed and another added
+    /// leave the number as it was, and could move one past a page's edge unread,
+    /// so the pages before the last are then read again, and must hold what they
+    /// did: the same items, in any order, with all that is read of each as it was. So a repository
     /// made public meanwhile is not answered as private.
     fn list<T: DeserializeOwned + PartialEq>(
         &self,
@@ -305,6 +305,10 @@ impl Api {
             if have == count {
                 break;
             }
+        }
+        let ids: BTreeSet<u64> = pages.iter().flatten().map(|(id, _)| *id).collect();
+        if (ids.len() as u64) < have {
+            return Err(changed().into());
         }
         for (before, page) in pages[..pages.len() - 1].iter().enumerate() {
             let (_, again) = self.page(path, of, before + 1, token)?;

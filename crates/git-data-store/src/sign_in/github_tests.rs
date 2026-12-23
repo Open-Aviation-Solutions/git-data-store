@@ -421,6 +421,41 @@ fn a_list_that_changed_and_kept_its_length_is_not_answered() {
     }
 }
 
+/// As many come as GitHub says there are, but one of them twice, so another was
+/// passed over: on the last page, which is not read again, or within the only one.
+#[test]
+fn a_repository_listed_twice_is_not_answered() {
+    let one = |id: u64, private: bool| {
+        json!({
+            "id": id,
+            "full_name": format!("amelia/{id}"),
+            "clone_url": format!("https://github.com/amelia/{id}.git"),
+            "private": private,
+        })
+    };
+    let page = |listed: &[Value]| says(json!({ "total_count": 3, "repositories": listed }));
+    let (first, second) = ([one(1, true)], [one(2, true)]);
+    let across = vec![
+        page(&first),
+        page(&second),
+        page(&[one(1, false)]),
+        page(&first),
+        page(&second),
+    ];
+    let within = vec![page(&[one(1, true), one(2, true), one(1, false)])];
+    for (what, pages) in [("across pages", across), ("within one", within)] {
+        let fake = Fake::start([installations(1, &[on(7, "amelia")])]);
+        for page in pages {
+            fake.answers(page);
+        }
+        let found = api(&fake).installations(&token());
+        assert!(
+            matches!(found, Err(Error::Unreachable(_))),
+            "{what}: {found:?}"
+        );
+    }
+}
+
 /// The first page of two is read again, and one thing GitHub says of its
 /// repository is another by then. Only what is answered of it counts.
 #[test]

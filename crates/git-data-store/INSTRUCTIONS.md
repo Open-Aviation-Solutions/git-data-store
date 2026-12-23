@@ -1207,7 +1207,8 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   is one sign-in's, to note with that token (`reaches`, `signed_in_as`).
 - **A list is whole or an error**, never a part (`Api::list`). The pages are asked for by number,
   so no address GitHub gives is followed with the token, and each says how many there are in all:
-  they must agree, and that many must come. An item that can't be read fails the call too. One
+  they must agree, and that many must come, none of them twice (by id). An
+  item that can't be read fails the call too. One
   removed and one added between two pages leave the number as it was, so a list of several pages is
   read again but for its last, and each page must have the same items, in any order, with all that is
   read of each (a repository's name, address, `private` and `visibility`) as it was: one made public
