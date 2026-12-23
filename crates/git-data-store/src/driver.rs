@@ -269,10 +269,7 @@ impl GitStore {
     /// Answer a save in question by saving again in its place: the same as
     /// `put`, but `intent` is given the intent of the save it replaces, so
     /// that the application can keep the ids that one made, and answers the
-    /// new one's; `read_at` is the commit the panel was showing: the
-    /// question's own, or a later one only where the form was filled from the
-    /// record as it is there, as an older value read there replaces a newer
-    /// one unasked. If the new
+    /// new one's. If the new
     /// save fits, or there is nothing to do, the one in question is dropped,
     /// and every save in question, or to be tried, is tried again, on the
     /// tip, in order: those that fit are kept after it. But the answer is the
@@ -290,6 +287,13 @@ impl GitStore {
     /// question stays as it was. It is not asked about for what an earlier
     /// answer wrote, whatever the one in question was asked about: the person
     /// was asked about that save, and this is their word on it.
+    ///
+    /// `read_at` is the commit that the answer's values were read at. Where
+    /// the replaced save's values are sent again, that is its own `read_at`
+    /// (`WaitingSave::read_at`), which never moves. The question's is right
+    /// only where the form was filled from the record as it was there: every
+    /// replay sets it anew, to the commit it was worked out at, and older
+    /// values said to be read there can replace newer ones unasked.
     ///
     /// Nothing is fetched: the saves kept are sent as far as they can be.
     /// `intent` is called while the copy is held, so it asks nothing of the

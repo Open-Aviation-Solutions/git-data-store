@@ -789,8 +789,9 @@ and `not_sent` says why).
   id `Saved::Kept` answers names no save kept anywhere, and only its commit is there.
 - **`in_place_of`**: an answer that saves again in the place of a save in question; confirming
   cautions is this too. The application is given the intent it replaces, so that it can keep
-  the ids that one made, and answers the new one's; the new save carries the commit the panel
-  was showing. Asked about, nothing is written, and the save in question stays as it was.
+  the ids that one made, and answers the new one's; the new save's `read_at` is the commit
+  that its values were read at (under "Known, and left", below). Asked about, nothing is
+  written, and the save in question stays as it was.
 - **`drop_save`** (`drop_in_question` until 0.6.0): an answer that drops a save in question.
   It also drops a save that is **to be tried** (no commit, not in question), by the id an
   `Error::ReplayFailed` names, so that one the application fails at every time does not hold
@@ -945,8 +946,13 @@ and `not_sent` says why).
       first field. The send asks about the first correction, and merges and sends the second. An
       answer to the first that holds the older value of the second field, read at the commit now
       shown, replaces it: the second correction is lost and nobody is asked, as in 0.9.0 to 0.11.0.
-      A record's own id does not prevent it. So an application reads an answer at the question's
-      `read_at`, or fills its form from the record as it is now.
+      A record's own id does not prevent it. A guard against it is git-data-store#80. An
+      application does reach this case: pilot-logbook's "Save it as it is", as released in
+      v0.14.1, sends the older save's values again, read at the question's commit
+      (its fix: Open-Aviation-Solutions/pilot-logbook#585).
+      So `read_at` is the commit that the answer's values were read at: the replaced save's own
+      (`WaitingSave::read_at`), which never moves, where that save's values are sent again, and
+      the question's only where the form was filled from the record as it was there.
     - An answer fails (`Error::Damaged`) where the commit of an earlier one that it settles is
       here but damaged, or that commit's parent is missing, as in 0.11.0.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a

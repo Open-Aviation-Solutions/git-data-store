@@ -29,7 +29,9 @@ before. Amended on 19 December 2026 by #31 (for 0.6.0), from its "Answers (2026-
 push known not to have been taken leaves no doubt, judged by how far it got. The paragraph it
 added, under step 4 of section 3, says so. Amended on 22 December 2026 by #69, from its
 "Answers (2026-12-22)" and "Answers (2026-12-22, second question)": an answer in another's
-place stands over the saves waiting when it was given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so.
+place stands over the saves waiting when it was given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so. Amended on 23 December 2026 by #82,
+from the answers of that day on #80: which commit an answer is read at. The paragraph it
+changed, in section 3, says what it said before.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -468,8 +470,12 @@ What follows:
   rest.
 - **Why a save is in question is kept nowhere.** It is what `Replay::replay` answers for it
   now, worked out when `waiting` is asked (and cached in memory if that is slow).
-- **An answer carries the commit the panel was showing**, as any save does, so a change
-  from another device while the person answers is seen: the gap in pilot-logbook#475 closes.
+- **An answer is read at the commit that its values were read at**: the replaced save's own
+  `read_at` where that save's values are sent again, and the question's only where the form
+  was filled from the record as it was there. So a change from another device while the person
+  answers is seen: the gap in pilot-logbook#475 closes. (Until #82: "An answer carries the
+  commit the panel was showing, as any save does". The question's commit moves forward at
+  every replay, so older values read there undid later changes unasked.)
 - **A save in question is shown only in the panel that asks about it**, not among the
   records (decided by the owner, answer 3). It is not in the records yet, and may never be as
   written; showing it would keep the overlay this removes.
