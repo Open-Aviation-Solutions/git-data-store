@@ -84,6 +84,12 @@ In `0.11.0`, which is breaking, an answer to a save in question stands: a save t
 waiting when it was given, and would change what it wrote, is asked about, where it could
 replace the answer unasked.
 
+In `0.12.0`, which is breaking, a later correction of a record that the save answered had made
+is carried out again, in each field that the answer left alone, where `0.11.0` asked about it.
+An answer is to be read at the question's `read_at`, or its form filled from the record as it is
+at the commit it gives: one that sends an older value read at a newer commit replaces what is
+there, a correction of the person's own included, with nobody asked.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's
