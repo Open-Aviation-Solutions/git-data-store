@@ -303,6 +303,18 @@ page's release was tested with, so that cargo has one choice for each crate
   all of 0.11.0's entry holds too: a save that would change an earlier answer is asked about, an
   application that asks its own rules again for the question's words is to ask them with no base
   too, and an answer given on 0.10.0 is not known, and does not stand.
+- **0.13.0**, breaking (git-data-store#84): each repository that
+  `sign_in::github::Api::installations` answers says whether everybody can read it.
+  **Breaking**: `Repository` gains the public field `visibility`, so code that builds one, or
+  takes one apart without `..`, stops compiling. It is the new `Visibility`: `Private`,
+  `Internal` (everybody in the organisation's enterprise can read it), `Public` or `NotSaid`,
+  which may be public. A caller that keeps something from the public goes on only with
+  `Private`. A stand-in for GitHub is to send `private`, without which a repository is
+  `NotSaid`. The list is also refused (`Unreachable`, and the caller asks again) where it
+  holds one id twice, or where a page read again differs in anything read of an item, not
+  only in its ids. What each answer goes by is in the
+  [crate's instructions](crates/git-data-store/INSTRUCTIONS.md). Nothing stored changed, and
+  nothing without the `sign-in` feature. None of it was tried against the real GitHub.
 
 ## Releasing
 

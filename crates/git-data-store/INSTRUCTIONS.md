@@ -578,7 +578,8 @@ from then on is noted on every save waiting, one that the earlier version held o
 question among them, but one given on it is not known, and does not stand. **0.10.0 and 0.9.0
 read a file with them**, leave them out when they next write it, and then replace an answer as
 they always did. **0.11.0** writes the same file as 0.12.0, and each reads the other's: only what
-is asked about over an answer differs (git-data-store#77, below). A save is a
+is asked about over an answer differs (git-data-store#77, below). **0.13.0** writes it as 0.12.0
+does: nothing stored changed (git-data-store#84). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
