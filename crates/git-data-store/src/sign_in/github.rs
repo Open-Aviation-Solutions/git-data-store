@@ -36,7 +36,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
@@ -116,6 +116,34 @@ pub struct Repository {
     /// Its address, for the store's settings and `SignIn::reaches`. It is the
     /// one it has now: a repository that was renamed since is another here.
     pub url: String,
+    /// Whether everybody can read it, as GitHub said when it was asked.
+    pub visibility: Visibility,
+}
+
+/// Whether everybody can read a repository. It is what GitHub said as it
+/// listed it, and can be changed there at any time after: a host to which it
+/// matters asks again.
+///
+/// It goes by GitHub's `private`, and by its `visibility` only to say less: that
+/// alone makes no repository private or public. What to do about each case is the
+/// host's. One that keeps something from the public goes on only with `Private`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    /// GitHub said `private: true`, and its `visibility` was `private` or not
+    /// given. Not everybody can read it, which is not to say who can.
+    Private,
+    /// GitHub said `private: true` and `visibility: internal`: everybody in the
+    /// enterprise that its organisation is in can read it. GitHub's schema for
+    /// the list has that `visibility`, and its GraphQL documentation has
+    /// `isPrivate` as "private or internal"; it was not tried against GitHub.
+    Internal,
+    /// GitHub said `private: false`, and its `visibility` was `public` or not
+    /// given: everybody can read it.
+    Public,
+    /// GitHub didn't say, or not so that it can be relied on: there was no
+    /// `private`, or a null one; or the two contradict each other; or the
+    /// `visibility` is a word not known here. It may be public.
+    NotSaid,
 }
 
 #[derive(Deserialize)]
@@ -126,7 +154,7 @@ struct UserAnswer {
     email: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct InstallationAnswer {
     id: u64,
     account: Option<AccountAnswer>,
@@ -134,16 +162,18 @@ struct InstallationAnswer {
 }
 
 /// An enterprise has a `slug`, and no `login`.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct AccountAnswer {
     login: Option<String>,
     slug: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct RepositoryAnswer {
     full_name: String,
     clone_url: String,
+    private: Option<bool>,
+    visibility: Option<String>,
 }
 
 /// Why nothing was read.
@@ -249,20 +279,26 @@ impl Api {
 
     /// The whole of a list, a page at a time, as it was when its last page was
     /// read. Each page says how many there are in all: that must not change, and
-    /// that many must come. One removed and another added leave the number as it
-    /// was, and could move one past a page's edge unread, so the pages before the
-    /// last are then read again, and must hold what they did.
-    fn list<T: DeserializeOwned>(&self, path: &str, of: &str, token: &Token) -> Read<Vec<T>> {
+    /// that many must come, none of them twice. One removed and another added
+    /// leave the number as it was, and could move one past a page's edge unread,
+    /// so the pages before the last are then read again, and must hold what they
+    /// did: the same items, in any order, with all that is read of each as it was. So a repository
+    /// made public meanwhile is not answered as private.
+    fn list<T: DeserializeOwned + PartialEq>(
+        &self,
+        path: &str,
+        of: &str,
+        token: &Token,
+    ) -> Read<Vec<T>> {
         let changed = || unreachable("GitHub's list changed as it was read");
-        let mut all: Vec<T> = Vec::new();
-        let mut pages = Vec::new();
+        let mut pages: Vec<Vec<(u64, T)>> = Vec::new();
+        let mut have = 0;
         let mut total = None;
         loop {
-            let (count, ids, more) = self.page(path, of, pages.len() + 1, token)?;
+            let (count, more) = self.page(path, of, pages.len() + 1, token)?;
             let no_more = more.is_empty();
-            all.extend(more);
-            pages.push(ids);
-            let have = all.len() as u64;
+            have += more.len() as u64;
+            pages.push(more);
             if *total.get_or_insert(count) != count || have > count || (no_more && have < count) {
                 return Err(changed().into());
             }
@@ -270,31 +306,36 @@ impl Api {
                 break;
             }
         }
-        pages.pop();
-        for (before, ids) in pages.iter().enumerate() {
-            if self.page::<T>(path, of, before + 1, token)?.1 != *ids {
+        let ids: BTreeSet<u64> = pages.iter().flatten().map(|(id, _)| *id).collect();
+        if (ids.len() as u64) < have {
+            return Err(changed().into());
+        }
+        for (before, page) in pages[..pages.len() - 1].iter().enumerate() {
+            let (_, again) = self.page(path, of, before + 1, token)?;
+            if by_id(page) != by_id(&again) {
                 return Err(changed().into());
             }
         }
-        Ok(all)
+        Ok(pages.into_iter().flatten().map(|(_, item)| item).collect())
     }
 
-    /// A page of a list: how many there are in all, and the ids and the items
-    /// of those on it.
+    /// A page of a list: how many there are in all, and those on it, each with
+    /// its id.
     fn page<T: DeserializeOwned>(
         &self,
         path: &str,
         of: &str,
         page: usize,
         token: &Token,
-    ) -> Read<(u64, BTreeSet<u64>, Vec<T>)> {
+    ) -> Read<(u64, Vec<(u64, T)>)> {
         let query = format!("per_page={PAGE}&page={page}");
         let mut answer = self.ask(path, Some(&query), token)?;
         let count = answer.get("total_count").and_then(Value::as_u64);
         let items: Vec<Value> = read(answer.remove(of).unwrap_or_default())?;
         let ids = items.iter().map(|item| item.get("id")?.as_u64()).collect();
-        let (count, ids) = count.zip(ids).ok_or_else(not_githubs)?;
-        Ok((count, ids, read(items)?))
+        let (count, ids): (u64, Vec<u64>) = count.zip(ids).ok_or_else(not_githubs)?;
+        let items: Vec<T> = read(items)?;
+        Ok((count, ids.into_iter().zip(items).collect()))
     }
 
     /// GET a path of the API's, and read the JSON answer. Nothing GitHub says is
@@ -341,6 +382,11 @@ impl Api {
     }
 }
 
+/// The items of a page, whatever order they came in.
+fn by_id<T>(page: &[(u64, T)]) -> BTreeMap<u64, &T> {
+    page.iter().map(|(id, item)| (*id, item)).collect()
+}
+
 /// Whether a 403 is for asking too often, and nothing of the token's: GitHub's
 /// "Rate limits for the REST API". Of the second kind of limit only the words
 /// may say so, and it documents no exact ones: "abuse detection" is what it
@@ -370,6 +416,12 @@ fn repository(found: RepositoryAnswer) -> Result<Repository> {
     Ok(Repository {
         full_name: found.full_name,
         url: found.clone_url,
+        visibility: match (found.private, found.visibility.as_deref()) {
+            (Some(true), None | Some("private")) => Visibility::Private,
+            (Some(true), Some("internal")) => Visibility::Internal,
+            (Some(false), None | Some("public")) => Visibility::Public,
+            _ => Visibility::NotSaid,
+        },
     })
 }
 

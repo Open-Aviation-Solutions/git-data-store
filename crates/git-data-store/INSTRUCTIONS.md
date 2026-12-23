@@ -1176,6 +1176,25 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
 - **It decides nothing.** It answers the account, and each installation with its repositories:
   none and several are answers, not errors. Which one is wanted, whose name a commit has, and the
   words are the application's.
+- **Each repository says whether everybody can read it** (`Visibility`, git-data-store#84), from
+  GitHub's `private`, and from its `visibility` only to say less:
+
+  | `private` | `visibility` | Answer |
+  |---|---|---|
+  | true | absent, null or `private` | `Private` |
+  | true | `internal` | `Internal`: everybody in the organisation's enterprise can read it |
+  | false | absent, null or `public` | `Public` |
+  | anything else that can be read (they contradict each other, a word not known, `private` absent or null) | | `NotSaid` |
+
+  A `private` that is neither true nor false, or a `visibility` that is no text, fails the call, as
+  any item that can't be read does. `NotSaid` may be public, and is a case of its own, not an
+  `Option`'s none, so that a host has to meet it; the enum is not `#[non_exhaustive]` for the same
+  reason. What to do about each is the host's: one that keeps something from the public goes on only
+  with `Private`. It is what GitHub said as it was asked, and can be changed there at any time after;
+  it is not noted with the sign-in, or kept anywhere, so a host to which it matters asks again.
+  GitHub's REST schema for the list has `visibility` as optional: "The repository visibility: public,
+  private, or internal." It doesn't say what `private` is for an internal one; the GraphQL
+  documentation has `isPrivate` as "private or internal". Neither was tried against GitHub.
 - **GitHub's API refuses git's name.** `transport::get` sends `User-Agent: git-data-store`, and
   git's requests and the sign-in's form posts keep `git/2.0 (git-data-store)`. Seen on
   22 December 2026, `GET https://api.github.com/user` with a made-up token
@@ -1188,10 +1207,14 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   is one sign-in's, to note with that token (`reaches`, `signed_in_as`).
 - **A list is whole or an error**, never a part (`Api::list`). The pages are asked for by number,
   so no address GitHub gives is followed with the token, and each says how many there are in all:
-  they must agree, and that many must come. An item that can't be read fails the call too. One
+  they must agree, and that many must come, none of them twice (by id). An
+  item that can't be read fails the call too. One
   removed and one added between two pages leave the number as it was, so a list of several pages is
-  read again but for its last, and must have the same ids on each. That costs a list of up to a
-  hundred nothing. Only what changed and changed back meanwhile is missed.
+  read again but for its last, and each page must have the same items, in any order, with all that is
+  read of each (a repository's name, address, `private` and `visibility`) as it was: one made public
+  meanwhile is not answered as private. What GitHub says that is not read here, as its stars, doesn't
+  count. That costs a list of up to a hundred nothing. Only what changed and changed back meanwhile
+  is missed.
 - **A list is what GitHub lists, which may lack an organisation that uses single sign-on**, with
   nothing to say so. GitHub's "SAML and GitHub Apps": "When you sign in to an app, a credential
   authorization is created for each organization that you have an SSO session for", and without one

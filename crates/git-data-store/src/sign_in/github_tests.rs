@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::github::{server, Account, Api, Installation, Repository};
+use super::github::{server, Account, Api, Installation, Repository, Visibility};
 use super::testing::*;
 use super::*;
 use crate::testing::thief;
@@ -33,7 +33,7 @@ fn on(id: u64, login: &str) -> Value {
     json!({ "id": id, "account": { "login": login, "id": 42 }, "suspended_at": null })
 }
 
-/// A page of so many repositories in all.
+/// A page of so many repositories in all, each of them private.
 fn repositories(total: usize, names: &[&str]) -> Answer {
     let repository = |name: &&str| {
         let id = name
@@ -43,6 +43,7 @@ fn repositories(total: usize, names: &[&str]) -> Answer {
             "id": id,
             "full_name": name,
             "clone_url": format!("https://github.com/{name}.git"),
+            "private": true,
             "default_branch": "main",
         })
     };
@@ -54,6 +55,7 @@ fn installed(account: &str, names: &[&str]) -> Installation {
     let repository = |name: &&str| Repository {
         full_name: name.to_string(),
         url: format!("https://github.com/{name}.git"),
+        visibility: Visibility::Private,
     };
     Installation {
         account: Some(account.to_string()),
@@ -162,6 +164,60 @@ fn each_repository_is_with_the_account_its_installation_is_on() {
         paths(&fake)[1..],
         [7, 8, 9].map(|id| format!("/user/installations/{id}/repositories?per_page=100&page=1"))
     );
+}
+
+/// `private` says it, and `visibility` can only make it less than private or
+/// public.
+#[test]
+fn a_repository_is_private_only_where_all_that_github_says_agrees() {
+    use Visibility::*;
+    let said = [
+        (json!({ "private": true }), Private),
+        (json!({ "private": true, "visibility": null }), Private),
+        (json!({ "private": true, "visibility": "private" }), Private),
+        (
+            json!({ "private": true, "visibility": "internal" }),
+            Internal,
+        ),
+        (json!({ "private": false }), Public),
+        (json!({ "private": false, "visibility": null }), Public),
+        (json!({ "private": false, "visibility": "public" }), Public),
+        (json!({}), NotSaid),
+        (json!({ "private": null }), NotSaid),
+        (json!({ "visibility": "private" }), NotSaid),
+        (json!({ "private": null, "visibility": "private" }), NotSaid),
+        (json!({ "visibility": "internal" }), NotSaid),
+        (json!({ "visibility": "public" }), NotSaid),
+        (json!({ "private": true, "visibility": "public" }), NotSaid),
+        (
+            json!({ "private": false, "visibility": "private" }),
+            NotSaid,
+        ),
+        (
+            json!({ "private": false, "visibility": "internal" }),
+            NotSaid,
+        ),
+        (json!({ "private": true, "visibility": "secret" }), NotSaid),
+        (json!({ "private": false, "visibility": "secret" }), NotSaid),
+        (json!({ "private": true, "visibility": "" }), NotSaid),
+    ];
+    let listed = said.iter().zip(1..).map(|((says, _), id)| {
+        let mut repository = says.clone();
+        repository["id"] = json!(id);
+        repository["full_name"] = json!(format!("amelia/{id}"));
+        repository["clone_url"] = json!(format!("https://github.com/amelia/{id}.git"));
+        repository
+    });
+    let listed: Vec<Value> = listed.collect();
+    let fake = Fake::start([
+        installations(1, &[on(7, "amelia")]),
+        says(json!({ "total_count": listed.len(), "repositories": listed })),
+    ]);
+    let found = api(&fake).installations(&token()).unwrap();
+    assert_eq!(found[0].repositories.len(), said.len());
+    for (found, (says, expected)) in found[0].repositories.iter().zip(said) {
+        assert_eq!(found.visibility, expected, "{says}");
+    }
 }
 
 #[test]
@@ -365,6 +421,85 @@ fn a_list_that_changed_and_kept_its_length_is_not_answered() {
     }
 }
 
+/// As many come as GitHub says there are, but one of them twice, so another was
+/// passed over: on the last page, which is not read again, or within the only one.
+#[test]
+fn a_repository_listed_twice_is_not_answered() {
+    let one = |id: u64, private: bool| {
+        json!({
+            "id": id,
+            "full_name": format!("amelia/{id}"),
+            "clone_url": format!("https://github.com/amelia/{id}.git"),
+            "private": private,
+        })
+    };
+    let page = |listed: &[Value]| says(json!({ "total_count": 3, "repositories": listed }));
+    let (first, second) = ([one(1, true)], [one(2, true)]);
+    let across = vec![
+        page(&first),
+        page(&second),
+        page(&[one(1, false)]),
+        page(&first),
+        page(&second),
+    ];
+    let within = vec![page(&[one(1, true), one(2, true), one(1, false)])];
+    for (what, pages) in [("across pages", across), ("within one", within)] {
+        let fake = Fake::start([installations(1, &[on(7, "amelia")])]);
+        for page in pages {
+            fake.answers(page);
+        }
+        let found = api(&fake).installations(&token());
+        assert!(
+            matches!(found, Err(Error::Unreachable(_))),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+/// The first page of two is read again, and one thing GitHub says of its
+/// repository is another by then. Only what is answered of it counts.
+#[test]
+fn a_repository_that_changed_as_the_list_was_read_is_not_answered_as_it_was() {
+    let before = json!({
+        "id": 1,
+        "full_name": "amelia/a",
+        "clone_url": "https://github.com/amelia/a.git",
+        "private": true,
+        "stargazers_count": 0,
+    });
+    let page = |one: &Value| says(json!({ "total_count": 2, "repositories": [one] }));
+    for (field, now, stands) in [
+        ("private", json!(false), false),
+        ("private", json!(null), false),
+        ("visibility", json!("internal"), false),
+        ("full_name", json!("amelia/b"), false),
+        ("clone_url", json!("https://github.com/amelia/b.git"), false),
+        ("stargazers_count", json!(1), true),
+    ] {
+        let mut after = before.clone();
+        after[field] = now;
+        let fake = Fake::start([
+            installations(1, &[on(7, "amelia")]),
+            page(&before),
+            repositories(2, &["amelia/last"]),
+            page(&after),
+        ]);
+        let found = api(&fake).installations(&token());
+        if stands {
+            assert_eq!(
+                found,
+                Ok(vec![installed("amelia", &["amelia/a", "amelia/last"])])
+            );
+        } else {
+            assert!(
+                matches!(found, Err(Error::Unreachable(_))),
+                "{after}: {found:?}"
+            );
+        }
+        assert_eq!(fake.sent().len(), 4, "{after}");
+    }
+}
+
 /// An answer that takes longer than a wait, but never stops for as long, is
 /// read. One that stops is given up, and so is one to a sign-in, which is short.
 #[test]
@@ -468,6 +603,15 @@ fn an_answer_that_is_not_githubs_is_an_error() {
         let repository = json!({ "id": 1, "full_name": "amelia/hush-", "clone_url": url });
         says(json!({ "total_count": 1, "repositories": [repository] }))
     };
+    let saying = |private: Value, visibility: Value| {
+        says(json!({ "total_count": 1, "repositories": [{
+            "id": 1,
+            "full_name": "hush-",
+            "clone_url": "https://github.com/hush-.git",
+            "private": private,
+            "visibility": visibility,
+        }] }))
+    };
     for answer in [
         says(json!({ "repositories": [] })),
         says(json!({ "total_count": 0 })),
@@ -475,6 +619,8 @@ fn an_answer_that_is_not_githubs_is_an_error() {
         with("http://example.test/hush-.git"),
         with("https://user:hush-password@example.test/a.git"),
         with("hush-not an address"),
+        saying(json!("hush-true"), json!("private")),
+        saying(json!(true), json!(["hush-private"])),
     ] {
         let fake = Fake::start([installations(1, &[on(7, "amelia")]), answer]);
         let error = api(&fake).installations(&token()).unwrap_err();
