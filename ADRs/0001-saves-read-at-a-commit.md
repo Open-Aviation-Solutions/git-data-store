@@ -470,7 +470,7 @@ What follows:
   rest.
 - **Why a save is in question is kept nowhere.** It is what `Replay::replay` answers for it
   now, worked out when `waiting` is asked (and cached in memory if that is slow).
-- **An answer's `read_at` is the commit that every value in the answer was read at.** The
+- **An answer's `read_at` is the commit whose record the answer was made over.** The
   rule is in `in_place_of`'s doc comment (`crates/git-data-store/src/driver.rs`). So a change
   from another device while the person answers is seen: the gap in pilot-logbook#475 closes.
   (Until #82: "An answer carries the commit the panel was showing, as any save does". The
