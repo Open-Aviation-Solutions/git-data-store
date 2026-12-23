@@ -1281,3 +1281,46 @@ fn a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id() {
         ("m.json", r#"{"x":4,"l":[1],"y":1}"#)
     ));
 }
+
+/// Two corrections of the notes, both in question, as another device changed
+/// them: then the notes corrected with a save of its own, to what the second
+/// was read at (git-data-store#89). The newest stands, and the second is still
+/// in question.
+#[test]
+fn a_save_made_stands_over_one_in_question_before_it() {
+    let two = Two::new();
+    two.save(None, &record("Mine", 1));
+    two.save(None, &record("Third", 1));
+    two.theirs(&record("Theirs", 1));
+    let [_, second] = &two.send()[..] else {
+        panic!("not both in question");
+    };
+    let kept = two.save(None, &record("Mine", 1));
+    assert!(matches!(kept, Saved::Kept { .. }), "{kept:?}");
+    for _ in 0..3 {
+        two.send();
+        assert_eq!(two.on_the_server(), record("Mine", 1));
+    }
+    asked_about_the_notes(&two.send(), &second.save, "Third", "Mine");
+}
+
+/// The landings corrected after the notes, and sent while the notes are asked
+/// about: an answer that holds the older landings, read at what is now shown,
+/// is asked about, and nothing is lost (git-data-store#80). So too where it is
+/// the other device that changed them.
+#[test]
+fn an_answer_that_holds_an_older_value_is_asked_about() {
+    for theirs in [false, true] {
+        let two = Two::new();
+        two.save(None, &record("Mine", 1));
+        if !theirs {
+            two.save(None, &record("Mine", 2));
+        }
+        two.theirs(&record("Theirs", if theirs { 2 } else { 1 }));
+        let first = one(two.send());
+        assert_eq!(two.on_the_server(), record("Theirs", 2));
+        let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+        assert_eq!(two.on_the_server(), record("Theirs", 2), "theirs {theirs}");
+        assert!(matches!(put.saved, Saved::Asked(_)), "{put:?}");
+    }
+}
