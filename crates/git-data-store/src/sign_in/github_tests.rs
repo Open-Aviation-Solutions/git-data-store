@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::github::{server, Account, Api, Installation, Repository};
+use super::github::{server, Account, Api, Installation, Repository, Visibility};
 use super::testing::*;
 use super::*;
 use crate::testing::thief;
@@ -33,7 +33,7 @@ fn on(id: u64, login: &str) -> Value {
     json!({ "id": id, "account": { "login": login, "id": 42 }, "suspended_at": null })
 }
 
-/// A page of so many repositories in all.
+/// A page of so many repositories in all, each of them private.
 fn repositories(total: usize, names: &[&str]) -> Answer {
     let repository = |name: &&str| {
         let id = name
@@ -43,6 +43,7 @@ fn repositories(total: usize, names: &[&str]) -> Answer {
             "id": id,
             "full_name": name,
             "clone_url": format!("https://github.com/{name}.git"),
+            "private": true,
             "default_branch": "main",
         })
     };
@@ -54,6 +55,7 @@ fn installed(account: &str, names: &[&str]) -> Installation {
     let repository = |name: &&str| Repository {
         full_name: name.to_string(),
         url: format!("https://github.com/{name}.git"),
+        visibility: Visibility::Private,
     };
     Installation {
         account: Some(account.to_string()),
@@ -161,6 +163,43 @@ fn each_repository_is_with_the_account_its_installation_is_on() {
     assert_eq!(
         paths(&fake)[1..],
         [7, 8, 9].map(|id| format!("/user/installations/{id}/repositories?per_page=100&page=1"))
+    );
+}
+
+/// Only `private: true` is private, whatever else is said of it.
+#[test]
+fn a_repository_is_private_or_public_only_where_github_says_so() {
+    let said = [
+        ("private", json!({ "private": true }), Visibility::Private),
+        ("public", json!({ "private": false }), Visibility::Public),
+        ("unsaid", json!({}), Visibility::NotSaid),
+        ("null", json!({ "private": null }), Visibility::NotSaid),
+        (
+            "by-another-name",
+            json!({ "visibility": "private" }),
+            Visibility::NotSaid,
+        ),
+    ];
+    let listed = said.iter().zip(1..).map(|((name, says, _), id)| {
+        let mut repository = says.clone();
+        repository["id"] = json!(id);
+        repository["full_name"] = json!(format!("amelia/{name}"));
+        repository["clone_url"] = json!(format!("https://github.com/amelia/{name}.git"));
+        repository
+    });
+    let listed: Vec<Value> = listed.collect();
+    let fake = Fake::start([
+        installations(1, &[on(7, "amelia")]),
+        says(json!({ "total_count": listed.len(), "repositories": listed })),
+    ]);
+    let found = api(&fake).installations(&token()).unwrap();
+    let found = found[0].repositories.iter();
+    let found: Vec<_> = found
+        .map(|one| (one.full_name.clone(), one.visibility))
+        .collect();
+    assert_eq!(
+        found,
+        said.map(|(name, _, expected)| (format!("amelia/{name}"), expected))
     );
 }
 
@@ -475,6 +514,12 @@ fn an_answer_that_is_not_githubs_is_an_error() {
         with("http://example.test/hush-.git"),
         with("https://user:hush-password@example.test/a.git"),
         with("hush-not an address"),
+        says(json!({ "total_count": 1, "repositories": [{
+            "id": 1,
+            "full_name": "hush-",
+            "clone_url": "https://github.com/hush-.git",
+            "private": "hush-true",
+        }] })),
     ] {
         let fake = Fake::start([installations(1, &[on(7, "amelia")]), answer]);
         let error = api(&fake).installations(&token()).unwrap_err();

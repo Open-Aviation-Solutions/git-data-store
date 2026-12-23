@@ -1176,6 +1176,17 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
 - **It decides nothing.** It answers the account, and each installation with its repositories:
   none and several are answers, not errors. Which one is wanted, whose name a commit has, and the
   words are the application's.
+- **Each repository says whether everybody can read it** (`Visibility`, git-data-store#84), from
+  GitHub's `private` alone: `Private` for true, `Public` for false, and `NotSaid` where the answer
+  has none or a null one. `NotSaid` may be public, and is never taken for private: it is a case of
+  its own, and not an `Option<bool>`, so that a host has to meet it. What to do about each is the
+  host's. It is what GitHub said as it was asked, and can be changed there at any time after; it is
+  not noted with the sign-in, or kept anywhere, so a host to which it matters asks again.
+  **An organisation's `internal` repository**, which everybody in its enterprise can read, should be
+  `Private`: GitHub's GraphQL documentation has `isPrivate` as "private or internal". Its REST
+  documentation (read on 23 December 2026) doesn't say what `private` is for one, and doesn't
+  mention `internal` for this list, where `visibility` is an optional text. So `visibility` is not
+  read, and nothing tells an internal repository from a private one.
 - **GitHub's API refuses git's name.** `transport::get` sends `User-Agent: git-data-store`, and
   git's requests and the sign-in's form posts keep `git/2.0 (git-data-store)`. Seen on
   22 December 2026, `GET https://api.github.com/user` with a made-up token
