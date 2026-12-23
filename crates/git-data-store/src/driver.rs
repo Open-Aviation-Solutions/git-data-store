@@ -278,7 +278,8 @@ impl GitStore {
     /// `QuestionKind::Clash`, now and at every later replay. Not so for a
     /// deletion of a record the save answered had made, nor for a correction
     /// of one, made over that save, in a field the answer left as that save
-    /// had it (git-data-store#77). One on the branch
+    /// had it, unless the record was there already when the answer was given
+    /// (git-data-store#77). One on the branch
     /// then, which the answer was given over, is so only where it would come
     /// after the answer.
     ///

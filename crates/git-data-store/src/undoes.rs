@@ -14,7 +14,7 @@
 //! gone and one made are a deletion and a new record, each compared whole,
 //! which asks more, and less only of a deletion of one so made (`made`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
 use crate::waiting::Answer;
-use crate::{commit_id, reached, Changeset, Result};
+use crate::{commit_id, Changeset, Result};
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -48,8 +48,9 @@ struct Change {
 /// None in a record that the save answered was the one that made (`made`), as
 /// what waits behind it is the person's own later change to their new record:
 /// where it deletes it (git-data-store#29); and in each field that the answer
-/// left as that save had it, where it was read, at `read_at`, over that save
-/// (git-data-store#77). With no `read_at`, that can't be told, and it is not.
+/// left as that save had it, where it was read, at `read_at`, over that save,
+/// and it was not there already when an answer was given (`own`,
+/// git-data-store#77). With no `read_at`, that can't be told, and it is not.
 pub(crate) fn undoes(
     repo: &Repository,
     answers: &[&Answer],
@@ -83,8 +84,9 @@ pub(crate) fn undoes(
         };
         let wrote = settled_by(repo, &answer.wrote)?;
         let made = made(repo, answer)?;
+        let own = own(repo, answer, &made, &wrote)?;
         let since = match read_at {
-            Some(read_at) if !made.is_empty() => since(repo, answer, read_at)?,
+            Some(read_at) if !own.is_empty() => since(repo, answer, read_at)?,
             _ => Vec::new(),
         };
         // One made with no `id` may be the one gone with none, moved.
@@ -101,7 +103,7 @@ pub(crate) fn undoes(
                 }
                 let left = left(repo, written, &wrote, left_at)?;
                 let was_made =
-                    made.iter().any(|made| made.is_of(written)) && !(moved && nameless(written));
+                    own.iter().any(|made| made.is_of(written)) && !(moved && nameless(written));
                 let since: Vec<_> = since.iter().filter(|had| had.is_of(written)).collect();
                 let as_made = |field: &[String]| {
                     let mut had = since.iter().map(|had| &had.now);
@@ -145,15 +147,67 @@ fn made(repo: &Repository, answer: &Answer) -> Result<Vec<Change>> {
     Ok(made.collect())
 }
 
+/// Of the records that the save answered had `made`, those that were not there
+/// already when an answer to it was given. As no commit that carried the save
+/// is on the branch then, one there was made elsewhere, or afresh here, which
+/// is not told apart. It is told by what an answer's commit changed (`wrote`),
+/// or by its file, where the answer did not write it or made no commit. Where
+/// that can't be read, it is taken to be there.
+fn own<'a>(
+    repo: &Repository,
+    answer: &Answer,
+    made: &'a [Change],
+    wrote: &[Change],
+) -> Result<Vec<&'a Change>> {
+    let mut over = Vec::new();
+    for commit in answer.wrote.iter().skip(1).filter_map(|id| commit_id(id)) {
+        if repo.has_commit(commit)? {
+            over.extend(parent(repo, commit));
+        }
+    }
+    if answer.wrote.last() != Some(&answer.at) {
+        over.extend(commit_id(&answer.at));
+    }
+    let is_there = |made: &Change| {
+        let mut wrote = wrote.iter().filter(|change| change.was.is_some());
+        let there = |at: &ObjectId| !matches!(file_at(repo, *at, made.left()), Ok(None));
+        wrote.any(|change| change.is_of(made)) || over.iter().any(there)
+    };
+    Ok(made.iter().filter(|made| !is_there(made)).collect())
+}
+
 /// What was changed by the save answered, and by each answer to it in turn,
 /// from the last of their commits that a save read at `read_at` was read over:
-/// what it saw, and the answers given since. None where it was read over none.
+/// what it saw, and the answers given since. None where it was read over none,
+/// or a commit on the way there can't be read.
+///
+/// Those commits are a few behind `read_at`, if they are behind it at all. So
+/// what is behind the first of them is walked in step with what is behind
+/// `read_at`, and once the two meet there is none to find: the rest of the
+/// history is not read.
 fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
-    let wrote = answer.wrote.iter().filter_map(|commit| commit_id(commit));
-    let seen = reached(repo, read_at, &wrote.collect(), None)?;
-    let is_seen = |commit: &String| commit_id(commit).is_some_and(|id| seen.contains(&id));
-    let last = answer.wrote.iter().rposition(is_seen);
-    settled_by(repo, last.map_or(&[], |last| &answer.wrote[last..]))
+    let wrote: Vec<_> = answer.wrote.iter().map(|id| commit_id(id)).collect();
+    let mut behind = wrote.first().copied().flatten();
+    let mut next = Some(read_at);
+    let mut seen = BTreeSet::new();
+    while let Some(at) = next {
+        if let Some(last) = wrote.iter().rposition(|id| *id == Some(at)) {
+            return settled_by(repo, &answer.wrote[last..]);
+        }
+        behind = behind.and_then(|id| parent(repo, id));
+        if !seen.insert(at) || behind.is_some_and(|id| !seen.insert(id)) {
+            break;
+        }
+        next = parent(repo, at);
+    }
+    Ok(Vec::new())
+}
+
+/// The commit one was made on, its first where it was made on more. None where
+/// it was made on none, or can't be read.
+fn parent(repo: &Repository, commit: ObjectId) -> Option<ObjectId> {
+    let (_, parents, _) = repo.commit(commit).ok()?;
+    parents.first().copied()
 }
 
 /// What these commits changed, but for those not here.

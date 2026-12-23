@@ -400,10 +400,12 @@ fn in_question(two: &Two, saves: &[Value]) -> Vec<String> {
 
 /// Everything waiting put in question by the rule.
 fn cautioned_again(two: &Two) -> Vec<String> {
+    questioned(two, &Cautious)
+}
+
+fn questioned(two: &Two, app: &impl Replay) -> Vec<String> {
     Server::move_on(&two.server.repo());
-    let asked = two
-        .store()
-        .replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Cautious);
+    let asked = two.store().replay_apart(MAY_WRITE, REPLAY_ROUNDS, app);
     let asked = asked.unwrap().in_question.into_iter();
     asked.map(|asked| asked.save).collect()
 }
@@ -576,6 +578,123 @@ fn a_correction_of_a_record_made_beside_the_answered_one_is_carried_out() {
     assert_eq!(asked.len(), 2);
     let put = two.answer(None, &asked[0], &logged);
     carried_out(&two, &put, &corrected);
+}
+
+/// The same as `Cautious`, of a record another device may make too, as one
+/// known by a code is: one made here is not taken for the one that is there.
+struct Shared;
+
+impl Replay for Shared {
+    fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
+        let asked: Value = serde_json::from_str(intent).unwrap();
+        let there = |files: &Files| read(files, asked["id"].as_str().unwrap()).is_some();
+        Cautious.replay(intent, was.filter(|was| there(was) || !there(now)), now)
+    }
+}
+
+/// A record that was there already, made on another device, when an answer was
+/// given: the answer is over that one, so a correction of it waiting is asked
+/// about, whichever of the answers in turn it was, and though it is in another
+/// file, or the answer finds what it asks there and makes no commit, or does not
+/// write that record. One that no answer was given over makes no difference.
+#[test]
+fn a_correction_of_a_record_another_device_made_too_is_asked_about() {
+    let r3 = |notes, landings| record_of("r3", notes, landings);
+    let (mine, theirs) = (r3("Mine", 1), r3("Theirs", 1));
+    let mut dated = theirs.clone();
+    dated["date"] = json!("2025-03-05");
+    let logged = |beside: &Value| {
+        let mut logged = record_of("r4", "Mine", 1);
+        logged["beside"] = beside.clone();
+        logged
+    };
+    // What is made here, the other device's, the correction, the answer, and
+    // the record then.
+    for (made, theirs, correction, answer, left) in [
+        (&mine, &theirs, r3("Second", 1), &mine, &mine),
+        (&mine, &theirs, r3("Mine", 2), &theirs, &theirs),
+        (&mine, &dated, r3("Second", 1), &mine, &mine),
+        (&logged(&mine), &mine, r3("Mine", 2), &logged(&mine), &mine),
+    ] {
+        let two = Two::new();
+        two.save(None, made);
+        two.save(None, &correction);
+        two.theirs(theirs);
+        let first = questioned(&two, &Shared).remove(0);
+        let put = two.answer(None, &first, answer);
+        let asked = one(put.in_question);
+        assert_eq!([one(two.send()), one(two.send())], [asked.clone(), asked]);
+        let (_, there) = read(&two.store().files(), "r3").unwrap();
+        assert_eq!(&there, left);
+    }
+
+    // Answered twice, with what the other device did before each: it made the
+    // record before one of the answers, or made it and deleted it between.
+    let second = r3("Second", 1);
+    let gone = deletion("r3");
+    for (before_first, before_second, asks) in [
+        (vec![], vec![&theirs], true),
+        (vec![&theirs], vec![&gone], true),
+        (vec![], vec![&theirs, &gone], false),
+    ] {
+        let two = Two::new();
+        two.save(None, &mine);
+        two.save(None, &second);
+        let mut asked = Vec::new();
+        for saves in [before_first, before_second] {
+            saves.into_iter().for_each(|save| two.theirs(save));
+            let first = questioned(&two, &Shared).remove(0);
+            asked = two.answer(None, &first, &mine).in_question;
+        }
+        assert_eq!([asked.len(), two.send().len()], [usize::from(asks); 2]);
+        let (_, there) = read(&two.store().files(), "r3").unwrap();
+        assert_eq!(&there, if asks { &mine } else { &second });
+    }
+}
+
+/// The first commit of the copy's history gone from it.
+fn lose_the_oldest(two: &Two) {
+    let copy = two.here.path().join("copy");
+    let packs = copy.join("objects/pack");
+    let aside = tempdir().unwrap();
+    for pack in std::fs::read_dir(&packs).unwrap().flatten() {
+        std::fs::rename(pack.path(), aside.path().join(pack.file_name())).unwrap();
+    }
+    for pack in std::fs::read_dir(aside.path()).unwrap().flatten() {
+        if pack.path().extension().is_some_and(|kind| kind == "pack") {
+            let pack = std::fs::read(pack.path()).unwrap();
+            feed_git(&copy, &["unpack-objects", "-q"], &pack);
+        }
+    }
+    let oldest = git(&copy, &["rev-list", "--max-parents=0", "HEAD"]);
+    let (directory, file) = oldest.split_at(2);
+    std::fs::remove_file(copy.join("objects").join(directory).join(file)).unwrap();
+}
+
+/// A commit far back in the copy's history that is not there: an answer is
+/// taken all the same, and a correction read over the save is carried out, and
+/// one that was not is asked about.
+#[test]
+fn an_answer_is_taken_where_an_old_commit_is_missing() {
+    let two = Two::new();
+    let logged = record_of("r3", "Mine", 1);
+    let corrected = record_of("r3", "Second", 1);
+    let asked = in_question(&two, &[logged.clone(), corrected.clone()]);
+    lose_the_oldest(&two);
+    let put = two.answer(None, &asked[0], &logged);
+    assert!(put.in_question.is_empty(), "{put:?}");
+    let there = read(&two.store().files(), "r3");
+    assert_eq!(there.unwrap().1, corrected);
+
+    let two = Two::new();
+    two.save(None, &record("Second", 1));
+    two.theirs(&deletion("r1"));
+    let correction = one(two.send());
+    two.save(None, &record("As logged", 1));
+    let waiting = cautioned_again(&two);
+    lose_the_oldest(&two);
+    let put = two.answer(None, &waiting[1], &record("As logged", 1));
+    asked_about_the_notes(&put.in_question, &correction, "Second", "As logged");
 }
 
 /// Two corrections waiting on one clash, neither ever held: the second is
@@ -1082,12 +1201,24 @@ fn a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id() {
         ("one.txt", "one"),
         ("two.txt", "two"),
     ];
+    // An answer is given with the save it answers no longer on the branch.
+    Server::move_on(&work);
     let first = Server::change(&work, &made);
-    let changed = [("n.json", r#"{"x":2,"l":[1],"y":1}"#), ("two.txt", "2")];
+    crate::testing::refresh(&store).unwrap();
+    git(&work, &["update-ref", "refs/heads/main", "main~1"]);
+    let changed = [
+        ("n.json", r#"{"x":2,"l":[1],"y":1}"#),
+        ("one.txt", "one"),
+        ("two.txt", "2"),
+    ];
     let answer = Server::change(&work, &changed);
     move_all(&work, "n.json", "m.json");
     let moved = git(&work, &["rev-parse", "main"]);
-    let again = Server::change(&work, &[("one.txt", "1")]);
+    crate::testing::refresh(&store).unwrap();
+    git(&work, &["update-ref", "refs/heads/main", "main~1"]);
+    Server::move_on(&work);
+    move_all(&work, "n.json", "m.json");
+    let again = git(&work, &["rev-parse", "main"]);
     crate::testing::refresh(&store).unwrap();
     let mut copy = std::fs::read_dir(root.path()).unwrap();
     let copy = copy.find_map(|entry| {

@@ -863,10 +863,16 @@ and `not_sent` says why).
     the person's own later change to their new record. Where the answer changed a field that the
     correction changes too, it is asked about
     (`a_correction_of_a_record_the_save_answered_made_is_carried_out`), and so is one of a record
-    that was there before. It is one made over that save: its `read_at` is at or past one of the
+    that was there before, or was there already when an answer was given, as another device may
+    make one known by its path or by a natural `id` too: the answer is over that one
+    (`a_correction_of_a_record_another_device_made_too_is_asked_about`). It is one made over that
+    save: its `read_at` is at or past one of the
     commits that carried it. Otherwise it was made of a record there before, deleted since and
     made again, and is asked about
-    (`a_correction_not_read_over_the_save_that_made_the_record_is_asked_about`). Of a save
+    (`a_correction_not_read_over_the_save_that_made_the_record_is_asked_about`). That is looked
+    for no further back than it must be, and a commit that can't be read on the way leaves it
+    unknown, so the correction is asked about, and the answer never fails for it
+    (`an_answer_is_taken_where_an_old_commit_is_missing`). Of a save
     answered more than once in turn, every answer given since the correction was made is to have
     left the field, and none given before it
     (`a_correction_is_carried_out_past_answers_in_turn_that_left_its_field`). A field left so
@@ -929,6 +935,12 @@ and `not_sent` says why).
     - A person logs a record offline and corrects one field of it twice. The first correction is
       then asked about for a reason of its own (a caution), and answered: the second is asked
       about too, as the save answered was a correction, and did not make the record.
+    - A person makes a record offline, corrects it, is asked about the first, and makes the record
+      afresh before they answer. They are asked about the correction, though nobody else touched
+      the record, as the one made afresh is not told from another device's.
+    - A person makes a record offline and deletes it, and another device makes it too. They answer
+      the first save as it was: the deletion is carried out, and they are not asked, so the other
+      device's record goes with it, as in 0.9.0 to 0.11.0.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out.
