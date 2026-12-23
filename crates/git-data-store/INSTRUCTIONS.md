@@ -577,7 +577,8 @@ still 3. **A file from 0.10.0 or 0.9.0** has none, and is read with none noted: 
 from then on is noted on every save waiting, one that the earlier version held or had put in
 question among them, but one given on it is not known, and does not stand. **0.10.0 and 0.9.0
 read a file with them**, leave them out when they next write it, and then replace an answer as
-they always did. A save is a
+they always did. **0.11.0** writes the same file as 0.12.0, and each reads the other's: only what
+is asked about over an answer differs (git-data-store#77, below). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -947,7 +948,9 @@ and `not_sent` says why).
     - A person corrects one field of a record offline, then another, and another device changes the
       first field. The send asks about the first correction, and merges and sends the second. An
       answer to the first that holds the older value of the second field, read at the commit now
-      shown, replaces it: the second correction is lost and nobody is asked, as in 0.9.0 to 0.11.0.
+      shown, replaces it: the second correction is lost and nobody is asked, as in 0.9.0 to 0.11.0,
+      but that 0.11.0 asked where the person made the record offline and answered twice, and
+      another device made it too between the answers.
       A record's own id does not prevent it. A guard against it is git-data-store#80. An
       application does reach this case: pilot-logbook's "Save it as it is", as released in
       v0.14.1, sends the older save's values again, read at the question's commit

@@ -84,6 +84,12 @@ In `0.11.0`, which is breaking, an answer to a save in question stands: a save t
 waiting when it was given, and would change what it wrote, is asked about, where it could
 replace the answer unasked.
 
+In `0.12.0`, which is breaking, a later correction of a record that the save answered had made
+is carried out again, in each field that the answer left alone, where `0.11.0` asked about it.
+An answer's `read_at` is the commit whose record the answer was made over: the rule is in
+`in_place_of`'s documentation. Older values said to be read at a newer commit replace what is
+there, a later correction of the person's own included, with nobody asked.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's

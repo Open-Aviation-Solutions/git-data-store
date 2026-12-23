@@ -277,6 +277,32 @@ page's release was tested with, so that cargo has one choice for each crate
   cases where a save still changes an answer unasked, or is asked about though it needn't be,
   are listed in the [crate's instructions](crates/git-data-store/INSTRUCTIONS.md), under
   "Known, and left".
+- **0.12.0**, breaking (git-data-store#77): a correction of a record made offline is carried out
+  once the save that made the record is answered. **Known: a person's own correction can be lost
+  with nobody asked** (rows 41 to 43 of git-data-store#79's table). They correct two fields of a
+  record offline, one after the other; another device changes the first; the next send asks
+  about the first correction, and merges and sends the second. An answer to the first that holds
+  the older value of the second field, read at the commit now shown, replaces the second
+  correction. Both values stay in the history. **0.9.0 to 0.11.0 lose it too, but in row 42
+  0.11.0 asked and 0.12.0 does not**: there the record was made offline and answered twice, and
+  another device made it too between the two answers. **For a caller**, `read_at` is the commit
+  whose record the answer was made over: the rule is in `in_place_of`'s doc comment
+  (git-data-store#82), which until now said the commit the panel was showing. That is the
+  question's `read_at`, which every replay moves forward, so older values read there can undo a
+  later correction. pilot-logbook's "Save it as it is" lost one so, as released (v0.14.1); it is
+  fixed on its `main` by Open-Aviation-Solutions/pilot-logbook#585, not released yet.
+  git-data-store#80 is for a guard in the store. **Breaking**, with no public item changed, as
+  it changes which commits a save makes: 0.11.0 asked about each correction that waited behind
+  an answer to the save that made its record. Now one made over that save is carried out in each
+  field that the answer left as that save had it, and asked about where the answer changed the
+  field too, or where the record was there already when an answer was given, as another device
+  may have made it. The rest is as in 0.11.0. **`waiting.json`** is as 0.11.0 writes it, still
+  version 3, and opens both ways: a correction that 0.11.0 put in question is tried again at the
+  next replay or answer, and carried out where git-data-store#77 allows; and 0.11.0, given a
+  file of this one's, asks about such a correction if it has to build it again. **From 0.10.0**,
+  all of 0.11.0's entry holds too: a save that would change an earlier answer is asked about, an
+  application that asks its own rules again for the question's words is to ask them with no base
+  too, and an answer given on 0.10.0 is not known, and does not stand.
 
 ## Releasing
 
