@@ -1177,16 +1177,24 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   none and several are answers, not errors. Which one is wanted, whose name a commit has, and the
   words are the application's.
 - **Each repository says whether everybody can read it** (`Visibility`, git-data-store#84), from
-  GitHub's `private` alone: `Private` for true, `Public` for false, and `NotSaid` where the answer
-  has none or a null one. `NotSaid` may be public, and is never taken for private: it is a case of
-  its own, and not an `Option<bool>`, so that a host has to meet it. What to do about each is the
-  host's. It is what GitHub said as it was asked, and can be changed there at any time after; it is
-  not noted with the sign-in, or kept anywhere, so a host to which it matters asks again.
-  **An organisation's `internal` repository**, which everybody in its enterprise can read, should be
-  `Private`: GitHub's GraphQL documentation has `isPrivate` as "private or internal". Its REST
-  documentation (read on 23 December 2026) doesn't say what `private` is for one, and doesn't
-  mention `internal` for this list, where `visibility` is an optional text. So `visibility` is not
-  read, and nothing tells an internal repository from a private one.
+  GitHub's `private`, and from its `visibility` only to say less:
+
+  | `private` | `visibility` | Answer |
+  |---|---|---|
+  | true | absent, null or `private` | `Private` |
+  | true | `internal` | `Internal`: everybody in the organisation's enterprise can read it |
+  | false | absent, null or `public` | `Public` |
+  | anything else that can be read (they contradict each other, a word not known, `private` absent or null) | | `NotSaid` |
+
+  A `private` that is neither true nor false, or a `visibility` that is no text, fails the call, as
+  any item that can't be read does. `NotSaid` may be public, and is a case of its own, not an
+  `Option`'s none, so that a host has to meet it; the enum is not `#[non_exhaustive]` for the same
+  reason. What to do about each is the host's: one that keeps something from the public goes on only
+  with `Private`. It is what GitHub said as it was asked, and can be changed there at any time after;
+  it is not noted with the sign-in, or kept anywhere, so a host to which it matters asks again.
+  GitHub's REST schema for the list has `visibility` as optional: "The repository visibility: public,
+  private, or internal." It doesn't say what `private` is for an internal one; the GraphQL
+  documentation has `isPrivate` as "private or internal". Neither was tried against GitHub.
 - **GitHub's API refuses git's name.** `transport::get` sends `User-Agent: git-data-store`, and
   git's requests and the sign-in's form posts keep `git/2.0 (git-data-store)`. Seen on
   22 December 2026, `GET https://api.github.com/user` with a made-up token
@@ -1202,9 +1210,10 @@ checked against GitHub's REST documentation, for the version of the API in `VERS
   they must agree, and that many must come. An item that can't be read fails the call too. One
   removed and one added between two pages leave the number as it was, so a list of several pages is
   read again but for its last, and each page must have the same items, in any order, with all that is
-  read of each (a repository's name, address and `private`) as it was: one made public meanwhile is
-  not answered as private. What GitHub says that is not read here, as its stars, doesn't count. That
-  costs a list of up to a hundred nothing. Only what changed and changed back meanwhile is missed.
+  read of each (a repository's name, address, `private` and `visibility`) as it was: one made public
+  meanwhile is not answered as private. What GitHub says that is not read here, as its stars, doesn't
+  count. That costs a list of up to a hundred nothing. Only what changed and changed back meanwhile
+  is missed.
 - **A list is what GitHub lists, which may lack an organisation that uses single sign-on**, with
   nothing to say so. GitHub's "SAML and GitHub Apps": "When you sign in to an app, a credential
   authorization is created for each organization that you have an SSO session for", and without one

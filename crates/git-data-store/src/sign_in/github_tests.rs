@@ -166,25 +166,46 @@ fn each_repository_is_with_the_account_its_installation_is_on() {
     );
 }
 
-/// Only `private: true` is private, whatever else is said of it.
+/// `private` says it, and `visibility` can only make it less than private or
+/// public.
 #[test]
-fn a_repository_is_private_or_public_only_where_github_says_so() {
+fn a_repository_is_private_only_where_all_that_github_says_agrees() {
+    use Visibility::*;
     let said = [
-        ("private", json!({ "private": true }), Visibility::Private),
-        ("public", json!({ "private": false }), Visibility::Public),
-        ("unsaid", json!({}), Visibility::NotSaid),
-        ("null", json!({ "private": null }), Visibility::NotSaid),
+        (json!({ "private": true }), Private),
+        (json!({ "private": true, "visibility": null }), Private),
+        (json!({ "private": true, "visibility": "private" }), Private),
         (
-            "by-another-name",
-            json!({ "visibility": "private" }),
-            Visibility::NotSaid,
+            json!({ "private": true, "visibility": "internal" }),
+            Internal,
         ),
+        (json!({ "private": false }), Public),
+        (json!({ "private": false, "visibility": null }), Public),
+        (json!({ "private": false, "visibility": "public" }), Public),
+        (json!({}), NotSaid),
+        (json!({ "private": null }), NotSaid),
+        (json!({ "visibility": "private" }), NotSaid),
+        (json!({ "private": null, "visibility": "private" }), NotSaid),
+        (json!({ "visibility": "internal" }), NotSaid),
+        (json!({ "visibility": "public" }), NotSaid),
+        (json!({ "private": true, "visibility": "public" }), NotSaid),
+        (
+            json!({ "private": false, "visibility": "private" }),
+            NotSaid,
+        ),
+        (
+            json!({ "private": false, "visibility": "internal" }),
+            NotSaid,
+        ),
+        (json!({ "private": true, "visibility": "secret" }), NotSaid),
+        (json!({ "private": false, "visibility": "secret" }), NotSaid),
+        (json!({ "private": true, "visibility": "" }), NotSaid),
     ];
-    let listed = said.iter().zip(1..).map(|((name, says, _), id)| {
+    let listed = said.iter().zip(1..).map(|((says, _), id)| {
         let mut repository = says.clone();
         repository["id"] = json!(id);
-        repository["full_name"] = json!(format!("amelia/{name}"));
-        repository["clone_url"] = json!(format!("https://github.com/amelia/{name}.git"));
+        repository["full_name"] = json!(format!("amelia/{id}"));
+        repository["clone_url"] = json!(format!("https://github.com/amelia/{id}.git"));
         repository
     });
     let listed: Vec<Value> = listed.collect();
@@ -193,14 +214,10 @@ fn a_repository_is_private_or_public_only_where_github_says_so() {
         says(json!({ "total_count": listed.len(), "repositories": listed })),
     ]);
     let found = api(&fake).installations(&token()).unwrap();
-    let found = found[0].repositories.iter();
-    let found: Vec<_> = found
-        .map(|one| (one.full_name.clone(), one.visibility))
-        .collect();
-    assert_eq!(
-        found,
-        said.map(|(name, _, expected)| (format!("amelia/{name}"), expected))
-    );
+    assert_eq!(found[0].repositories.len(), said.len());
+    for (found, (says, expected)) in found[0].repositories.iter().zip(said) {
+        assert_eq!(found.visibility, expected, "{says}");
+    }
 }
 
 #[test]
@@ -419,6 +436,7 @@ fn a_repository_that_changed_as_the_list_was_read_is_not_answered_as_it_was() {
     for (field, now, stands) in [
         ("private", json!(false), false),
         ("private", json!(null), false),
+        ("visibility", json!("internal"), false),
         ("full_name", json!("amelia/b"), false),
         ("clone_url", json!("https://github.com/amelia/b.git"), false),
         ("stargazers_count", json!(1), true),
@@ -550,6 +568,15 @@ fn an_answer_that_is_not_githubs_is_an_error() {
         let repository = json!({ "id": 1, "full_name": "amelia/hush-", "clone_url": url });
         says(json!({ "total_count": 1, "repositories": [repository] }))
     };
+    let saying = |private: Value, visibility: Value| {
+        says(json!({ "total_count": 1, "repositories": [{
+            "id": 1,
+            "full_name": "hush-",
+            "clone_url": "https://github.com/hush-.git",
+            "private": private,
+            "visibility": visibility,
+        }] }))
+    };
     for answer in [
         says(json!({ "repositories": [] })),
         says(json!({ "total_count": 0 })),
@@ -557,12 +584,8 @@ fn an_answer_that_is_not_githubs_is_an_error() {
         with("http://example.test/hush-.git"),
         with("https://user:hush-password@example.test/a.git"),
         with("hush-not an address"),
-        says(json!({ "total_count": 1, "repositories": [{
-            "id": 1,
-            "full_name": "hush-",
-            "clone_url": "https://github.com/hush-.git",
-            "private": "hush-true",
-        }] })),
+        saying(json!("hush-true"), json!("private")),
+        saying(json!(true), json!(["hush-private"])),
     ] {
         let fake = Fake::start([installations(1, &[on(7, "amelia")]), answer]);
         let error = api(&fake).installations(&token()).unwrap_err();

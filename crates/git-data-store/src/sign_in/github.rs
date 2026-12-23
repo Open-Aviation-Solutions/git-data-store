@@ -121,24 +121,28 @@ pub struct Repository {
 }
 
 /// Whether everybody can read a repository. It is what GitHub said as it
-/// listed it (its `private`), and can be changed there at any time after: a
-/// host to which it matters asks again.
+/// listed it, and can be changed there at any time after: a host to which it
+/// matters asks again.
 ///
-/// What to do about each is the host's. One that keeps something from the
-/// public goes on only with `Private`: `NotSaid` is not a kind of it.
+/// It goes by GitHub's `private`, and by its `visibility` only to say less: that
+/// alone makes no repository private or public. What to do about each case is the
+/// host's. One that keeps something from the public goes on only with `Private`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
-    /// GitHub said `private: true`: not everybody can read it. That is not to
-    /// say who can. An organisation's `internal` repository, which everybody in
-    /// its enterprise can read, should be here too: GitHub's GraphQL
-    /// documentation has `isPrivate` as "private or internal". Its REST
-    /// documentation, for the API asked here, doesn't say what `private` is for
-    /// one, nor that this list's `visibility` may be `internal`, so nothing here
-    /// tells the two apart.
+    /// GitHub said `private: true`, and its `visibility` was `private` or not
+    /// given. Not everybody can read it, which is not to say who can.
     Private,
-    /// GitHub said `private: false`: everybody can read it.
+    /// GitHub said `private: true` and `visibility: internal`: everybody in the
+    /// enterprise that its organisation is in can read it. GitHub's schema for
+    /// the list has that `visibility`, and its GraphQL documentation has
+    /// `isPrivate` as "private or internal"; it was not tried against GitHub.
+    Internal,
+    /// GitHub said `private: false`, and its `visibility` was `public` or not
+    /// given: everybody can read it.
     Public,
-    /// GitHub's answer had no `private`, or a null one. It may be public.
+    /// GitHub didn't say, or not so that it can be relied on: there was no
+    /// `private`, or a null one; or the two contradict each other; or the
+    /// `visibility` is a word not known here. It may be public.
     NotSaid,
 }
 
@@ -169,6 +173,7 @@ struct RepositoryAnswer {
     full_name: String,
     clone_url: String,
     private: Option<bool>,
+    visibility: Option<String>,
 }
 
 /// Why nothing was read.
@@ -407,10 +412,11 @@ fn repository(found: RepositoryAnswer) -> Result<Repository> {
     Ok(Repository {
         full_name: found.full_name,
         url: found.clone_url,
-        visibility: match found.private {
-            Some(true) => Visibility::Private,
-            Some(false) => Visibility::Public,
-            None => Visibility::NotSaid,
+        visibility: match (found.private, found.visibility.as_deref()) {
+            (Some(true), None | Some("private")) => Visibility::Private,
+            (Some(true), Some("internal")) => Visibility::Internal,
+            (Some(false), None | Some("public")) => Visibility::Public,
+            _ => Visibility::NotSaid,
         },
     })
 }
