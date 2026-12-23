@@ -30,7 +30,8 @@ push known not to have been taken leaves no doubt, judged by how far it got. The
 added, under step 4 of section 3, says so. Amended on 22 December 2026 by #69, from its
 "Answers (2026-12-22)" and "Answers (2026-12-22, second question)": an answer in another's
 place stands over the saves waiting when it was given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so. Amended on 23 December 2026 by #82,
-from the answers of that day on #80: which commit an answer is read at. The paragraph it
+from the architect's answers of that day on #80, given in the owner's absence, which the
+owner confirms before 0.12.0 is published: which commit an answer is read at. The paragraph it
 changed, in section 3, says what it said before.
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
