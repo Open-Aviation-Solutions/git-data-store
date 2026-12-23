@@ -22,7 +22,7 @@ use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
 use crate::waiting::Answer;
-use crate::{commit_id, Changeset, Result};
+use crate::{commit_id, reached, Changeset, Result};
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -45,13 +45,16 @@ struct Change {
 /// not here, as after a `replace`, what it wrote can't be told, and each
 /// record changed is one.
 ///
-/// None in a record it deletes where the save answered was the one that made
-/// it (`made`): a deletion that waits behind the save that made its record is
-/// carried out (git-data-store#29).
+/// None in a record that the save answered was the one that made (`made`), as
+/// what waits behind it is the person's own later change to their new record:
+/// where it deletes it (git-data-store#29); and in each field that the answer
+/// left as that save had it, where it was read, at `read_at`, over that save
+/// (git-data-store#77). With no `read_at`, that can't be told, and it is not.
 pub(crate) fn undoes(
     repo: &Repository,
     answers: &[&Answer],
     changeset: &Changeset,
+    read_at: Option<ObjectId>,
     tip: ObjectId,
 ) -> Result<Vec<String>> {
     if answers.is_empty() {
@@ -80,6 +83,13 @@ pub(crate) fn undoes(
         };
         let wrote = settled_by(repo, &answer.wrote)?;
         let made = made(repo, answer)?;
+        let since = match read_at {
+            Some(read_at) if !made.is_empty() => since(repo, answer, read_at)?,
+            _ => Vec::new(),
+        };
+        // One made with no `id` may be the one gone with none, moved.
+        let nameless = |change: &Change| change.ids().is_empty();
+        let moved = since.iter().any(|had| had.now.is_none() && nameless(had));
         let mut by_this = Vec::new();
         for (n, change) in asked.iter().enumerate() {
             if change.now.is_none() && made.iter().any(|made| made.is_of(change)) {
@@ -90,11 +100,18 @@ pub(crate) fn undoes(
                     continue;
                 }
                 let left = left(repo, written, &wrote, left_at)?;
+                let was_made =
+                    made.iter().any(|made| made.is_of(written)) && !(moved && nameless(written));
+                let since: Vec<_> = since.iter().filter(|had| had.is_of(written)).collect();
+                let as_made = |field: &[String]| {
+                    let mut had = since.iter().map(|had| &had.now);
+                    was_made && !since.is_empty() && had.all(|had| alike_at(had, &left, field))
+                };
                 for field in overlap(change, written) {
-                    if settled
-                        .iter()
-                        .any(|(m, by)| *m == n && field.starts_with(by))
-                    {
+                    // Left as it was, it is not one this answer settled: an
+                    // earlier may have.
+                    let later = |(m, by): &(usize, Vec<String>)| *m == n && field.starts_with(by);
+                    if as_made(&field) || settled.iter().any(later) {
                         continue;
                     }
                     if !alike_at(&change.now, &left, &field) {
@@ -126,6 +143,17 @@ fn made(repo: &Repository, answer: &Answer) -> Result<Vec<Change>> {
     let first = settled_by(repo, first.map_or(&[], std::slice::from_ref))?;
     let made = first.into_iter().filter(|change| change.was.is_none());
     Ok(made.collect())
+}
+
+/// What was changed by the save answered, and by each answer to it in turn,
+/// from the last of their commits that a save read at `read_at` was read over:
+/// what it saw, and the answers given since. None where it was read over none.
+fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
+    let wrote = answer.wrote.iter().filter_map(|commit| commit_id(commit));
+    let seen = reached(repo, read_at, &wrote.collect(), None)?;
+    let is_seen = |commit: &String| commit_id(commit).is_some_and(|id| seen.contains(&id));
+    let last = answer.wrote.iter().rposition(is_seen);
+    settled_by(repo, last.map_or(&[], |last| &answer.wrote[last..]))
 }
 
 /// What these commits changed, but for those not here.

@@ -448,8 +448,11 @@ What follows:
   given is asked about, and not kept, where it would change something the answer itself wrote,
   whether or not it was ever held. One that touches nothing the answer wrote is carried out as
   before. So is a deletion of a record that the save answered had made (#29), and only that: one
-  of a record there before is asked about. A save made after the answer is the person's later
-  word, and is never asked about for it; a later answer stands over an earlier one. A save that
+  of a record there before is asked about. A correction of a record that the save answered had
+  made, made over that save, is carried out in each field that the answer left as that save had
+  it, and asked about where the answer changed it (#77, decided on pilot-logbook#580 on
+  23 December 2026). A save made after the answer is the person's later word, and is never
+  asked about for it; a later answer stands over an earlier one. A save that
   was already a commit when the answer was given was shown to the person, and the answer was
   given over it: it stays before the answer, and is asked about only if it would come to be
   written after it. It holds over later replays and after a restart. What the answer wrote

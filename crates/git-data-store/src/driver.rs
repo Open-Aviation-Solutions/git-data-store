@@ -275,8 +275,10 @@ impl GitStore {
     /// tip, in order: those that fit are kept after it. But the answer is the
     /// person's last word (git-data-store#69): a save that waited when it was
     /// given, and would change a field it wrote, is put in question, as a
-    /// `QuestionKind::Clash`, now and at every later replay, but for a
-    /// deletion of a record the save answered had made. One on the branch
+    /// `QuestionKind::Clash`, now and at every later replay. Not so for a
+    /// deletion of a record the save answered had made, nor for a correction
+    /// of one, made over that save, in a field the answer left as that save
+    /// had it (git-data-store#77). One on the branch
     /// then, which the answer was given over, is so only where it would come
     /// after the answer.
     ///
@@ -751,7 +753,7 @@ impl GitStore {
                 }));
             }
         }
-        let undone = undoes(repo, answers, &changeset, tip)?;
+        let undone = undoes(repo, answers, &changeset, read_at, tip)?;
         if let Some(path) = undone.first().cloned() {
             let of_it = |question: &Question| {
                 let path = question.path.as_ref();

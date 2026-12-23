@@ -853,10 +853,27 @@ and `not_sent` says why).
     (`an_answer_stands_after_a_correction_made_since_the_held_save`). Its values are those the
     branch had once it was given (`at`). The two are compared field by field, as `three_way`
     compares, but in the stored files, as the store does not see an application's views: a file
-    that is not JSON is one value, and so is a list. A record the answer made is written whole.
+    that is not JSON is one value, and so is a list. A record the answer made is written whole,
+    but for the next two.
   - **A deletion is carried out only of a record the save answered had made**, by its first
     commit (git-data-store#29); one of a record that was there before is asked about
     (`a_held_deletion_is_carried_out_only_of_a_record_the_save_answered_made`).
+  - **A correction of a record the save answered had made is carried out in each field that the
+    answer left as that save had it** (git-data-store#77, decided on pilot-logbook#580), as it is
+    the person's own later change to their new record. Where the answer changed a field that the
+    correction changes too, it is asked about
+    (`a_correction_of_a_record_the_save_answered_made_is_carried_out`), and so is one of a record
+    that was there before. It is one made over that save: its `read_at` is at or past one of the
+    commits that carried it. Otherwise it was made of a record there before, deleted since and
+    made again, and is asked about
+    (`a_correction_not_read_over_the_save_that_made_the_record_is_asked_about`). Of a save
+    answered more than once in turn, every answer given since the correction was made is to have
+    left the field, and none given before it
+    (`a_correction_is_carried_out_past_answers_in_turn_that_left_its_field`). A field left so
+    is not one that answer wrote, so an earlier answer that wrote it still stands
+    (`an_answer_that_left_a_field_leaves_an_earlier_one_standing`). The deletion's
+    rule is not the same one: a deletion is carried out whatever the answer changed, unless the
+    application asks.
   - **A save on the branch when the answer was given** was shown to the person, who answered
     over it. It stays before the answer, in the file and as it is built again, so that the answer
     is written over it, and nothing is asked. But put out of that order (it came to nothing, or
@@ -875,8 +892,10 @@ and `not_sent` says why).
     `a_save_of_another_record_is_carried_out_though_every_file_moved`). A file's name may be shared
     by records in directories of their own, and likeness, as git tells a rename, takes a record
     made from another (a renewal) for it. With no `id`, the file tells: one gone and one made in
-    one commit are a deletion and a new record, each compared whole; and a file that has come
-    since the answer, where the answer's has gone, is taken for it. Both ask more than they need
+    one commit are a deletion and a new record, each compared whole, and a correction of the new
+    one is asked about, as it may be the one gone, moved
+    (`a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id`); and a file that
+    has come since the answer, where the answer's has gone, is taken for it. Both ask more than they need
     to, and less only of a deletion (below)
     (`a_change_is_compared_by_field_and_by_record`). So an application whose records move is to
     keep an `id` in them.
@@ -907,6 +926,9 @@ and `not_sent` says why).
     - A person corrects a record that has no `id`, so that it moves to another file, and then
       deletes it. Once they answer the correction, the deletion is carried out, and they are not
       asked, as the record counts as one the correction made. Neither application has such records.
+    - A person logs a record offline and corrects one field of it twice. The first correction is
+      then asked about for a reason of its own (a caution), and answered: the second is asked
+      about too, as the save answered was a correction, and did not make the record.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out.

@@ -22,7 +22,9 @@ use crate::{
 /// Keeps each record in a file named by its date and its id, in the directory
 /// it is in. An intent is the record as its form was saved, whole, compared
 /// three ways, or its deletion (`deletion`). With `ask`, which is not stored,
-/// what fits has a caution, confirmed by saving again without it.
+/// what fits has a caution, confirmed by saving again without it. A record
+/// `beside` it is made too, where it is not there, as a log may add an
+/// aircraft.
 struct App;
 
 fn read(files: &Files, id: &str) -> Option<(String, Value)> {
@@ -46,6 +48,8 @@ impl Replay for App {
         let mut asked: Value = serde_json::from_str(intent).unwrap();
         let id = asked["id"].as_str().unwrap().to_string();
         let caution = asked.as_object_mut().unwrap().remove("ask").is_some();
+        let beside = asked.as_object_mut().unwrap().remove("beside");
+        let beside = beside.filter(|beside| read(now, beside["id"].as_str().unwrap()).is_none());
         let asked = asked.get("deleted").is_none().then_some(asked);
         let was = match was.map(|was| read(was, &id)) {
             None => Base::Unknown,
@@ -69,6 +73,11 @@ impl Replay for App {
             let directory = directory.map_or("logs", |(directory, _)| directory);
             let to = format!("{directory}/{date}--{id}.json");
             changeset = writes(&[(&to, &record.to_string())]);
+        }
+        if let Some(beside) = beside {
+            let to = format!("logs/2025-03-01--{}.json", beside["id"].as_str().unwrap());
+            let made = writes(&[(&to, &beside.to_string())]);
+            changeset.writes.extend(made.writes);
         }
         let kept = |path: &String| changeset.writes.iter().any(|file| &file.path == path);
         changeset.deletes = path.into_iter().filter(|path| !kept(path)).collect();
@@ -377,6 +386,196 @@ impl Replay for Cautious {
             replayed => replayed,
         }
     }
+}
+
+/// The saves made here offline, in order, each read over those before it, and
+/// all put in question: the first by a rule its application has only now, the
+/// rest as the record it made is not there. Answers their names.
+fn in_question(two: &Two, saves: &[Value]) -> Vec<String> {
+    for save in saves {
+        two.save(None, save);
+    }
+    cautioned_again(two)
+}
+
+/// Everything waiting put in question by the rule.
+fn cautioned_again(two: &Two) -> Vec<String> {
+    Server::move_on(&two.server.repo());
+    let asked = two
+        .store()
+        .replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Cautious);
+    let asked = asked.unwrap().in_question.into_iter();
+    asked.map(|asked| asked.save).collect()
+}
+
+/// That nothing is asked, now or once built again on another device's
+/// changes, and that the server then has the record so, with nothing waiting.
+fn carried_out(two: &Two, put: &Put, record: &Value) {
+    assert!(put.in_question.is_empty(), "{put:?}");
+    let here = |two: &Two| read(&two.store().files(), "r3").map(|(_, record)| record);
+    assert_eq!(here(two).as_ref(), Some(record));
+    for _ in 0..2 {
+        Server::move_on(&two.server.repo());
+        assert!(two.send().is_empty());
+    }
+    assert_eq!((here(two).as_ref(), two.waiting()), (Some(record), 0));
+}
+
+/// Corrections of a record that the save answered had made, waiting behind it
+/// (git-data-store#77): each is carried out in the fields that the answer left
+/// as that save had them, and asked about where it changed one of them.
+#[test]
+fn a_correction_of_a_record_the_save_answered_made_is_carried_out() {
+    let r3 = |notes, landings| record_of("r3", notes, landings);
+    let moved = |mut record: Value| {
+        record["date"] = json!("2025-03-05");
+        record
+    };
+    let logged = r3("Mine", 1);
+    let both = moved(r3("Mine", 4));
+    for (corrections, answer, kept) in [
+        (vec![r3("Second", 1)], &logged, r3("Second", 1)),
+        (vec![r3("Second", 1)], &r3("Mine", 4), r3("Second", 4)),
+        (vec![moved(logged.clone())], &logged, moved(logged.clone())),
+        (vec![moved(logged.clone())], &r3("Mine", 4), both),
+        (
+            vec![r3("Second", 1), r3("Third", 1), r3("Third", 2)],
+            &logged,
+            r3("Third", 2),
+        ),
+    ] {
+        let two = Two::new();
+        let asked = in_question(
+            &two,
+            &[std::slice::from_ref(&logged), &corrections[..]].concat(),
+        );
+        assert_eq!(asked.len(), corrections.len() + 1);
+        let put = two.answer(None, &asked[0], answer);
+        carried_out(&two, &put, &kept);
+    }
+
+    // The answer changed what the correction does: to another value than it
+    // was read at, which the application asks about, and to the same, by a
+    // correction before it, which only the store can tell.
+    for corrections in [vec![r3("Third", 1)], vec![r3("Changed", 1), r3("Third", 1)]] {
+        let two = Two::new();
+        let asked = in_question(
+            &two,
+            &[std::slice::from_ref(&logged), &corrections[..]].concat(),
+        );
+        let put = two.answer(None, &asked[0], &r3("Changed", 1));
+        for in_question in [put.in_question, two.send(), two.send()] {
+            let [InQuestion { save, question }] = &in_question[..] else {
+                panic!("{in_question:?}");
+            };
+            assert_eq!(Some(save), asked.last());
+            let [field] = &question.fields[..] else {
+                panic!("{question:?}");
+            };
+            let values = (&field.asked, &field.now);
+            assert_eq!(field.field, ["notes"]);
+            assert_eq!(values, (&Some(json!("Third")), &Some(json!("Changed"))));
+        }
+        assert_eq!(two.waiting(), 1);
+    }
+}
+
+/// A save answered twice in turn: each answer given while the correction
+/// waited is to have left the field as it was, and none given before it.
+#[test]
+fn a_correction_is_carried_out_past_answers_in_turn_that_left_its_field() {
+    let r3 = |notes, landings| record_of("r3", notes, landings);
+    // The correction made before the first answer, or after it.
+    for (first, second, before, after, kept) in [
+        (r3("Mine", 1), r3("Mine", 4), Some("Third"), None, Some(4)),
+        (r3("Mine", 4), r3("Mine", 1), None, Some("Third"), Some(1)),
+        (r3("New", 1), r3("New", 1), None, Some("Third"), Some(1)),
+        (r3("New", 1), r3("Mine", 1), Some("Third"), None, None),
+        (r3("New", 1), r3("Mine", 1), None, Some("Third"), None),
+    ] {
+        let two = Two::new();
+        two.save(None, &r3("Mine", 1));
+        let landings = |answer: &Value| answer["landings"].as_u64().unwrap();
+        if let Some(notes) = before {
+            two.save(None, &r3(notes, 1));
+        }
+        let asked = cautioned_again(&two);
+        two.answer(None, &asked[0], &first);
+        if let Some(notes) = after {
+            two.save(None, &r3(notes, landings(&first)));
+        }
+        let asked = cautioned_again(&two);
+        let put = two.answer(None, &asked[0], &second);
+        match kept {
+            Some(landings) => carried_out(&two, &put, &r3("Third", landings)),
+            None => {
+                let correction = one(put.in_question);
+                assert_eq!(Some(&correction), asked.last());
+                assert_eq!(one(two.send()), correction);
+            }
+        }
+    }
+}
+
+/// Two corrections of one field of a record made here, the first asked about by
+/// a caution of its own and answered: the second would change what that answer
+/// wrote, which did not make the record, so it is asked about. The log answered
+/// again as it was has the first correction carried out, and settles nothing of
+/// the field, so the second is still asked about, for the first's answer.
+#[test]
+fn an_answer_that_left_a_field_leaves_an_earlier_one_standing() {
+    let two = Two::new();
+    let r3 = |notes| record_of("r3", notes, 1);
+    two.save(None, &r3("Mine"));
+    two.save(None, &r3("Second"));
+    caution_the_last(&two);
+    two.save(None, &r3("Third"));
+    let asked = cautioned_again(&two);
+    let put = two.answer(None, &asked[0], &r3("Mine"));
+    assert_eq!(put.in_question.len(), 2, "{put:?}");
+    let put = two.answer(None, &asked[1], &r3("Second"));
+    assert_eq!(one(put.in_question), asked[2]);
+
+    let again = cautioned_again(&two);
+    assert_eq!((again.len(), &again[2]), (3, &asked[2]));
+    let put = two.answer(None, &again[0], &r3("Mine"));
+    assert_eq!(one(put.in_question), asked[2]);
+    assert_eq!(one(two.send()), asked[2]);
+    let (_, record) = read(&two.store().files(), "r3").unwrap();
+    assert_eq!(record, r3("Second"));
+}
+
+/// A correction made before the record was: of the one that was there, deleted
+/// on another device and then made here again as it was. It was not made over
+/// the save answered, so it is asked about.
+#[test]
+fn a_correction_not_read_over_the_save_that_made_the_record_is_asked_about() {
+    let two = Two::new();
+    let asked = record("Second", 1);
+    two.save(None, &asked);
+    two.theirs(&deletion("r1"));
+    let correction = one(two.send());
+    two.save(None, &record("As logged", 1));
+    let waiting = cautioned_again(&two);
+    assert_eq!((waiting.len(), &waiting[0]), (2, &correction));
+    let put = two.answer(None, &waiting[1], &record("As logged", 1));
+    asked_about_the_notes(&put.in_question, &correction, "Second", "As logged");
+    asked_about_the_notes(&two.send(), &correction, "Second", "As logged");
+    assert_eq!(two.on_the_server(), record("As logged", 1));
+}
+
+/// A record that the save answered made beside its own: a correction of it is
+/// carried out.
+#[test]
+fn a_correction_of_a_record_made_beside_the_answered_one_is_carried_out() {
+    let two = Two::new();
+    let mut logged = record_of("r4", "Mine", 1);
+    logged["beside"] = record_of("r3", "As added", 1);
+    let corrected = record_of("r3", "Corrected", 1);
+    let asked = in_question(&two, &[logged.clone(), corrected.clone()]);
+    assert_eq!(asked.len(), 2);
+    let put = two.answer(None, &asked[0], &logged);
+    carried_out(&two, &put, &corrected);
 }
 
 /// Two corrections waiting on one clash, neither ever held: the second is
@@ -807,7 +1006,7 @@ fn a_change_is_compared_by_field_and_by_record() {
             at: commit.to_string(),
             after: Vec::new(),
         };
-        let undone = undoes(&repo, &[&answer], &changeset, tip).unwrap();
+        let undone = undoes(&repo, &[&answer], &changeset, None, tip).unwrap();
         undone.into_iter().next()
     };
     let found = |commit: &str, files: &[_], deletes: &[_]| found_at(tip, commit, files, deletes);
@@ -867,4 +1066,52 @@ fn a_change_is_compared_by_field_and_by_record() {
         ),
         (Some("z.json".to_string()), None)
     );
+}
+
+/// The same, of a record that the save answered made, by a save read over it:
+/// one in a file with no `id`, and a list and a file that is not JSON, each
+/// one value. One made with no `id` as another went may be that one moved, so
+/// it counts as there before.
+#[test]
+fn a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id() {
+    let server = Server::start();
+    let (store, root) = crate::testing::fetched(&server.url());
+    let work = server.repo();
+    let made = [
+        ("n.json", r#"{"x":1,"l":[1],"y":1}"#),
+        ("one.txt", "one"),
+        ("two.txt", "two"),
+    ];
+    let first = Server::change(&work, &made);
+    let changed = [("n.json", r#"{"x":2,"l":[1],"y":1}"#), ("two.txt", "2")];
+    let answer = Server::change(&work, &changed);
+    move_all(&work, "n.json", "m.json");
+    let moved = git(&work, &["rev-parse", "main"]);
+    let again = Server::change(&work, &[("one.txt", "1")]);
+    crate::testing::refresh(&store).unwrap();
+    let mut copy = std::fs::read_dir(root.path()).unwrap();
+    let copy = copy.find_map(|entry| {
+        let path = entry.unwrap().path();
+        path.join("HEAD").exists().then_some(path)
+    });
+    let repo = Repository::open(&copy.unwrap()).unwrap();
+    let found = |[wrote, at]: [&String; 2], file: (&str, &str)| {
+        let answer = Answer {
+            wrote: vec![wrote.clone(), at.clone()],
+            at: at.clone(),
+            after: Vec::new(),
+        };
+        let (read_at, tip) = (commit_id(wrote), commit_id(at).unwrap());
+        let undone = undoes(&repo, &[&answer], &writes(&[file]), read_at, tip).unwrap();
+        !undone.is_empty()
+    };
+    let left = [&first, &answer];
+    assert!(!found(left, ("n.json", r#"{"x":2,"l":[1,2],"y":1}"#)));
+    assert!(!found(left, ("one.txt", "1")));
+    assert!(found(left, ("n.json", r#"{"x":3,"l":[1],"y":1}"#)));
+    assert!(found(left, ("two.txt", "3")));
+    assert!(found(
+        [&moved, &again],
+        ("m.json", r#"{"x":4,"l":[1],"y":1}"#)
+    ));
 }
