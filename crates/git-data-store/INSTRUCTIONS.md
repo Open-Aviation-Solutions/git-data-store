@@ -789,9 +789,9 @@ and `not_sent` says why).
   id `Saved::Kept` answers names no save kept anywhere, and only its commit is there.
 - **`in_place_of`**: an answer that saves again in the place of a save in question; confirming
   cautions is this too. The application is given the intent it replaces, so that it can keep
-  the ids that one made, and answers the new one's; the new save's `read_at` is the commit
-  that its values were read at (under "Known, and left", below). Asked about, nothing is
-  written, and the save in question stays as it was.
+  the ids that one made, and answers the new one's. Its `read_at` is the commit that every
+  value in the answer was read at (the rule is in `in_place_of`'s doc comment). Asked about,
+  nothing is written, and the save in question stays as it was.
 - **`drop_save`** (`drop_in_question` until 0.6.0): an answer that drops a save in question.
   It also drops a save that is **to be tried** (no commit, not in question), by the id an
   `Error::ReplayFailed` names, so that one the application fails at every time does not hold
@@ -916,10 +916,12 @@ and `not_sent` says why).
     file of a record that would be changed so, the store's own names that file alone
     (`the_store_asks_where_the_application_does_not`). An application that asks its rules again
     for why a save is in question, as after a restart, is to do the same where they would keep it.
-  - **A save made in place of one waiting is the person's word on it**, so it is kept over an
-    earlier answer at once, and not asked about for that: whether the store had asked, for the
-    answer's sake, or the application, for a reason of its own
-    (`a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once`).
+  - **A save made in place of one waiting is the person's word on it**, so the store keeps it
+    over an earlier answer at once, and does not ask about it for that: whether the store had
+    asked, for the answer's sake, or the application, for a reason of its own
+    (`a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once`). The
+    application's comparison still may: read at the replaced save's own `read_at`, it asks where
+    that answer has since changed the same field.
   - **Known, and left.** In each, both values stay in the history.
     - A person's answer gives a field the value it has already, and the save it answers had not
       changed that field. It is not one the answer wrote, so a save waiting may still change it.
@@ -950,9 +952,8 @@ and `not_sent` says why).
       application does reach this case: pilot-logbook's "Save it as it is", as released in
       v0.14.1, sends the older save's values again, read at the question's commit
       (its fix: Open-Aviation-Solutions/pilot-logbook#585).
-      So `read_at` is the commit that the answer's values were read at: the replaced save's own
-      (`WaitingSave::read_at`), which never moves, where that save's values are sent again, and
-      the question's only where the form was filled from the record as it was there.
+      So `read_at` is the commit that every value in the answer was read at (the rule is in
+      `in_place_of`'s doc comment).
     - An answer fails (`Error::Damaged`) where the commit of an earlier one that it settles is
       here but damaged, or that commit's parent is missing, as in 0.11.0.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a

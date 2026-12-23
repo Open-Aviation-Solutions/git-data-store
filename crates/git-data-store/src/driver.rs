@@ -284,16 +284,37 @@ impl GitStore {
     /// after the answer.
     ///
     /// If it is asked about, nothing is kept or tried, and the save in
-    /// question stays as it was. It is not asked about for what an earlier
-    /// answer wrote, whatever the one in question was asked about: the person
-    /// was asked about that save, and this is their word on it.
+    /// question stays as it was. The store does not ask about it for what an
+    /// earlier answer wrote, whatever the one in question was asked about: the
+    /// person was asked about that save, and this is their word on it. The
+    /// application's comparison still may: read at the replaced save's own
+    /// `read_at`, it asks where that answer has since changed the same field.
     ///
-    /// `read_at` is the commit that the answer's values were read at. Where
-    /// the replaced save's values are sent again, that is its own `read_at`
-    /// (`WaitingSave::read_at`), which never moves. The question's is right
-    /// only where the form was filled from the record as it was there: every
-    /// replay sets it anew, to the commit it was worked out at, and older
-    /// values said to be read there can replace newer ones unasked.
+    /// `read_at` is the commit that every value in the answer was read at.
+    ///
+    /// - **The replaced save's values sent again** (cautions confirmed): its
+    ///   own `read_at` (`WaitingSave::read_at`), which never moves. A field
+    ///   that was also changed since is then asked about each time, however
+    ///   often the same values are sent, so this is no way to settle a clash.
+    /// - **A clash settled, or a form changed:** the whole record as it was at
+    ///   one commit, the question's `read_at` or a later one (`files_at`), with
+    ///   only the fields that the person was shown and chose, or typed, put
+    ///   over it, read at that commit. Another value of the older save would
+    ///   replace a newer one unasked.
+    /// - **No `read_at`** (a save kept by a store before 0.5.0), or its commit
+    ///   not in the copy (after a `replace`): the values are not sent again as
+    ///   they are. The answer is made as for a clash, or the save is dropped.
+    ///   Given none, this reads at the branch's commit. A new record whose key
+    ///   the save itself made (`Base::Absent`) was read over nothing, and may
+    ///   be sent again.
+    /// - **A deletion confirmed** has no values: the commit of the record that
+    ///   the person was shown as they confirmed it, and no later one. Read at
+    ///   the save's own, it would be asked about each time where the record has
+    ///   changed since.
+    ///
+    /// Older values are not read at the question's `read_at`: every replay sets
+    /// it anew to the commit it was worked out at, which may hold a later
+    /// correction of the person's own.
     ///
     /// Nothing is fetched: the saves kept are sent as far as they can be.
     /// `intent` is called while the copy is held, so it asks nothing of the

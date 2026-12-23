@@ -470,12 +470,12 @@ What follows:
   rest.
 - **Why a save is in question is kept nowhere.** It is what `Replay::replay` answers for it
   now, worked out when `waiting` is asked (and cached in memory if that is slow).
-- **An answer is read at the commit that its values were read at**: the replaced save's own
-  `read_at` where that save's values are sent again, and the question's only where the form
-  was filled from the record as it was there. So a change from another device while the person
-  answers is seen: the gap in pilot-logbook#475 closes. (Until #82: "An answer carries the
-  commit the panel was showing, as any save does". The question's commit moves forward at
-  every replay, so older values read there undid later changes unasked.)
+- **An answer's `read_at` is the commit that every value in the answer was read at.** The
+  rule is in `in_place_of`'s doc comment (`crates/git-data-store/src/driver.rs`). So a change
+  from another device while the person answers is seen: the gap in pilot-logbook#475 closes.
+  (Until #82: "An answer carries the commit the panel was showing, as any save does". The
+  question's commit moves forward at every replay, so older values read there undid later
+  changes unasked.)
 - **A save in question is shown only in the panel that asks about it**, not among the
   records (decided by the owner, answer 3). It is not in the records yet, and may never be as
   written; showing it would keep the overlay this removes.
