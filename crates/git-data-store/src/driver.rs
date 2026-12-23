@@ -269,10 +269,7 @@ impl GitStore {
     /// Answer a save in question by saving again in its place: the same as
     /// `put`, but `intent` is given the intent of the save it replaces, so
     /// that the application can keep the ids that one made, and answers the
-    /// new one's; `read_at` is the commit the panel was showing: the
-    /// question's own, or a later one only where the form was filled from the
-    /// record as it is there, as an older value read there replaces a newer
-    /// one unasked. If the new
+    /// new one's. If the new
     /// save fits, or there is nothing to do, the one in question is dropped,
     /// and every save in question, or to be tried, is tried again, on the
     /// tip, in order: those that fit are kept after it. But the answer is the
@@ -287,9 +284,50 @@ impl GitStore {
     /// after the answer.
     ///
     /// If it is asked about, nothing is kept or tried, and the save in
-    /// question stays as it was. It is not asked about for what an earlier
-    /// answer wrote, whatever the one in question was asked about: the person
-    /// was asked about that save, and this is their word on it.
+    /// question stays as it was. The store does not ask about it for what an
+    /// earlier answer wrote, whatever the one in question was asked about: the
+    /// person was asked about that save, and this is their word on it. The
+    /// application's comparison still may: read at the replaced save's own
+    /// `read_at`, it asks where that answer has since changed the same field.
+    ///
+    /// `read_at` is the commit whose record the answer was made over. By what
+    /// is in hand:
+    ///
+    /// - **The replaced save's values, to send again as they are** (cautions
+    ///   confirmed): its own `read_at` (`WaitingSave::read_at`), which never
+    ///   moves. A field also changed since is asked about each time, so this is
+    ///   no way to settle a clash.
+    /// - **A clash to settle, or a form to change:** the commit whose record the
+    ///   person was shown as they chose or typed, and no later one: the
+    ///   question's `read_at`, or a later one only if the form was filled from
+    ///   the record there (`files_at`). The answer is that record with what the
+    ///   older save changed put over it (where what it asked differs from the
+    ///   record at its own `read_at`), and then what the person typed. A field
+    ///   it changed that was also changed since, or that the question names, is
+    ///   as they choose. No other value of the older save goes in, or is
+    ///   offered as theirs: it would replace a newer one unasked. Where its own
+    ///   `read_at` can't be read, what it changed isn't known: every field that
+    ///   differs is shown and chosen.
+    /// - **No record at that commit** (deleted elsewhere, or a new one whose
+    ///   form is changed): the whole record as the person was shown and
+    ///   confirmed, or typed, it. For a key the save did not make itself, the
+    ///   application decides what its absence means, and asks where a record is
+    ///   there by now.
+    /// - **No `read_at`** (a save kept by a store before 0.5.0), or its commit
+    ///   not here (after a `replace`): its values are not sent again as they
+    ///   are, and the answer is made as for a clash, or the save is dropped. A
+    ///   new record is sent again, though, read at the question's `read_at`,
+    ///   where it is not there at that commit (`Base::Absent`, for a key the
+    ///   save itself made). Never give none, which reads at the branch's
+    ///   commit.
+    /// - **A deletion to confirm** has no values: the commit of the record that
+    ///   the person was shown as they confirmed it, and no later one. Read at
+    ///   the save's own, it would be asked about each time where the record has
+    ///   changed since.
+    ///
+    /// Older values sent as they are over a record are not read at the
+    /// question's `read_at`: every replay sets it anew to the commit it was
+    /// worked out at, which may hold a later correction of the person's own.
     ///
     /// Nothing is fetched: the saves kept are sent as far as they can be.
     /// `intent` is called while the copy is held, so it asks nothing of the
