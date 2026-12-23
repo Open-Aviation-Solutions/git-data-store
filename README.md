@@ -86,9 +86,10 @@ replace the answer unasked.
 
 In `0.12.0`, which is breaking, a later correction of a record that the save answered had made
 is carried out again, in each field that the answer left alone, where `0.11.0` asked about it.
-An answer is to be read at the question's `read_at`, or its form filled from the record as it is
-at the commit it gives: one that sends an older value read at a newer commit replaces what is
-there, a correction of the person's own included, with nobody asked.
+An answer is to be filled, in every field the person did not touch, from the record as it is at
+the commit it gives as `read_at`: one that sends an older value read at a newer commit replaces
+what is there, a correction of the person's own included, with nobody asked. The question's own
+`read_at` is such a commit once the saves have been sent again.
 
 ## Reporting a problem, and contributing
 
