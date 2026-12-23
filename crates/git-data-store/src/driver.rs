@@ -269,7 +269,10 @@ impl GitStore {
     /// Answer a save in question by saving again in its place: the same as
     /// `put`, but `intent` is given the intent of the save it replaces, so
     /// that the application can keep the ids that one made, and answers the
-    /// new one's; `read_at` is the commit the panel was showing. If the new
+    /// new one's; `read_at` is the commit the panel was showing: the
+    /// question's own, or a later one only where the form was filled from the
+    /// record as it is there, as an older value read there replaces a newer
+    /// one unasked. If the new
     /// save fits, or there is nothing to do, the one in question is dropped,
     /// and every save in question, or to be tried, is tried again, on the
     /// tip, in order: those that fit are kept after it. But the answer is the

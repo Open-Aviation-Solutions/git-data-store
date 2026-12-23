@@ -84,7 +84,7 @@ pub(crate) fn undoes(
         };
         let wrote = settled_by(repo, &answer.wrote)?;
         let made = made(repo, answer)?;
-        let own = own(repo, answer, &made, &wrote)?;
+        let own = own(repo, answer, &made, &wrote);
         let since = match read_at {
             Some(read_at) if !own.is_empty() => since(repo, answer, read_at)?,
             _ => Vec::new(),
@@ -152,18 +152,21 @@ fn made(repo: &Repository, answer: &Answer) -> Result<Vec<Change>> {
 /// is on the branch then, one there was made elsewhere, or afresh here, which
 /// is not told apart. It is told by what an answer's commit changed (`wrote`),
 /// or by its file, where the answer did not write it or made no commit. Where
-/// that can't be read, it is taken to be there.
+/// that can't be read, it is taken to be there; and where one of the commits
+/// after the save's first is not here, all are, as what was there then, and
+/// what an answer changed, can't be told.
 fn own<'a>(
     repo: &Repository,
     answer: &Answer,
     made: &'a [Change],
     wrote: &[Change],
-) -> Result<Vec<&'a Change>> {
+) -> Vec<&'a Change> {
     let mut over = Vec::new();
-    for commit in answer.wrote.iter().skip(1).filter_map(|id| commit_id(id)) {
-        if repo.has_commit(commit)? {
-            over.extend(parent(repo, commit));
-        }
+    for commit in answer.wrote.iter().skip(1) {
+        let Some(on) = commit_id(commit).and_then(|id| parent(repo, id)) else {
+            return Vec::new();
+        };
+        over.push(on);
     }
     if answer.wrote.last() != Some(&answer.at) {
         over.extend(commit_id(&answer.at));
@@ -173,7 +176,7 @@ fn own<'a>(
         let there = |at: &ObjectId| !matches!(file_at(repo, *at, made.left()), Ok(None));
         wrote.any(|change| change.is_of(made)) || over.iter().any(there)
     };
-    Ok(made.iter().filter(|made| !is_there(made)).collect())
+    made.iter().filter(|made| !is_there(made)).collect()
 }
 
 /// What was changed by the save answered, and by each answer to it in turn,

@@ -941,9 +941,18 @@ and `not_sent` says why).
     - A person makes a record offline and deletes it, and another device makes it too. They answer
       the first save as it was: the deletion is carried out, and they are not asked, so the other
       device's record goes with it, as in 0.9.0 to 0.11.0.
+    - A person corrects one field of a record offline, then another, and another device changes the
+      first field. The send asks about the first correction, and merges and sends the second. An
+      answer to the first that holds the older value of the second field, read at the commit now
+      shown, replaces it: the second correction is lost and nobody is asked, as in 0.9.0 to 0.11.0.
+      A record's own id does not prevent it. So an application reads an answer at the question's
+      `read_at`, or fills its form from the record as it is now.
+    - An answer fails (`Error::Damaged`) where the commit of an earlier one that it settles is
+      here but damaged, or that commit's parent is missing, as in 0.11.0.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a
       person is asked about any change by a save it is noted on. Where only the commits of the save
-      answered are not here, what those changed is left out.
+      answered are not here, what those changed is left out, and a correction of a record it made
+      is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

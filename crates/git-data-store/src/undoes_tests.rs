@@ -652,8 +652,8 @@ fn a_correction_of_a_record_another_device_made_too_is_asked_about() {
     }
 }
 
-/// The first commit of the copy's history gone from it.
-fn lose_the_oldest(two: &Two) {
+/// A commit gone from the copy.
+fn lose(two: &Two, commit: &str) {
     let copy = two.here.path().join("copy");
     let packs = copy.join("objects/pack");
     let aside = tempdir().unwrap();
@@ -666,9 +666,14 @@ fn lose_the_oldest(two: &Two) {
             feed_git(&copy, &["unpack-objects", "-q"], &pack);
         }
     }
-    let oldest = git(&copy, &["rev-list", "--max-parents=0", "HEAD"]);
-    let (directory, file) = oldest.split_at(2);
+    let (directory, file) = commit.split_at(2);
     std::fs::remove_file(copy.join("objects").join(directory).join(file)).unwrap();
+}
+
+/// The first commit of the copy's history gone from it.
+fn lose_the_oldest(two: &Two) {
+    let copy = two.here.path().join("copy");
+    lose(two, &git(&copy, &["rev-list", "--max-parents=0", "HEAD"]));
 }
 
 /// A commit far back in the copy's history that is not there: an answer is
@@ -695,6 +700,36 @@ fn an_answer_is_taken_where_an_old_commit_is_missing() {
     lose_the_oldest(&two);
     let put = two.answer(None, &waiting[1], &record("As logged", 1));
     asked_about_the_notes(&put.in_question, &correction, "Second", "As logged");
+}
+
+/// Answered twice, and the first answer's commit is not in the copy any more:
+/// what it changed, or was given over, can't be told, so the correction is
+/// asked about, as it is where that commit is there.
+#[test]
+fn a_correction_is_asked_about_where_an_earlier_answer_cant_be_read() {
+    let r3 = |notes| record_of("r3", notes, 1);
+    let mine = r3("Mine");
+    // The first answer changed the notes, and the second changed them back; or
+    // it was given over another device's record, since deleted there.
+    for (first, theirs) in [(r3("New"), false), (mine.clone(), true)] {
+        let two = Two::new();
+        two.save(None, &mine);
+        two.save(None, &r3("Second"));
+        if theirs {
+            two.theirs(&r3("Theirs"));
+        }
+        let asked = questioned(&two, &Shared).remove(0);
+        two.answer(None, &asked, &first);
+        if theirs {
+            two.theirs(&deletion("r3"));
+        }
+        let asked = questioned(&two, &Shared);
+        two.edit(|saves| lose(&two, saves[0]["commits"][0].as_str().unwrap()));
+        let put = two.answer(None, &asked[0], &mine);
+        assert_eq!(one(put.in_question), asked[1]);
+        assert_eq!(one(two.send()), asked[1]);
+        assert_eq!(read(&two.store().files(), "r3").unwrap().1, mine);
+    }
 }
 
 /// Two corrections waiting on one clash, neither ever held: the second is
