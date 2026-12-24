@@ -180,6 +180,11 @@ pub(crate) struct Entry {
     pub asked: Vec<AskedField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked_of_answers: Vec<AskedField>,
+    /// The commit that the branch was at as a question about an answer last
+    /// said that what was changed since isn't known (`unseen::NOT_KNOWN`).
+    /// Left out as those are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_known_at: Option<String>,
 }
 
 /// A value that a question showed the person as there now.
@@ -286,6 +291,7 @@ impl Entry {
     pub fn not_in_question(&mut self) {
         (self.in_question, self.depends_on) = (false, None);
         (self.asked, self.asked_of_answers) = (Vec::new(), Vec::new());
+        self.not_known_at = None;
     }
 
     /// Note what a question about an answer to it showed, in place of what an
@@ -297,6 +303,11 @@ impl Entry {
         };
         self.asked_of_answers.retain(|noted| !is_one(noted));
         self.asked_of_answers.extend(shown);
+    }
+
+    /// Whether a question about it, or about an answer to it, showed anything.
+    pub fn was_asked(&self) -> bool {
+        !(self.asked.is_empty() && self.asked_of_answers.is_empty())
     }
 
     /// Whether a question about it, or about an answer to it, showed what is

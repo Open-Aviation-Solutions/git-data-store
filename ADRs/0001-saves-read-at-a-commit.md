@@ -500,7 +500,10 @@ What follows:
     its comparison asks about the answer first, may come before it), and the store notes them on the save
     (`asked` and `asked_of_answers` in `waiting.json`, which older versions ignore and leave out).
     So the same answer is taken the next time. Only a further change to one of them has it asked
-    about again, and the save can always be dropped.
+    about again, and the save can always be dropped. Where what was changed can't be told, and a
+    question has said so, a record that is not there is asked about again only if it was there then
+    (`not_known_at`): an application may make a new record's `id` anew at each try, which would be
+    asked about for ever.
   - **An application shows that question**, with every field of it, before the answer can be given
     again: the second time the store takes it as confirmed. The save's own question need not name
     those fields.

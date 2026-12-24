@@ -10,10 +10,15 @@
 //! One rule (`replaced_in`) tells it, over the files as they were before a
 //! change, as they are, and as the answer would leave them. It is asked first
 //! of the stored files (`replaced`), and an answer that replaces nothing there
-//! is taken there and then. Then it is asked of what the application says of
-//! the same files (`named`), only for the names: a question shows a field by
-//! the application's name, whichever file it is in. What the application's
-//! question doesn't speak of has the names it has in the files.
+//! that no question showed by its name there is taken there and then. Then it is
+//! asked of what the application says of the same files (`named`), only for the
+//! names: a question shows a field by the application's name, whichever file it
+//! is in. What the application's question doesn't speak of has the names it has
+//! in the files. The application may go over every record each time it is
+//! asked, so it is asked no more than that needs, and once over the same files.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use gix_hash::ObjectId;
 use serde_json::Value;
@@ -40,7 +45,12 @@ pub(crate) struct Answered<'a, A> {
     pub now: &'a Files,
     pub tip: ObjectId,
     pub changeset: &'a Changeset,
+    pub replayed: RefCell<BTreeMap<Over, Replayed>>,
 }
+
+/// The files that the application is asked about the answer over, with no
+/// base: a commit's, with the files at these paths as the answer has them.
+pub(crate) type Over = (ObjectId, Vec<String>);
 
 /// A record of the stored files, in the files of `change`, with each of its
 /// fields that the answer would replace.
@@ -73,24 +83,37 @@ impl<A: Replay> Answered<'_, A> {
     /// what that shows, to be noted.
     pub fn unseen(&self, repo: &Repository) -> Result<Option<(Question, Vec<AskedField>)>> {
         let asked = asked_of(repo, self.changeset, self.tip)?;
-        let mut since = self.since(repo, &asked)?;
+        let (mut since, all_known) = self.since(repo, &asked)?;
         let mut stored = replaced(&asked, &mut since);
+        for one in &mut stored {
+            let record = one.change.record();
+            let was_shown = |clash: &FieldClash| self.save.was_shown(Some(&record), clash);
+            one.fields.retain(|clash| !was_shown(clash));
+        }
+        stored.retain(|one| !one.fields.is_empty());
         if stored.is_empty() {
             return Ok(None);
         }
+        let asked_before = self.replayed.borrow().len();
         let (mut question, mut shows) = (None, Vec::new());
-        if let Some(now) = self.asks(repo, self.now)? {
-            let named = self.named(repo, &now, &since)?;
-            if !named.is_empty() {
+        if let Some(now) = self.asks(repo, self.tip, &Changeset::default())? {
+            let is_shown = |part: &FieldClash| self.save.was_shown(now.record.as_deref(), part);
+            // Which of them it would replace makes no difference then.
+            let fields = &now.question.fields;
+            let all_shown = !fields.is_empty() && fields.iter().all(is_shown);
+            let named = match all_shown {
+                true => Vec::new(),
+                false => self.named(repo, &now, &since)?,
+            };
+            if all_shown || !named.is_empty() {
                 let mut others = Vec::new();
                 for one in stored {
-                    if !self.speaks_of(repo, &now, one.change)? {
+                    if !self.speaks_of(repo, &now, one.change, asked.len() == 1)? {
                         others.push(one);
                     }
                 }
                 stored = others;
             }
-            let is_shown = |part: &FieldClash| self.save.was_shown(now.record.as_deref(), part);
             let unseen = named
                 .into_iter()
                 .filter(|(_, parts)| !parts.iter().all(is_shown));
@@ -105,12 +128,8 @@ impl<A: Replay> Answered<'_, A> {
             }
         }
         let mut paths = Vec::new();
-        for Replaced { change, mut fields } in stored {
+        for Replaced { change, fields } in stored {
             let record = change.record();
-            fields.retain(|clash| !self.save.was_shown(Some(&record), clash));
-            if fields.is_empty() {
-                continue;
-            }
             let path = change.was_in().to_string();
             let asked = question.get_or_insert_with(|| {
                 own_question(QuestionKind::Clash, String::new(), Some(path.clone()))
@@ -122,7 +141,9 @@ impl<A: Replay> Answered<'_, A> {
         }
         // The last that the application is asked is what comes of the answer,
         // as it may keep what it last answered.
-        self.app.replay(self.intent, self.was, self.now);
+        if self.replayed.borrow().len() > asked_before {
+            self.app.replay(self.intent, self.was, self.now);
+        }
         let Some(mut question) = question else {
             return Ok(None);
         };
@@ -137,8 +158,9 @@ impl<A: Replay> Answered<'_, A> {
                 false => format!("{}; and {why}", question.why),
             };
         }
-        if self.save.read_at.is_some() && self.here(repo, self.save.read_at.as_ref())?.is_none() {
-            question.why = FETCHED_AGAIN.to_string();
+        if !all_known {
+            let not_known = NOT_KNOWN[usize::from(self.save.read_at.is_none())];
+            question.why = format!("{not_known}: {}", question.why);
         }
         Ok(Some((question, shows)))
     }
@@ -153,16 +175,15 @@ impl<A: Replay> Answered<'_, A> {
         now: &Asks,
         since: &[Since],
     ) -> Result<Vec<(FieldClash, Vec<FieldClash>)>> {
-        let to = self.asks(repo, &self.now.with(self.changeset))?;
+        let to = self.asks(repo, self.tip, self.changeset)?;
         let mut changed = Vec::new();
+        let as_is = Changeset::default();
         for one in since {
             let before = match one.before {
-                Some(before) if repo.has_commit(before)? => {
-                    self.asks(repo, &self.now.at(before))?
-                }
+                Some(before) if repo.has_commit(before)? => self.asks(repo, before, &as_is)?,
                 _ => None,
             };
-            changed.push((before, self.asks(repo, &self.now.at(one.after))?));
+            changed.push((before, self.asks(repo, one.after, &as_is)?));
         }
         let change = |was, now| Change {
             paths: Vec::new(),
@@ -191,30 +212,51 @@ impl<A: Replay> Answered<'_, A> {
     }
 
     /// Whether the application's question over the files as they are speaks of
-    /// this record too: it is another with the record as the answer has it, or
-    /// the same though every other is.
-    fn speaks_of(&self, repo: &Repository, now: &Asks, record: &Change) -> Result<bool> {
+    /// this record too: it is about it, or the record is the `only` one that
+    /// the answer changes, over the files it was read at. Or else the question
+    /// is another with the record as the answer has it, or the same though
+    /// every other is; not where there is none over either, as of an
+    /// application that refuses the one without the others.
+    fn speaks_of(
+        &self,
+        repo: &Repository,
+        now: &Asks,
+        record: &Change,
+        only: bool,
+    ) -> Result<bool> {
+        let is_about_it = now.record == Some(record.record());
+        if is_about_it || (only && self.read_at == Some(self.tip)) {
+            return Ok(true);
+        }
         let with = |its: bool| {
             let mut part = self.changeset.clone();
             let is_part = |path: &String| record.paths.contains(path) == its;
             part.writes.retain(|file| is_part(&file.path));
             part.deletes.retain(is_part);
-            self.asks(repo, &self.now.with(&part))
+            self.asks(repo, self.tip, &part)
         };
-        let is_as_now = |asks: Option<Asks>| {
-            asks.is_some_and(|it| {
-                it.record == now.record && it.question.fields == now.question.fields
-            })
+        let (Some(alone), Some(others)) = (with(true)?, with(false)?) else {
+            return Ok(false);
         };
-        Ok(!is_as_now(with(true)?) || is_as_now(with(false)?))
+        let is_as_now =
+            |it: Asks| it.record == now.record && it.question.fields == now.question.fields;
+        Ok(!is_as_now(alone) || is_as_now(others))
     }
 
-    /// What the application asks about it over these files with no base: none
-    /// where it asks no question that names each field that would change.
-    fn asks(&self, repo: &Repository, files: &Files) -> Result<Option<Asks>> {
-        let question = match self.app.replay(self.intent, None, files) {
+    /// What the application asks about it with no base, over the files at a
+    /// commit with this part of the answer: none where it asks no question that
+    /// names each field that would change.
+    fn asks(&self, repo: &Repository, at: ObjectId, with: &Changeset) -> Result<Option<Asks>> {
+        let files = self.now.at(at).with(with);
+        let written = with.writes.iter().map(|file| &file.path);
+        let paths = written.chain(&with.deletes).cloned().collect();
+        let mut replayed = self.replayed.borrow_mut();
+        let replayed = replayed
+            .entry((at, paths))
+            .or_insert_with(|| self.app.replay(self.intent, None, &files));
+        let question = match replayed {
             Replayed::Nothing => own_question(QuestionKind::Clash, String::new(), None),
-            Replayed::Ask(question) if names_fields(&question) => question,
+            Replayed::Ask(question) if names_fields(question) => question.clone(),
             _ => return Ok(None),
         };
         let read_at = self.save.read_at.as_ref().and_then(|id| commit_id(id));
@@ -232,8 +274,11 @@ impl<A: Replay> Answered<'_, A> {
     /// What was changed since the save was read: since its `read_at`; and by
     /// each save and answer noted on it, as what a person has put back as it
     /// was read is changed all the same. Where one of them can't be read, all
-    /// that is `asked` is taken to be changed.
-    fn since(&self, repo: &Repository, asked: &[Change]) -> Result<Vec<Since>> {
+    /// that is `asked` is taken to be changed, and that is answered too: but
+    /// no record that is not there, and was not as a question last said so
+    /// (`Entry::not_known_at`). Its id may be made anew at each try, and be
+    /// asked about for ever.
+    fn since(&self, repo: &Repository, asked: &[Change]) -> Result<(Vec<Since>, bool)> {
         let mut since = Vec::new();
         let read_at = self.here(repo, self.save.read_at.as_ref())?;
         let mut all_known = read_at.is_some();
@@ -266,7 +311,15 @@ impl<A: Replay> Answered<'_, A> {
             }
         }
         if !all_known {
-            let changed = asked.iter().map(|one| Change {
+            let gone_since = match self.here(repo, self.save.not_known_at.as_ref())? {
+                Some(said_at) => Some(between(repo, said_at, self.tip)?),
+                None => None,
+            };
+            let counts = |one: &&Change| match &gone_since {
+                Some(gone) => one.was.is_some() || gone.iter().any(|it| it.is_of(one)),
+                None => true,
+            };
+            let changed = asked.iter().filter(counts).map(|one| Change {
                 paths: one.paths.clone(),
                 was: Some(Value::Null),
                 now: one.was.clone(),
@@ -278,7 +331,7 @@ impl<A: Replay> Answered<'_, A> {
                 in_hand: Vec::new(),
             });
         }
-        Ok(since)
+        Ok((since, all_known))
     }
 
     /// A commit, if it is here.
@@ -290,10 +343,14 @@ impl<A: Replay> Answered<'_, A> {
     }
 }
 
-/// Why, where the commit that the save was read at is not here: in words for
-/// a page to show as they are.
-pub(crate) const FETCHED_AGAIN: &str = "The copy on this device was fetched again after this was \
-     saved, so what was changed in the meantime isn't known.";
+/// What a question says first, where what was changed can't all be told, in
+/// words for a page to show as they are: as a commit is not here, or as the
+/// save has no `read_at`.
+pub(crate) const NOT_KNOWN: [&str; 2] = [
+    "The copy on this device was fetched again after this was saved, so what was changed in the \
+     meantime isn't known",
+    "This was saved by an older version, so what was changed in the meantime isn't known",
+];
 
 /// Each record of which the answer would replace what was changed, in a field
 /// of the stored files; and leaves of `since` what had one.

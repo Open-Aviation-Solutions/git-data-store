@@ -919,6 +919,40 @@ fn the_last_an_application_is_asked_is_what_comes_of_the_answer() {
     }
 }
 
+/// An ordinary clash is settled by asking the application once more than what
+/// comes of the answer, whichever of the two files the field is in, as each may
+/// go over all the records. Where there is more to tell, it is asked once over
+/// the same files, but for the last, over the files as they are.
+#[test]
+fn an_ordinary_clash_asks_the_application_once_more() {
+    let clashes = [(asks(5, 1), asks(9, 1)), (asks(1, 5), asks(1, 9))];
+    for (ours, theirs) in clashes {
+        let device = Device::new();
+        device.save(None, &ours);
+        device.theirs_are(&theirs);
+        device.send();
+        let app = Keeping(RefCell::default());
+        device.kept_at_once(&app, &ours);
+        let theirs = Some(theirs);
+        assert_eq!(
+            app.0.into_inner(),
+            [(false, theirs.clone()), (true, theirs)]
+        );
+    }
+    let device = Device::new();
+    device.save(None, &asks(5, 1));
+    device.theirs(9, 3);
+    device.send();
+    let app = Keeping(RefCell::default());
+    let saved = device.answer(&app, &asks(5, 1));
+    assert!(matches!(saved, Saved::Asked(_)), "{saved:?}");
+    let mut asked = app.0.into_inner();
+    asked.truncate(asked.len() - 2);
+    for (n, one) in asked.iter().enumerate() {
+        assert!(!asked[..n].contains(one), "{one:?} twice in {asked:?}");
+    }
+}
+
 /// Records each compared on its own, by their fields as they are stored, and
 /// the first that clashes asked about alone, as pilot-logbook's renewal of
 /// certificates is. An intent is each record to be, by its path, or null for
@@ -1033,6 +1067,102 @@ fn a_record_that_the_application_does_not_name_is_asked_about() {
         }
         let question = device.asked_once(&Each, &answer, &fields);
         assert!(question.why.contains("b.json"), "{question:?}");
+    }
+}
+
+/// An application that refuses records that don't agree with each other, here a
+/// total that is not the sum of two, before it compares any: the store can't
+/// tell from it whether its question speaks of the others, and asks about them.
+#[test]
+fn a_record_that_the_application_refuses_without_the_others_is_asked_about() {
+    struct Summed;
+    impl Replay for Summed {
+        fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
+            let [a, b, t] = ["a.json", "b.json", "t.json"].map(|path| {
+                let text = now.read(path).unwrap().remove(0).text;
+                let record: Value = serde_json::from_str(&text).unwrap();
+                record["x"].as_u64().unwrap()
+            });
+            match a + b == t {
+                true => Each.replay(intent, was, now),
+                false => question(QuestionKind::Refused, None, Vec::new()),
+            }
+        }
+    }
+    let x = |id: &str, x: u32| json!({ "id": id, "x": x });
+    let all = |a, b| json!({ "a.json": x("a", a), "b.json": x("b", b), "t.json": x("t", a + b) });
+    let texts = |all: Value| {
+        let all = all.as_object().unwrap().clone().into_iter();
+        all.map(|(path, record)| (path, record.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let files = texts(all(1, 1));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (&**path, &**text))
+        .collect();
+    let device = Device::with(&files);
+    device.save_by(&Summed, None, &all(5, 1));
+    let files = texts(all(9, 4));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (&**path, &**text))
+        .collect();
+    Server::change(&device.server.repo(), &files);
+    let asked = device.send_by(&Summed).remove(0).question;
+    assert_eq!(named(&asked), [("x".to_string(), json!(9))]);
+    let fields = [("x", json!(4)), ("x", json!(13))];
+    let question = device.asked_once(&Summed, &all(5, 1), &fields);
+    assert!(question.why.contains("b.json and t.json"), "{question:?}");
+}
+
+/// What was changed since the save was read can't all be told, and the answer
+/// adds a record whose `id` is made anew at each try, as pilot-logbook's new
+/// aircraft is: it is asked about once, saying why and naming its file. A
+/// record that was there then, and is deleted after, is still asked about.
+#[test]
+fn a_record_made_anew_at_each_try_is_asked_about_once() {
+    let gone = json!("0".repeat(39) + "1");
+    type Forget<'a> = &'a dyn Fn(&mut Value);
+    let forget: [(&str, Forget); 3] = [
+        ("fetched again", &|save| save["read_at"] = gone.clone()),
+        ("older version", &|save| save["read_at"] = Value::Null),
+        ("fetched again", &|save| {
+            save["answers"][0]["wrote"] = json!([gone]);
+            save["answers"][0]["at"] = gone.clone();
+        }),
+    ];
+    for (why, forget) in forget {
+        let other = json!({ "id": "b", "x": 1 });
+        let (text, own) = (other.to_string(), one(1, 1).to_string());
+        let device = Device::with(&[(ONE, &own), ("b.json", &text)]);
+        device.save_by(&Each, None, &only(one(5, 1)));
+        device.one_is(Some(&one(9, 1)));
+        device.send_by(&Each);
+        device.save_by(&Each, None, &json!({ "c.json": { "id": "c" } }));
+        device.send_by(&Each);
+        let file = device.here.path().join("waiting.json");
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        forget(&mut kept["saves"][0]);
+        std::fs::write(&file, kept.to_string()).unwrap();
+
+        let new = |n: u32| {
+            let record = json!({ "id": format!("new {n}"), "x": n });
+            json!({ ONE: one(5, 1), "b.json": other, format!("new-{n}.json"): record })
+        };
+        let absent = |saved: Saved, path: &str| {
+            let Saved::Asked(question) = saved else {
+                panic!("{path}: {saved:?}");
+            };
+            assert_eq!(named(&question), [(String::new(), Value::Null)]);
+            assert!(question.why.contains(path), "{question:?}");
+            assert!(question.why.contains(why), "{question:?}");
+        };
+        absent(device.answer(&Each, &new(1)), "new-1.json");
+        device.they_delete(&["b.json"]);
+        device.send_by(&Each);
+        absent(device.answer(&Each, &new(2)), "b.json");
+        device.kept_at_once(&Each, &new(3));
     }
 }
 
@@ -1237,7 +1367,8 @@ fn a_caution_confirmed_after_the_copy_was_fetched_again_is_asked_about_once() {
             let Saved::Asked(question) = saved else {
                 panic!("{saved:?}");
             };
-            assert!(question.why.contains("fetched again"), "{question:?}");
+            let says = |it: &str| question.why.contains(it);
+            assert!(says("fetched again") && says(ONE), "{question:?}");
             assert_eq!(named(&question), [(String::new(), Value::Null)]);
         }
         let saved = confirm();

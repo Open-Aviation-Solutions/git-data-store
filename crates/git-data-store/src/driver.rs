@@ -19,13 +19,14 @@
 use crate::files::file_at;
 use crate::save;
 use crate::undoes::{record_at, settles, undoes};
-use crate::unseen::{fields_over, Answered};
+use crate::unseen::{fields_over, Answered, NOT_KNOWN};
 use crate::waiting::{self, Answer, AskedField, Entry, Writer};
 use crate::{
     commit_id, journal, move_refs, reached, show_here, started_at, step, Changeset, Comparison,
     Error, FieldClash, Files, GitStore, Result, Saves,
 };
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use gix_hash::ObjectId;
@@ -49,8 +50,9 @@ pub trait Replay {
     /// another save made, and would change what that wrote, it may be asked more
     /// with `was` none, for a question that names the fields; and so for an
     /// answer that would replace what was changed since the save it answers
-    /// was read (`GitStore::in_place_of`), with `now` the files as they are, as
-    /// they were, and as that answer, or a part of it, would leave them. So name
+    /// was read (`GitStore::in_place_of`), with `now` the files as they are, and,
+    /// where that does not settle it, as they were, and as that answer, or a
+    /// part of it, would leave them. So name
     /// in it every field that the save would change: what it leaves out of a
     /// record that it is about, the person is not told of. The last it is asked
     /// then is of the save over the files as they are; an application that keeps
@@ -609,6 +611,7 @@ impl GitStore {
             answers: Vec::new(),
             asked: Vec::new(),
             asked_of_answers: Vec::new(),
+            not_known_at: None,
         };
         let came = self.try_on(
             repo,
@@ -664,6 +667,9 @@ impl GitStore {
                 let replaced = waiting.find(|save| Some(save.id.as_str()) == answering);
                 if let (Some(save), false) = (replaced, shown.is_empty()) {
                     save.note_asked_of_answer(shown);
+                    if NOT_KNOWN.iter().any(|it| question.why.starts_with(it)) {
+                        save.not_known_at = question.read_at.clone();
+                    }
                     if let Err(error) = saves.record.write(&self.place.waiting) {
                         saves.record.saves = before;
                         saves.record.write(&self.place.waiting).ok();
@@ -831,13 +837,18 @@ impl GitStore {
             _ => None,
         };
         let was = read_at.map(|id| files.at(id));
+        let now = files.at(tip);
+        // What would be asked with no base (`unseen`), where a question showed
+        // something: before what comes of the answer, which is to be the last,
+        // so that an ordinary clash is asked about but once more.
+        let was_asked = replaced.is_some_and(|save| save.was_asked());
+        let over_now = was_asked.then(|| ((tip, Vec::new()), app.replay(intent, None, &now)));
         let shown_by = |question: &Question| {
             let path = question.path.as_ref();
             let record = path.map(|path| record_at(repo, path, &[Some(tip), read_at]));
             Ok::<_, Error>(AskedField::of(question, record.transpose()?))
         };
-        let (changeset, message, compared) = match app.replay(intent, was.as_ref(), &files.at(tip))
-        {
+        let (changeset, message, compared) = match app.replay(intent, was.as_ref(), &now) {
             Replayed::Keep {
                 changeset,
                 message,
@@ -863,7 +874,6 @@ impl GitStore {
                 return Ok(Tried::Asked(question, Vec::new()));
             }
         }
-        let now = files.at(tip);
         if let Some(save) = replaced {
             let answered = Answered {
                 app,
@@ -874,6 +884,7 @@ impl GitStore {
                 now: &now,
                 tip,
                 changeset: &changeset,
+                replayed: RefCell::new(over_now.into_iter().collect()),
             };
             if let Some((question, shown)) = answered.unseen(repo)? {
                 return Ok(Tried::Asked(question, shown));

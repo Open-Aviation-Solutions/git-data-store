@@ -541,7 +541,7 @@ file, not the application's records:
           "after": ["<for a save on the branch then, each save after it that put there what the answer settled, by its id>"] }
       ],
       "asked": [ { "record": "<the id of the record that the question's path has, or the path>", "field": ["<a field it named>"], "now": "<what it said is there, any JSON; left out for nothing>" } ],
-      "asked_of_answers": [ ] }
+      "asked_of_answers": [ ], "not_known_at": "<the commit the branch was at as a question about an answer last said that what was changed isn't known>" }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -589,7 +589,7 @@ in `wrote`, newest first, so that the file grows by about 45 bytes for each whil
 question (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the whole
 note out where one of its saves is dropped or answered, so under them the others in it no longer
 stand, and a save in question may then replace what they wrote.
-**`asked` and `asked_of_answers`** (git-data-store#80, below) are left out where there are none, and
+**`asked`, `asked_of_answers` and `not_known_at`** (git-data-store#80, below) are left out where there are none, and
 the version is still 3. A file without them is read as one where nothing was shown yet. **0.9.0 to
 0.13.0 read a file with them**, and leave them out when they next write it: no save is lost by it,
 and the person is asked once more
@@ -990,7 +990,8 @@ and `not_sent` says why).
     is still there, and the answer would change that, but for a list that keeps it (`keeps`,
     `what_was_changed_in_a_list_is_asked_about_only_where_it_is_undone`). It is asked twice.
     - **Of the stored files**, by record and field as `undoes` does, wherever a record moved to. This
-      decides: most answers replace nothing there, and the application is not asked again.
+      decides: an answer that replaces nothing there, but what a question showed by its name there,
+      is taken.
     - **Of what the application says of the same files**, for the names, as a question's fields have
       them, so that the file a field is in makes no difference
       (`a_clash_settled_by_the_person_is_taken_at_once`). It is asked about the answer with no base,
@@ -998,12 +999,21 @@ and `not_sent` says why).
       leave them (`Files::with`). So a field that the answer leaves as it is is not asked about
       (`a_field_that_the_answer_leaves_as_it_is_is_not_asked_about`), nor one that others changed and
       changed back (`a_value_changed_and_changed_back_by_others_is_not_asked_about`).
+    - **An ordinary clash asks the application once more than the answer itself does**, as pilot-logbook
+      goes over every record each time: over the files as they are, and where all that it then names
+      was shown, that is enough. It is asked that first, where a question showed anything, so that the
+      last is what comes of the answer. Otherwise it is asked once over the same files, but for the
+      last (`an_ordinary_clash_asks_the_application_once_more`).
   - **What the application doesn't speak of** has the names it has in the files: all of it, where it
     doesn't ask a `Clash` or `Gone` that names fields, or names none that is replaced
     (`the_store_names_what_the_application_does_not`); or each record that its question is not about
     (`a_record_that_the_application_does_not_name_is_asked_about`). A record is one it is about if the
+    question is about it by its `id`; or the answer, read at the tip, changes no other; or the
     question is another with that record as the answer has it, or the same with every other so
-    (`speaks_of`). `why` names the files, as a field does not say which it is in.
+    (`speaks_of`). Where the application asks nothing over one of those, as it refuses the one
+    without the others, it is taken not to be
+    (`a_record_that_the_application_refuses_without_the_others_is_asked_about`): a field may then
+    be asked about by both its names. `why` names the files, as a field does not say which it is in.
   - **What was changed** is what differs between the save's `read_at` and the tip; and what a save or
     answer noted in `answers` changed, as a person may have put back the very value that the save was
     read at, as their later word (`a_value_changed_after_the_question_was_not_shown`). Not a field
@@ -1011,9 +1021,11 @@ and `not_sent` says why).
     back what the person had in hand. What else the answer changed counts
     (`what_an_answer_to_an_earlier_save_changed_is_asked_about`).
     - Where a commit of these can't be read, everything counts
-      (`where_what_was_read_is_not_known_the_answer_is_asked_about`). Where that is the save's
-      `read_at`, `why` says that the copy was fetched again
-      (`a_caution_confirmed_after_the_copy_was_fetched_again_is_asked_about_once`).
+      (`where_what_was_read_is_not_known_the_answer_is_asked_about`), or the save has no `read_at`
+      (version 1). `why` then begins by saying so (`NOT_KNOWN`), before it names the files
+      (`a_caution_confirmed_after_the_copy_was_fetched_again_is_asked_about_once`). From then on a
+      record that is not there counts only if it was there as that was said (`not_known_at`)
+      (`a_record_made_anew_at_each_try_is_asked_about_once`).
   - **Shown** is what was noted as shown (`Entry::was_shown`): the field, or the whole that it is in,
     in a question about the same record, with the value still there. So a deletion is taken at once
     where each part that was changed was shown (`a_deletion_over_what_was_shown_is_taken_at_once`),
@@ -1029,7 +1041,8 @@ and `not_sent` says why).
     with no fields shows nothing, but a `Gone` that the record at its path is not there
     (`a_record_deleted_since_is_put_back_only_once_that_was_shown`).
   - **It always ends**: a question names every field that is asked about, and each is noted, so the
-    same answer over the same files has nothing left to ask. The note is written last, once the
+    same answer over the same files has nothing left to ask, though it adds a record whose `id` is made
+    anew at each try, as pilot-logbook's new aircraft (`not_known_at`, above). The note is written last, once the
     question is made (`what_nobody_was_asked_was_not_shown`), and taken out again where that fails
     (`what_could_not_be_noted_was_not_shown`).
   - **The last that an application is asked** is the answer over the files as they are, with its base,
@@ -1043,6 +1056,10 @@ and `not_sent` says why).
   - **Known, and left.** In all but the last three a person is asked once more than they need be.
     - Another device made the same change as the save did, to a field that the answer changes to
       something else: the question did not name it, as there was no clash.
+    - The person saved the same field again before a send that asks about the first save: that question
+      is worked out before the later save is put on, so it has the value from under it, until the next.
+    - An earlier save of the same record was answered first, and a field was so shown for the second
+      that nobody else changed: another that the earlier answer replaced brings it in.
     - A page works a question out afresh and shows more than the store was told, as pilot-logbook's
       does for a caution; or a file of a record with no `id` is renamed between the two tries.
     - An older version of the application is used in between, or a damaged copy was fetched again.
