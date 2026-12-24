@@ -81,13 +81,16 @@ impl Replay for Joined {
 const LIST: &str = "lists/l.json";
 
 /// A record that is a list, compared element by element by their ids, as
-/// checklist's items are. An intent is each element's value, by its id.
+/// checklist's items are. An intent is each element's value, by its id, and with
+/// them the record's notes, if it has any, which are no part of the list.
 struct List;
 
 fn list_of(items: &Value) -> String {
+    let notes = items.get("notes");
     let items = items.as_object().unwrap().iter();
+    let items = items.filter(|(id, _)| *id != "notes");
     let items: Vec<_> = items.map(|(id, x)| json!({ "id": id, "x": x })).collect();
-    json!({ "id": "l", "list": items }).to_string()
+    json!({ "id": "l", "list": items, "notes": notes }).to_string()
 }
 
 impl Replay for List {
@@ -97,7 +100,9 @@ impl Replay for List {
             let record: Value = serde_json::from_str(&text).unwrap();
             let items = record["list"].as_array().unwrap().iter();
             let items = items.map(|it| (it["id"].as_str().unwrap().to_string(), it["x"].clone()));
-            Value::Object(items.collect())
+            let notes = Some(&record["notes"]).filter(|notes| !notes.is_null());
+            let notes = notes.map(|notes| ("notes".to_string(), notes.clone()));
+            Value::Object(items.chain(notes).collect())
         };
         let asked: Value = serde_json::from_str(intent).unwrap();
         let was = was.map_or(Base::Unknown, |was| Base::Present(seen(was)));
@@ -257,5 +262,51 @@ fn a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out() {
         };
         let there = git(&device.server.repo(), &["show", &format!("main:{LIST}")]);
         assert_eq!(there.trim(), list_of(&list));
+    }
+}
+
+/// Two saves in question, of a list and of the notes beside it. The person
+/// changes an element of the list, and then answers the second save, putting
+/// one in, or changing the same element once more, as they do. The first save
+/// keeps what the answer did to the list, but would take out the element that
+/// they changed, which is asked about; one that leaves it as the answer has it
+/// is carried out.
+#[test]
+fn a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change() {
+    let list = |a: u32, c: u32, notes: u32| json!({ "a": a, "c": c, "notes": notes });
+    for asked in [true, false] {
+        let device = Device::new();
+        let theirs = |list: &Value| {
+            Server::change(&device.server.repo(), &[(LIST, &list_of(list))]);
+        };
+        theirs(&list(1, 1, 1));
+        crate::testing::refresh(&device.store()).unwrap();
+        let first = match asked {
+            true => json!({ "a": 2, "notes": 1 }),
+            false => list(2, 1, 1),
+        };
+        device.save_by(&List, None, &first);
+        theirs(&list(3, 1, 1));
+        assert_eq!(device.send_by(&List).len(), 1);
+        device.save_by(&List, None, &list(3, 1, 2));
+        theirs(&list(3, 1, 3));
+        let in_question = device.send_by(&List);
+        assert_eq!(in_question.len(), 2, "{in_question:?}");
+        device.save_by(&List, None, &list(3, 5, 3));
+        let mut answer = list(3, if asked { 5 } else { 6 }, 2);
+        answer["d"] = json!(1);
+        let (shown, intent) = (device.shown(), |_: &str| answer.to_string());
+        let second = &in_question[1].save;
+        let store = device.store();
+        let put = store.in_place_of(None, second, Some(&shown), intent, &List);
+        let saved = put.unwrap().saved;
+        assert!(matches!(saved, Saved::Kept { .. }), "{saved:?}");
+        assert_eq!(device.send_by(&List).len(), 1);
+        answer["a"] = json!(1);
+        if asked {
+            answer["c"] = json!(1);
+        }
+        theirs(&answer);
+        assert_eq!(device.send_by(&List).len(), usize::from(asked), "{first}");
     }
 }

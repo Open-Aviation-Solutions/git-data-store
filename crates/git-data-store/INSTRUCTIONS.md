@@ -583,7 +583,9 @@ does: nothing stored changed (git-data-store#84).
 An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
 0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
 in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
-question (`saves_that_arrive_are_noted_together_and_dropped_alone`). A save is a
+question (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the whole
+note out where one of its saves is dropped or answered, so under them the others in it no longer
+stand, and a save in question may then replace what they wrote. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -861,7 +863,11 @@ and `not_sent` says why).
     branch had once it was given (`at`). The two are compared field by field, as `three_way`
     compares, but in the stored files, as the store does not see an application's views: a file
     that is not JSON is one value, and so is a list, but that one which still has all that the
-    answer put in it, and nothing that it took out, changes nothing the answer wrote (`keeps`,
+    answer put in it, in its place, and nothing that it took out, changes nothing the answer wrote
+    (`keeps`; never where an `id` is there twice, or is null,
+    `a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told`). What an earlier answer or
+    save changed in that list is still looked at
+    (`a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change`,
     `a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out`). A record the answer made is written whole,
     but for the next two.
   - **A deletion is carried out only of a record the save answered had made**, by its first

@@ -12,7 +12,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::repository::Repository;
 use crate::testing::{feed_git, git, stopped_at, writes, Server, MAY_WRITE};
-use crate::undoes::undoes;
+use crate::undoes::{keeps, undoes};
 use crate::waiting::Answer;
 use crate::{
     commit_id, three_way, Base, Changeset, Compared, FieldClash, Files, GitStore, InQuestion, Put,
@@ -1371,4 +1371,32 @@ fn saves_that_arrive_are_noted_together_and_dropped_alone() {
     two.edit(|saves| assert_eq!(its(saves)[0]["wrote"].as_array().unwrap().len(), 1));
     assert_eq!(one(two.send()), first);
     assert_eq!(two.on_the_server(), record("As logged", 1));
+}
+
+/// A list keeps what was changed in it only where that can be told: not where
+/// an `id` is there twice, or is null, nor where what was put in since is moved.
+#[test]
+fn a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told() {
+    let one = |id: Value, x: u32| json!({ "id": id, "x": x });
+    let keeps = |was: &[Value], now: &[Value], asked: &[Value]| {
+        let [was, now, asked] = [was, now, asked].map(|list| Value::Array(list.to_vec()));
+        keeps(Some(&was), Some(&now), Some(&asked))
+    };
+    for id in [json!("a"), Value::Null] {
+        let (first, second) = (one(id.clone(), 1), one(id, 2));
+        let both = [first.clone(), second.clone()];
+        let turned = [second.clone(), first.clone()];
+        assert!(!keeps(&both, &[second], &[first]));
+        assert!(!keeps(&both, &turned, &both));
+    }
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|id| one(json!(id), 1));
+    let a2 = one(json!("a"), 2);
+    let was = [a.clone(), b.clone()];
+    let put = [a.clone(), c.clone(), b.clone()];
+    assert!(!keeps(&was, &put, &[a.clone(), b.clone(), c.clone()]));
+    assert!(keeps(&was, &put, &[a2.clone(), c.clone(), b.clone()]));
+    let put = [a.clone(), b.clone(), c.clone(), d.clone()];
+    assert!(!keeps(&was, &put, &[a.clone(), b.clone(), d, c]));
+    // Nothing was put in or moved: the order may be anew.
+    assert!(keeps(&was, &[a2.clone(), b.clone()], &[b, a2]));
 }
