@@ -311,8 +311,11 @@ impl Entry {
         let mut noted = self.asked.iter().chain(&self.asked_of_answers);
         noted.any(|noted| {
             let within = clash.field.strip_prefix(noted.field.as_slice());
+            // That nothing was there showed no part of what is.
+            let is_there = |within: &[String]| within.is_empty() || noted.now.is_some();
+            let is_now = |within: &[String]| kept(field_of(&noted.now, within)) == now;
             noted.record.as_deref() == record
-                && within.is_some_and(|within| kept(field_of(&noted.now, within)) == now)
+                && within.is_some_and(|within| is_there(within) && is_now(within))
         })
     }
 

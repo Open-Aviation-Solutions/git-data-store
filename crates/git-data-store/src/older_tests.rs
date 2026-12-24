@@ -288,6 +288,16 @@ impl Device {
         Server::change(&self.server.repo(), &files);
     }
 
+    fn they_delete(&self, paths: &[&str]) {
+        let deletes: String = paths.iter().map(|path| format!("D {path}\n")).collect();
+        let gone = format!(
+            "commit refs/heads/main\ncommitter E <e@example.invalid> 1765800000 +0000\n\
+             data 4\nGone\nfrom refs/heads/main^0\n{deletes}"
+        );
+        let import = ["fast-import", "--quiet"];
+        feed_git(&self.server.repo(), &import, gone.as_bytes());
+    }
+
     /// Both values as the server has them.
     fn on_the_server(&self) -> (Value, Value) {
         let read = |path: &str| -> Value {
@@ -344,8 +354,8 @@ impl Device {
     }
 
     /// Asked about once, with exactly these fields and what each has now, and
-    /// nothing changed; and then taken.
-    fn asked_once(&self, app: &impl Replay, asked: &Value, fields: &[(&str, Value)]) {
+    /// nothing changed; and then taken. Answers the question.
+    fn asked_once(&self, app: &impl Replay, asked: &Value, fields: &[(&str, Value)]) -> Question {
         let shown = self.shown();
         let Saved::Asked(question) = self.answer(app, asked) else {
             panic!("{asked}: not asked about");
@@ -356,6 +366,16 @@ impl Device {
             .map(|(field, now)| (field.to_string(), now.clone()));
         assert_eq!(named(&question), fields.collect::<Vec<_>>(), "{asked}");
         self.kept_at_once(app, asked);
+        question
+    }
+
+    /// The commit that the first save waiting was read at isn't here, as after
+    /// a damaged copy was fetched again.
+    fn forget_what_was_read(&self) {
+        let file = self.here.path().join("waiting.json");
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept["saves"][0]["read_at"] = json!("0".repeat(39) + "1");
+        std::fs::write(&file, kept.to_string()).unwrap();
     }
 }
 
@@ -534,7 +554,7 @@ fn what_was_asked_is_not_asked_again_unless_it_changed() {
         Server::move_on(&device.server.repo());
         assert_eq!(device.send().len(), 1);
         match changed {
-            true => device.asked_once(&Joined, &asks(5, 1), &[("flight/count", json!(4))]),
+            true => drop(device.asked_once(&Joined, &asks(5, 1), &[("flight/count", json!(4))])),
             false => device.kept_at_once(&Joined, &asks(5, 1)),
         }
     }
@@ -589,17 +609,42 @@ fn a_record_deleted_since_is_put_back_only_once_that_was_shown() {
 
     let device = Device::new();
     device.save(None, &asks_on(1, 1, 0, 2));
-    let gone = "commit refs/heads/main\ncommitter E <e@example.invalid> 1765800000 +0000\n\
-         data 4\nGone\nfrom refs/heads/main^0\nD flights/1.json\n";
-    feed_git(
-        &device.server.repo(),
-        &["fast-import", "--quiet"],
-        gone.as_bytes(),
-    );
+    device.they_delete(&["flights/1.json"]);
     assert_eq!(device.send().remove(0).question.kind, QuestionKind::Gone);
     let moved = asks_on(1, 1, 0, 2);
     device.kept_at_once(&Joined, &moved);
     assert_eq!(device.now(), Some(moved));
+}
+
+/// Both files of a record gone, and the question said so of the record, by the
+/// entry's file, as pilot-training's does: put back as it is, it is taken at
+/// once, as the question was of both, though neither file alone changes it.
+#[test]
+fn a_record_of_two_files_that_was_said_to_be_gone_is_put_back_at_once() {
+    struct Said;
+    impl Replay for Said {
+        fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
+            let mut came = Joined.replay(intent, was, now);
+            if let Replayed::Ask(question) = &mut came {
+                if question.kind == QuestionKind::Gone {
+                    question.path = Some(ENTRY.to_string());
+                    question.fields = vec![FieldClash {
+                        field: Vec::new(),
+                        was: Base::Unknown,
+                        asked: serde_json::from_str(intent).unwrap(),
+                        now: None,
+                    }];
+                }
+            }
+            came
+        }
+    }
+    let device = Device::new();
+    device.save_by(&Said, None, &asks(5, 1));
+    device.they_delete(&[ENTRY, "flights/1.json"]);
+    let asked = device.send_by(&Said).remove(0).question;
+    assert_eq!(named(&asked), [(String::new(), Value::Null)]);
+    device.kept_at_once(&Said, &asks(5, 1));
 }
 
 /// The flight moved to another file by the save that changed its landings.
@@ -654,7 +699,7 @@ fn a_save_that_waits_too_has_changed_nothing() {
         let in_question = device.send();
         assert_eq!(in_question.len(), 2, "{in_question:?}");
         match asked {
-            true => device.asked_once(&Joined, &answer, &[("flight/count", json!(9))]),
+            true => drop(device.asked_once(&Joined, &answer, &[("flight/count", json!(9))])),
             false => device.kept_at_once(&Joined, &answer),
         }
     }
@@ -733,10 +778,7 @@ fn where_what_was_read_is_not_known_the_answer_is_asked_about() {
     let device = Device::new();
     device.save(None, &asks(5, 1));
     device.theirs(9, 3);
-    let file = device.here.path().join("waiting.json");
-    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    kept["saves"][0]["read_at"] = json!("0".repeat(39) + "1");
-    std::fs::write(&file, kept.to_string()).unwrap();
+    device.forget_what_was_read();
     assert_eq!(named(&device.send().remove(0).question).len(), 2);
     device.kept_at_once(&Joined, &asks(5, 1));
 }
@@ -780,7 +822,12 @@ fn the_store_names_what_the_application_does_not() {
     device.send_by(&Silent);
     device.save(None, &asks(8, 3));
     let fields = [("notes", json!(8)), ("landings", json!(3))];
-    device.asked_once(&Silent, &asks(5, 1), &fields);
+    let question = device.asked_once(&Silent, &asks(5, 1), &fields);
+    let files = [ENTRY, "flights/1.json"];
+    assert!(
+        files.iter().all(|it| question.why.contains(it)),
+        "{question:?}"
+    );
 }
 
 /// What was shown, as `waiting.json` has it; and the file as 0.9.0 to 0.13.0
@@ -869,6 +916,333 @@ fn the_last_an_application_is_asked_is_what_comes_of_the_answer() {
             assert_eq!(asked.pop(), Some((false, now.clone())));
         }
         assert_eq!(asked.pop(), Some((true, now)));
+    }
+}
+
+/// Records each compared on its own, by their fields as they are stored, and
+/// the first that clashes asked about alone, as pilot-logbook's renewal of
+/// certificates is. An intent is each record to be, by its path, or null for
+/// one to be deleted. A record made anew is not compared. Where `BUSY` is
+/// there, a save that fits has a caution, but one with `sure`.
+struct Each;
+
+const BUSY: &str = "busy.json";
+
+impl Replay for Each {
+    fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
+        let mut asked: serde_json::Map<_, _> = serde_json::from_str(intent).unwrap();
+        let sure = asked.remove("sure").is_some();
+        let read = |files: &Files, path: &str| -> Option<Value> {
+            let file = files.read(path).unwrap().pop()?;
+            Some(serde_json::from_str(&file.text).unwrap())
+        };
+        let (mut changeset, mut compared) = (Changeset::default(), None);
+        for (path, record) in &asked {
+            let there = read(now, path);
+            let base = was.map(|was| read(was, path));
+            let is_new = there.is_none() && !matches!(base, Some(Some(_)));
+            let base = match base {
+                _ if is_new => Base::Absent,
+                None => Base::Unknown,
+                Some(read) => read.map_or(Base::Absent, Base::Present),
+            };
+            let record = Some(record).filter(|record| !record.is_null());
+            let (came, comparison) = three_way(&base, record, there.as_ref());
+            compared = Some(comparison);
+            let record = match came {
+                Compared::AlreadyThere => continue,
+                Compared::Unchanged => record.cloned(),
+                Compared::Merged(record) => Some(record),
+                Compared::Clash(fields) => {
+                    return question(QuestionKind::Clash, Some(path.clone()), fields)
+                }
+            };
+            match record {
+                Some(record) => changeset
+                    .writes
+                    .extend(writes(&[(path, &record.to_string())]).writes),
+                None => changeset.deletes.push(path.clone()),
+            }
+        }
+        if changeset.is_empty() {
+            return Replayed::Nothing;
+        }
+        if read(now, BUSY).is_some() && !sure {
+            return question(QuestionKind::Cautions, None, Vec::new());
+        }
+        Replayed::Keep {
+            changeset,
+            message: "Save".to_string(),
+            compared,
+        }
+    }
+}
+
+const ONE: &str = "a.json";
+
+/// A device with the record `ONE`, of these notes and landings.
+fn with_one(notes: u32, landings: u32) -> Device {
+    Device::with(&[(ONE, &one(notes, landings).to_string())])
+}
+
+fn one(notes: u32, landings: u32) -> Value {
+    json!({ "id": "a", "notes": notes, "landings": landings })
+}
+
+fn only(record: Value) -> Value {
+    json!({ ONE: record })
+}
+
+impl Device {
+    /// Another device's save of `ONE`, or its deletion.
+    fn one_is(&self, record: Option<&Value>) {
+        let repo = self.server.repo();
+        match record {
+            Some(record) => drop(Server::change(&repo, &[(ONE, &record.to_string())])),
+            None => self.they_delete(&[ONE]),
+        }
+    }
+
+    fn one(&self) -> Value {
+        let file = self.store().files().read(ONE).unwrap().remove(0);
+        serde_json::from_str(&file.text).unwrap()
+    }
+}
+
+/// An answer that writes two records, of which the application's question
+/// names the first alone: what it replaces in the other is asked about too, by
+/// its name in the file, and the question says which file. With what others
+/// changed in the first as well, the one question has both.
+#[test]
+fn a_record_that_the_application_does_not_name_is_asked_about() {
+    let x = |id: &str, x: u32, y: u32| json!({ "id": id, "x": x, "y": y });
+    let both = |a: Value, b: Value| json!({ "a.json": a, "b.json": b });
+    for y in [1, 4] {
+        let files = [("a.json", x("a", 1, 1)), ("b.json", x("b", 1, 1))];
+        let files = files.map(|(path, record)| (path, record.to_string()));
+        let device = Device::with(&[(files[0].0, &files[0].1), (files[1].0, &files[1].1)]);
+        let answer = both(x("a", 5, 1), x("b", 5, 1));
+        device.save_by(&Each, None, &answer);
+        let (a, b) = (x("a", 9, y).to_string(), x("b", 9, 1).to_string());
+        Server::change(&device.server.repo(), &[("a.json", &a), ("b.json", &b)]);
+        let asked = device.send_by(&Each).remove(0).question;
+        assert_eq!(named(&asked), [("x".to_string(), json!(9))]);
+        let mut fields = vec![("x", json!(9))];
+        if y == 4 {
+            fields.insert(0, ("y", json!(4)));
+        }
+        let question = device.asked_once(&Each, &answer, &fields);
+        assert!(question.why.contains("b.json"), "{question:?}");
+    }
+}
+
+/// A list that has an `id` twice: what was taken out of it is put back only
+/// once that was asked about; and in one compared by its ids, what was put in
+/// between two others is moved only so.
+#[test]
+fn a_list_that_was_changed_is_replaced_only_once_that_was_shown() {
+    let (a, b, c) = (|x| item("a", x), item("b", 1), item("c", 5));
+    let theirs = |device: &Device, list: Value| {
+        Server::change(&device.server.repo(), &[(LIST, &list_of(&list))]);
+    };
+    let device = Device::with(&[(LIST, &list_of(&json!([a(1), a(2)])))]);
+    device.save_by(&List::Whole, None, &json!([a(5)]));
+    theirs(&device, json!([a(1), a(2), b]));
+    assert_eq!(device.send_by(&List::Whole).len(), 1);
+    device.save_by(&List::Whole, None, &json!([a(2)]));
+    let now = ("list", json!([a(2)]));
+    device.asked_once(&List::Whole, &json!([a(1)]), &[now]);
+
+    let device = Device::with(&[(LIST, &list_of(&json!([a(1), b])))]);
+    device.save_by(&List::ById, None, &json!([a(2), b]));
+    theirs(&device, json!([a(3), b]));
+    device.send_by(&List::ById);
+    theirs(&device, json!([a(3), c, b]));
+    let asked = device.send_by(&List::ById).remove(0).question;
+    assert_eq!(named(&asked), [("items/a".to_string(), json!([a(3)]))]);
+    let order = ("order", json!(["a", "c", "b"]));
+    device.asked_once(&List::ById, &json!([a(2), b, c]), &[order]);
+}
+
+/// The question said that the record was gone, and the person made it again,
+/// without its landings: those are put back only once that was asked about.
+#[test]
+fn a_field_left_out_of_a_record_made_again_was_not_shown() {
+    let device = with_one(1, 1);
+    device.save_by(&Each, None, &only(one(5, 1)));
+    device.one_is(None);
+    let asked = device.send_by(&Each).remove(0).question;
+    assert_eq!(named(&asked), [(String::new(), Value::Null)]);
+    device.save_by(&Each, None, &only(json!({ "id": "a", "notes": 5 })));
+    let gone = ("landings", Value::Null);
+    device.asked_once(&Each, &only(one(5, 1)), &[gone]);
+}
+
+/// Two saves in question over the notes, the second made over the first. The
+/// first is answered with older landings, which is confirmed. That is not what
+/// the person had in hand as they made the second: an answer to it that has
+/// the landings of others is asked about.
+#[test]
+fn what_an_answer_to_an_earlier_save_changed_is_asked_about() {
+    let device = with_one(1, 1);
+    device.save_by(&Each, None, &only(one(5, 1)));
+    device.save_by(&Each, None, &only(one(7, 1)));
+    device.one_is(Some(&one(9, 3)));
+    let [first, second] = &device.send_by(&Each)[..] else {
+        panic!("not both in question");
+    };
+    let answer = |save: &InQuestion, asked| device.answer_to(&save.save, &Each, &only(asked));
+    let saved = answer(first, one(5, 1)).unwrap();
+    let Saved::Asked(question) = saved else {
+        panic!("{saved:?}");
+    };
+    assert_eq!(named(&question), [("landings".to_string(), json!(3))]);
+    assert!(matches!(answer(first, one(5, 1)), Ok(Saved::Kept { .. })));
+    let saved = answer(second, one(7, 3)).unwrap();
+    let Saved::Asked(question) = saved else {
+        panic!("{saved:?}");
+    };
+    assert!(named(&question).contains(&("landings".to_string(), json!(1))));
+    assert!(matches!(answer(second, one(7, 3)), Ok(Saved::Kept { .. })));
+}
+
+/// The landings were changed after the question, by another device or here, and
+/// the answer is read at the question's commit: they are merged, and as nothing
+/// of them is replaced, nothing is asked about them.
+#[test]
+fn a_field_that_the_answer_leaves_as_it_is_is_not_asked_about() {
+    for by_us in [true, false] {
+        let device = with_one(1, 1);
+        device.save_by(&Each, None, &only(one(5, 1)));
+        device.one_is(Some(&one(9, 1)));
+        let question = device.send_by(&Each).remove(0);
+        let read_at = question.question.read_at.unwrap();
+        if by_us {
+            device.save_by(&Each, None, &only(one(9, 3)));
+        } else {
+            device.one_is(Some(&one(9, 3)));
+            device.send_by(&Each);
+        }
+        let intent = |_: &str| only(one(5, 1)).to_string();
+        let store = device.store();
+        let put = store.in_place_of(None, &question.save, Some(&read_at), intent, &Each);
+        let saved = put.unwrap().saved;
+        assert!(matches!(saved, Saved::Kept { .. }), "{saved:?}");
+        assert_eq!(device.one(), one(5, 3));
+    }
+}
+
+/// A clash of the notes answered by the deletion of the record: taken at once
+/// where the question showed all that was changed, and else asked about.
+#[test]
+fn a_deletion_over_what_was_shown_is_taken_at_once() {
+    for landings in [1, 3] {
+        for joined in [true, false] {
+            let gone = if joined {
+                Value::Null
+            } else {
+                only(Value::Null)
+            };
+            let device = match joined {
+                true => Device::new(),
+                false => with_one(1, 1),
+            };
+            match joined {
+                true => {
+                    device.save(None, &asks(5, 1));
+                    device.theirs(9, landings);
+                    device.send();
+                }
+                false => {
+                    device.save_by(&Each, None, &only(one(5, 1)));
+                    device.one_is(Some(&one(9, landings)));
+                    device.send_by(&Each);
+                }
+            }
+            let answer = || match joined {
+                true => device.answer(&Joined, &gone),
+                false => device.answer(&Each, &gone),
+            };
+            if landings == 3 {
+                assert!(matches!(answer(), Saved::Asked(_)));
+            }
+            let saved = answer();
+            assert!(matches!(saved, Saved::Kept { .. }), "{saved:?}");
+        }
+    }
+}
+
+/// The landings were changed by another device, and changed back once the
+/// person had saved the notes over them: they are what the save was read at.
+#[test]
+fn a_value_changed_and_changed_back_by_others_is_not_asked_about() {
+    let device = with_one(1, 1);
+    device.save_by(&Each, None, &only(one(5, 1)));
+    device.one_is(Some(&one(9, 4)));
+    device.send_by(&Each);
+    device.save_by(&Each, None, &only(one(8, 4)));
+    device.send_by(&Each);
+    device.one_is(Some(&one(8, 1)));
+    let asked = device.send_by(&Each).remove(0).question;
+    assert_eq!(named(&asked), [("notes".to_string(), json!(8))]);
+    device.kept_at_once(&Each, &only(one(5, 7)));
+}
+
+/// The disk fails as the note of what was asked is written, once the file has
+/// it: the person is not asked, so the same answer is asked about.
+#[test]
+fn what_could_not_be_noted_was_not_shown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let device = with_one(1, 1);
+    device.save_by(&Each, None, &only(one(5, 1)));
+    device.one_is(Some(&one(9, 3)));
+    let save = device.send_by(&Each).remove(0).save;
+    let (here, answer) = (device.here.path(), only(one(5, 1)));
+    let mode = |mode| std::fs::set_permissions(here, std::fs::Permissions::from_mode(mode));
+    // The file can be replaced, but the directory not opened to be synced.
+    mode(0o300).unwrap();
+    let failed = device.answer_to(&save, &Each, &answer);
+    mode(0o700).unwrap();
+    assert!(matches!(failed, Err(Error::Disk(_))), "{failed:?}");
+    device.asked_once(&Each, &answer, &[("landings", json!(3))]);
+}
+
+/// A caution about a new record, confirmed as it is. Where the commit that it
+/// was read at is gone, as after a damaged copy was fetched again, the record
+/// may have been there and deleted since: it is asked about, saying why, and
+/// then taken. With the copy whole, it is taken at once.
+#[test]
+fn a_caution_confirmed_after_the_copy_was_fetched_again_is_asked_about_once() {
+    for whole in [true, false] {
+        let device = Device::with(&[("other.json", "{}")]);
+        let mut new = only(one(5, 1));
+        device.save_by(&Each, None, &new);
+        Server::change(&device.server.repo(), &[(BUSY, "{}")]);
+        if !whole {
+            device.forget_what_was_read();
+        }
+        let asked = device.send_by(&Each).remove(0);
+        assert_eq!(asked.question.kind, QuestionKind::Cautions);
+        new["sure"] = json!(true);
+        let store = device.store();
+        let read_at = store.waiting().unwrap().saves[0].read_at.clone();
+        let confirm = || {
+            let intent = |_: &str| new.to_string();
+            let put = store.in_place_of(None, &asked.save, read_at.as_deref(), intent, &Each);
+            put.unwrap().saved
+        };
+        if !whole {
+            let saved = confirm();
+            let Saved::Asked(question) = saved else {
+                panic!("{saved:?}");
+            };
+            assert!(question.why.contains("fetched again"), "{question:?}");
+            assert_eq!(named(&question), [(String::new(), Value::Null)]);
+        }
+        let saved = confirm();
+        assert!(matches!(saved, Saved::Kept { .. }), "{saved:?}");
+        assert_eq!(device.one(), one(5, 1));
     }
 }
 

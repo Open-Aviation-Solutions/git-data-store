@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gix_hash::ObjectId;
@@ -9,7 +10,7 @@ use gix_object::tree::EntryMode;
 use gix_object::Kind;
 
 use crate::repository::Repository;
-use crate::{pattern_matches, pattern_prefix, Error, Result, StoredFile};
+use crate::{pattern_matches, pattern_prefix, Changeset, Error, Result, StoredFile};
 
 /// The stored files of one copy, to be read and not changed: those of the
 /// commit its branch is at, or of one commit (`GitStore::files_at`), straight
@@ -18,6 +19,9 @@ pub struct Files {
     copy: PathBuf,
     /// The commit read, or none for the one the branch is at.
     commit: Option<ObjectId>,
+    /// What a changeset would write over them, by path, or none where it would
+    /// delete the file (`with`).
+    over: BTreeMap<String, Option<String>>,
 }
 
 impl Files {
@@ -25,6 +29,7 @@ impl Files {
         Files {
             copy: copy.to_path_buf(),
             commit: None,
+            over: BTreeMap::new(),
         }
     }
 
@@ -33,6 +38,19 @@ impl Files {
         Files {
             copy: self.copy.clone(),
             commit: Some(commit),
+            over: BTreeMap::new(),
+        }
+    }
+
+    /// These as a changeset would leave them, which is written nowhere.
+    pub(crate) fn with(&self, changeset: &Changeset) -> Files {
+        let writes = changeset.writes.iter();
+        let writes = writes.map(|file| (file.path.clone(), Some(file.text.clone())));
+        let deletes = changeset.deletes.iter().map(|path| (path.clone(), None));
+        Files {
+            copy: self.copy.clone(),
+            commit: self.commit,
+            over: writes.chain(deletes).collect(),
         }
     }
 
@@ -40,9 +58,24 @@ impl Files {
     /// is no copy.
     pub fn read(&self, pattern: &str) -> Result<Vec<StoredFile>> {
         match self.open()? {
-            Some((repo, commit)) => read(&repo, commit, pattern),
+            Some((repo, commit)) => {
+                let mut found = read(&repo, commit, pattern)?;
+                found.retain(|file| !self.over.contains_key(&file.path));
+                found.extend(self.written(pattern));
+                found.sort_by(|one, other| one.path.cmp(&other.path));
+                Ok(found)
+            }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The files matching a pattern that are written over these.
+    fn written<'a>(&'a self, pattern: &'a str) -> impl Iterator<Item = StoredFile> + 'a {
+        let written = self.over.iter().filter_map(|(path, text)| {
+            let (path, text) = (path.clone(), text.clone()?);
+            Some(StoredFile { path, text })
+        });
+        written.filter(move |file| pattern_matches(pattern, &file.path))
     }
 
     /// The paths matching a pattern, in order; no file is read.
@@ -50,8 +83,12 @@ impl Files {
         let Some((repo, commit)) = self.open()? else {
             return Ok(Vec::new());
         };
-        let found = find(&repo, commit, pattern)?;
-        Ok(found.into_iter().map(|(path, _)| path).collect())
+        let found = find(&repo, commit, pattern)?.into_iter();
+        let found = found.map(|(path, _)| path);
+        let mut found: Vec<_> = found.filter(|it| !self.over.contains_key(it)).collect();
+        found.extend(self.written(pattern).map(|file| file.path));
+        found.sort();
+        Ok(found)
     }
 
     /// Which version of the files these are, for display: the last commit's

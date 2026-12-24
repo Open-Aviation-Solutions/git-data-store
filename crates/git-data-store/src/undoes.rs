@@ -24,7 +24,7 @@ use crate::files::{file_at, is_file};
 use crate::repository::Repository;
 use crate::three_way::differences;
 use crate::waiting::Answer;
-use crate::{commit_id, Changeset, Result};
+use crate::{commit_id, Changeset, Result, StoredFile};
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -203,19 +203,32 @@ fn own<'a>(
 /// from the last of their commits that a save read at `read_at` was read over:
 /// what it saw, and the answers given since. None where it was read over none,
 /// or a commit on the way there can't be read.
+fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
+    match last_over(repo, answer, read_at)? {
+        Some(last) => settled_by(repo, &answer.wrote[last..]),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The last of the commits of the save answered, and of each answer to it in
+/// turn, that a save read at `read_at` was read over, by its place among them.
 ///
 /// Those commits are a few behind `read_at`, if they are behind it at all. So
 /// what is behind the first of them is walked in step with what is behind
 /// `read_at`, and once the two meet there is none to find: the rest of the
 /// history is not read.
-pub(crate) fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
+pub(crate) fn last_over(
+    repo: &Repository,
+    answer: &Answer,
+    read_at: ObjectId,
+) -> Result<Option<usize>> {
     let wrote: Vec<_> = answer.wrote.iter().map(|id| commit_id(id)).collect();
     let mut behind = wrote.first().copied().flatten();
     let mut next = Some(read_at);
     let mut seen = BTreeSet::new();
     while let Some(at) = next {
         if let Some(last) = wrote.iter().rposition(|id| *id == Some(at)) {
-            return settled_by(repo, &answer.wrote[last..]);
+            return Ok(Some(last));
         }
         behind = behind.and_then(|id| parent(repo, id));
         if !seen.insert(at) || behind.is_some_and(|id| !seen.insert(id)) {
@@ -223,7 +236,7 @@ pub(crate) fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Re
         }
         next = parent(repo, at);
     }
-    Ok(Vec::new())
+    Ok(None)
 }
 
 /// The commit one was made on, its first where it was made on more. None where
@@ -234,7 +247,7 @@ pub(crate) fn parent(repo: &Repository, commit: ObjectId) -> Option<ObjectId> {
 }
 
 /// What these commits changed, but for those not here.
-fn settled_by(repo: &Repository, commits: &[String]) -> Result<Vec<Change>> {
+pub(crate) fn settled_by(repo: &Repository, commits: &[String]) -> Result<Vec<Change>> {
     let mut all = Vec::new();
     for commit in commits.iter().filter_map(|commit| commit_id(commit)) {
         if repo.has_commit(commit)? {
@@ -285,7 +298,7 @@ fn left(
 
 /// Each field both changes are of, or, where one is within the other, the one
 /// within.
-pub(crate) fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
+fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
     let (one, other) = (one.fields(), other.fields());
     let pairs = one.iter().flat_map(|a| other.iter().map(move |b| (a, b)));
     let within = pairs.filter_map(|(a, b)| match (a.starts_with(b), b.starts_with(a)) {
@@ -296,8 +309,19 @@ pub(crate) fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
     within.collect()
 }
 
+/// Each field in which `one` would replace what `had` changed: what `had` left
+/// is there still, and is not kept (`keeps`).
+pub(crate) fn replaced_in(one: &Change, had: &Change) -> Vec<Vec<String>> {
+    let mut fields = overlap(one, had);
+    fields.retain(|field| {
+        let [was, now, to] = [&had.was, &one.was, &one.now].map(|it| field_of(it, field));
+        alike_at(&had.now, &one.was, field) && !keeps(was, now, to)
+    });
+    fields
+}
+
 /// Whether two records are there or not alike, and have the same at a field.
-pub(crate) fn alike_at(one: &Option<Value>, other: &Option<Value>, field: &[String]) -> bool {
+fn alike_at(one: &Option<Value>, other: &Option<Value>, field: &[String]) -> bool {
     one.is_some() == other.is_some() && field_of(one, field) == field_of(other, field)
 }
 
@@ -342,7 +366,7 @@ pub(crate) fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Val
 }
 
 impl Change {
-    fn fields(&self) -> Vec<Vec<String>> {
+    pub fn fields(&self) -> Vec<Vec<String>> {
         let mut fields = Vec::new();
         differences(
             &mut Vec::new(),
@@ -373,6 +397,11 @@ impl Change {
     pub fn record(&self) -> String {
         let id = self.ids().first().map(|id| name(id));
         id.unwrap_or_else(|| self.left().to_string())
+    }
+
+    /// The file the record was in, or, not there before, is made in.
+    pub fn was_in(&self) -> &str {
+        self.was.as_ref().map_or(self.left(), |_| &self.paths[0])
     }
 
     /// The file it left the record in, or deleted.
@@ -437,6 +466,11 @@ pub(crate) fn record_at(
         }
     }
     Ok(path.to_string())
+}
+
+/// The same, of a file that has it: its `id`, if it is there.
+pub(crate) fn record_in(file: &StoredFile) -> Option<String> {
+    id(&Some(value(&file.text))).map(name)
 }
 
 fn name(id: &Value) -> String {

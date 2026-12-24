@@ -329,9 +329,12 @@ page's release was tested with, so that cargo has one choice for each crate
   **A consumer must show every field of the question that an answer raised**, before the answer can
   be sent again: the save's own question need not name them, and the second time the store takes
   the answer as confirmed. pilot-training's page is to change first. **An application's `Replay`** is
-  asked more over such an answer: with no base, over the files as they are and as they were. Its
-  question is then to name every field that the save would change, and one that keeps what it
-  answered is to go by the last for that intent. **`waiting.json`** is still version 3: a save in
+  asked more over such an answer: with no base, over the files as they are, as they were, and as the
+  answer would leave them, or one of its records. Its question is then to name every field that the
+  save would change. One that keeps what it answered is to go by the last for that intent, and to
+  keep no failure to read older files, as pilot-training's does. Where the question speaks of one of
+  several records alone, the store asks about the others by their fields in the files, and `why`
+  names the files. **`waiting.json`** is still version 3: a save in
   question gains `asked` and `asked_of_answers`, which 0.9.0 to 0.13.0 ignore, and leave out when
   they next write it.
 

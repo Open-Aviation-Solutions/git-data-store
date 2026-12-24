@@ -482,15 +482,22 @@ What follows:
   review found another place that a value could have come from.
   - **Changed** is: not what was there at the save's `read_at`. A value that others changed and
     changed back is what the person read, and is not asked about; one that the person put back
-    themselves, by a save made since, is. Where the `read_at` can't be read, everything is taken to
-    be changed.
+    themselves, by a save made since or an answer to another, is. A field that the answer leaves as
+    it is is not asked about, whoever changed it.
+  - **Where the store can't tell, it asks**, once: a list with an `id` twice is compared whole, and
+    where the `read_at` can't be read, everything is taken to be changed. So where a caution on a
+    new record is confirmed after a damaged copy was fetched again, it is asked about once more, as
+    the record may have been there, and deleted since; the question says why, and the same answer
+    is then taken. With the copy whole, it is taken at once.
   - **Shown** is what a question named, with the value it said is there now, while that still is.
     Nothing else is taken to be shown for being tied to it. The save's own question counts as it was
     last worked out, and so does each question about an answer to it. A caution shows nothing, and
-    that a record is gone shows that.
+    that a record is gone shows that, while it is gone. A value once shown, in a question about an
+    answer, stays shown while the save is in question, though it was changed and put back meanwhile.
   - **In the ordinary clash nothing is new**: the question named what was changed, so one's own value,
     or a third one, is taken at once.
-  - **It ends.** The question names every such value together, and the store notes them on the save
+  - **It ends.** The store's question names every such value together (the application's own, where
+    its comparison asks about the answer first, may come before it), and the store notes them on the save
     (`asked` and `asked_of_answers` in `waiting.json`, which older versions ignore and leave out).
     So the same answer is taken the next time. Only a further change to one of them has it asked
     about again, and the save can always be dropped.

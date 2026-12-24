@@ -49,12 +49,13 @@ pub trait Replay {
     /// another save made, and would change what that wrote, it may be asked more
     /// with `was` none, for a question that names the fields; and so for an
     /// answer that would replace what was changed since the save it answers
-    /// was read (`GitStore::in_place_of`), over the files as they are (`now`),
-    /// and as they were. So name in it every field that the save would change,
-    /// of every record it writes: what it leaves out, the person is not told of.
-    /// The last it is asked then is of the save over the files as they are; an
-    /// application that keeps what it answered goes by the last for that
-    /// intent, and forgets an earlier refusal.
+    /// was read (`GitStore::in_place_of`), with `now` the files as they are, as
+    /// they were, and as that answer, or a part of it, would leave them. So name
+    /// in it every field that the save would change: what it leaves out of a
+    /// record that it is about, the person is not told of. The last it is asked
+    /// then is of the save over the files as they are; an application that keeps
+    /// what it answered goes by the last for that intent, and forgets an earlier
+    /// refusal, or failure to read the files, as those may be older ones.
     ///
     /// Everything else asked of the store's directory waits until this answers,
     /// so it must ask nothing of a store itself.
@@ -122,7 +123,8 @@ pub struct Question {
     /// The fields where the save and what is there now differ, each with its
     /// three values, as `three_way` gave them. None for a question that is not
     /// of fields. Where an answer raised it, and the application names none
-    /// (`GitStore::in_place_of`), their keys are those of the stored files.
+    /// (`GitStore::in_place_of`), or not all, those keys are the stored files',
+    /// of which there may be several: `why` then names each.
     pub fields: Vec<FieldClash>,
     /// The commit this was worked out at. The store's: set by the driver,
     /// whatever the application gives.
@@ -306,12 +308,13 @@ impl GitStore {
     /// replace anything that was changed since the save in question was read,
     /// and that no question named with the value it has now, whether the
     /// answer's is older or new (git-data-store#80). In the ordinary clash the
-    /// question named it, and the answer is taken at once.
+    /// question named it, and the answer is taken at once. Where the save's own
+    /// `read_at` is not here, the store can't tell, and asks, saying so in `why`.
     ///
     /// **An application must show every field of the question that an answer
     /// raised** (`Saved::Asked`), with its value now, before the answer can be
     /// given again. The question of the save itself need not name them, and the
-    /// store asks once: given again, the same answer is taken as confirmed,
+    /// store asks once, though the application's comparison may ask before it: given again, the same answer is taken as confirmed,
     /// unless one of them was changed once more.
     ///
     /// `read_at` is the commit whose record the answer was made over. By what
@@ -655,12 +658,17 @@ impl GitStore {
                 let question = asked(repo, question, tip, &earlier)?;
                 // Noted on the save answered, so that the same answer is taken
                 // the next time (git-data-store#80): last, as nobody is asked
-                // where this fails.
+                // where this fails, and taken out again then, as the file may
+                // have it all the same.
                 let mut waiting = saves.record.saves.iter_mut();
                 let replaced = waiting.find(|save| Some(save.id.as_str()) == answering);
                 if let (Some(save), false) = (replaced, shown.is_empty()) {
                     save.note_asked_of_answer(shown);
-                    saves.record.write(&self.place.waiting)?;
+                    if let Err(error) = saves.record.write(&self.place.waiting) {
+                        saves.record.saves = before;
+                        saves.record.write(&self.place.waiting).ok();
+                        return Err(error);
+                    }
                 }
                 let put = Put {
                     saved: Saved::Asked(question),

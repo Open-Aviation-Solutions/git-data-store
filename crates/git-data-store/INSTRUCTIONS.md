@@ -986,27 +986,39 @@ and `not_sent` says why).
   the save it answers was read, and that no question showed, whatever its own value is
   (`an_answer_that_replaces_what_the_question_did_not_name_is_asked_about_once`,
   `in_every_order_what_an_answer_replaces_was_shown`).
-  - **Whether anything was changed** is told in the stored files, by record and field as `undoes`
-    does: what differs between the save's `read_at` and the tip, wherever a record moved to, against
-    what the answer would change. Most answers end here, and the application is not asked again. So
-    does one that keeps all that was changed in a list (`keeps`,
-    `what_was_changed_in_a_list_is_asked_about_only_where_it_is_undone`).
-    - What a save or answer noted in `answers` changed counts too, while what it left is still there:
-      a person may have put back the very value that the save was read at, as their later word
-      (`a_value_changed_after_the_question_was_not_shown`). Not an answer to a save that this one was
-      made over, as that has put back what the person had in hand.
+  - **One rule tells what it would replace** (`replaced_in`): what a commit changed, while what it left
+    is still there, and the answer would change that, but for a list that keeps it (`keeps`,
+    `what_was_changed_in_a_list_is_asked_about_only_where_it_is_undone`). It is asked twice.
+    - **Of the stored files**, by record and field as `undoes` does, wherever a record moved to. This
+      decides: most answers replace nothing there, and the application is not asked again.
+    - **Of what the application says of the same files**, for the names, as a question's fields have
+      them, so that the file a field is in makes no difference
+      (`a_clash_settled_by_the_person_is_taken_at_once`). It is asked about the answer with no base,
+      over the files as they are, as they were before and after each change, and as the answer would
+      leave them (`Files::with`). So a field that the answer leaves as it is is not asked about
+      (`a_field_that_the_answer_leaves_as_it_is_is_not_asked_about`), nor one that others changed and
+      changed back (`a_value_changed_and_changed_back_by_others_is_not_asked_about`).
+  - **What the application doesn't speak of** has the names it has in the files: all of it, where it
+    doesn't ask a `Clash` or `Gone` that names fields, or names none that is replaced
+    (`the_store_names_what_the_application_does_not`); or each record that its question is not about
+    (`a_record_that_the_application_does_not_name_is_asked_about`). A record is one it is about if the
+    question is another with that record as the answer has it, or the same with every other so
+    (`speaks_of`). `why` names the files, as a field does not say which it is in.
+  - **What was changed** is what differs between the save's `read_at` and the tip; and what a save or
+    answer noted in `answers` changed, as a person may have put back the very value that the save was
+    read at, as their later word (`a_value_changed_after_the_question_was_not_shown`). Not a field
+    that a save had changed, of an answer to that save, where this one was made over it: that has put
+    back what the person had in hand. What else the answer changed counts
+    (`what_an_answer_to_an_earlier_save_changed_is_asked_about`).
     - Where a commit of these can't be read, everything counts
-      (`where_what_was_read_is_not_known_the_answer_is_asked_about`).
-  - **Which fields, and whether they were shown,** is told in the application's terms, as a question's
-    fields are, so that the file a field is in makes no difference
-    (`a_clash_settled_by_the_person_is_taken_at_once`). It is asked about the answer with no base,
-    over the files as they are, which names each field that would change, and what is there; and over
-    those before each change, as a field that differs from the answer there too, with the same value,
-    was not changed. Where it doesn't ask a `Clash` or `Gone` that names fields, or names none that
-    was changed, the fields of the files are named instead
-    (`the_store_names_what_the_application_does_not`).
+      (`where_what_was_read_is_not_known_the_answer_is_asked_about`). Where that is the save's
+      `read_at`, `why` says that the copy was fetched again
+      (`a_caution_confirmed_after_the_copy_was_fetched_again_is_asked_about_once`).
   - **Shown** is what was noted as shown (`Entry::was_shown`): the field, or the whole that it is in,
-    in a question about the same record, with the value still there. The record is told by its
+    in a question about the same record, with the value still there. So a deletion is taken at once
+    where each part that was changed was shown (`a_deletion_over_what_was_shown_is_taken_at_once`),
+    and that a record was gone shows no field of it once it is there again
+    (`a_field_left_out_of_a_record_made_again_was_not_shown`). The record is told by its
     `id`, as its file may be named by a value that was changed
     (`a_clash_over_the_name_of_a_file_is_taken_at_once`). `asked` has the save's own
     question, as last worked out. Of one that the store asked (`undoes`), it has only what the save
@@ -1018,14 +1030,17 @@ and `not_sent` says why).
     (`a_record_deleted_since_is_put_back_only_once_that_was_shown`).
   - **It always ends**: a question names every field that is asked about, and each is noted, so the
     same answer over the same files has nothing left to ask. The note is written last, once the
-    question is made (`what_nobody_was_asked_was_not_shown`).
+    question is made (`what_nobody_was_asked_was_not_shown`), and taken out again where that fails
+    (`what_could_not_be_noted_was_not_shown`).
   - **The last that an application is asked** is the answer over the files as they are, with its base,
     and then with none if the person is asked, as pilot-logbook and pilot-training keep what they
-    last answered (`the_last_an_application_is_asked_is_what_comes_of_the_answer`).
+    last answered (`the_last_an_application_is_asked_is_what_comes_of_the_answer`). One that keeps a
+    failure to read the files, as pilot-training's `Rules` does, is not to keep one of older files, as
+    these are given it as `now`.
   - **An application must** show every field of the question that an answer raised, before the answer
     can be given again; and name, with no base, every field that a save would change, of every record
-    that it writes.
-  - **Known, and left.** In the first four a person is asked once more than they need be.
+    that its question is about.
+  - **Known, and left.** In all but the last three a person is asked once more than they need be.
     - Another device made the same change as the save did, to a field that the answer changes to
       something else: the question did not name it, as there was no clash.
     - A page works a question out afresh and shows more than the store was told, as pilot-logbook's
@@ -1033,8 +1048,12 @@ and `not_sent` says why).
     - An older version of the application is used in between, or a damaged copy was fetched again.
     - The application asks about a file that a save did not compare (the safety net): that names no
       field, so the answer to it is asked about, by its fields.
-    - An application that writes several records, and with no base asks about the first alone: what
-      the answer replaces in the others is not told.
+    - The application's own comparison asks about the answer: what else the answer would replace is
+      asked about at the next try.
+    - The answer writes a record that the application's question never speaks of, as a total kept in
+      a file of its own, and that was changed too.
+    - A value that was shown, changed, and put back by the person is taken to be shown still.
+    - A field that the application leaves out of a question about its record is not told of.
     - The app is killed after the note is written and before the question is shown. The same answer
       is then taken, though nobody saw the question.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
