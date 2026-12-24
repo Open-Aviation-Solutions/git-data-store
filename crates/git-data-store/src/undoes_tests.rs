@@ -174,6 +174,16 @@ impl Two {
         put.unwrap()
     }
 
+    /// The same, of an answer that would replace what was changed since and
+    /// not shown: asked about once, with nothing changed, and then taken.
+    fn insist(&self, token: Option<&str>, save: &str, asked: &Value) -> Put {
+        let shown = self.shown();
+        let put = self.answer(token, save, asked);
+        assert!(matches!(put.saved, Saved::Asked(_)), "{put:?}");
+        assert_eq!(self.shown(), shown);
+        self.answer(token, save, asked)
+    }
+
     fn here(&self) -> Option<Value> {
         read(&self.store().files(), "r1").map(|(_, record)| record)
     }
@@ -290,7 +300,8 @@ fn an_answer_stands_over_a_save_held_before_it_in_each_order_of_events() {
 
 /// The notes corrected afresh between the held save and the answer: to a
 /// third value; and to the answer's own, so that the answer finds it there
-/// and makes no commit.
+/// and makes no commit. The third value, where it is not sent, was not shown,
+/// so the answer that replaces it is asked about first (git-data-store#80).
 #[test]
 fn an_answer_stands_after_a_correction_made_since_the_held_save() {
     for between in ["Third", "Mine"] {
@@ -304,7 +315,11 @@ fn an_answer_stands_after_a_correction_made_since_the_held_save() {
                 assert_eq!(one(two.send()), first);
                 assert_eq!(two.send().len(), 2);
             }
-            let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+            let token = Some(MAY_WRITE);
+            let put = match between == "Third" && !sent_between {
+                true => two.insist(token, &first, &record("Mine", 1)),
+                false => two.answer(token, &first, &record("Mine", 1)),
+            };
             asked_about_the_notes(&put.in_question, &held, "Theirs", "Mine");
             asked_about_the_notes(&two.send(), &held, "Theirs", "Mine");
             assert_eq!(two.on_the_server(), record("Mine", 1));
@@ -312,11 +327,13 @@ fn an_answer_stands_after_a_correction_made_since_the_held_save() {
     }
 }
 
-/// An answer that also changes a field the held save had set loses neither.
+/// An answer that also changes a field the held save had set loses neither:
+/// the other device changed that field too, which the question did not name, so
+/// the answer is asked about first.
 #[test]
 fn an_answer_that_changes_a_field_the_held_save_set_loses_nothing() {
     let (two, first, held) = Two::held(&record("Theirs", 3), &record("Mine", 3));
-    let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+    let put = two.insist(Some(MAY_WRITE), &first, &record("Mine", 1));
     assert_eq!(one(put.in_question), held);
     assert_eq!(one(two.send()), held);
     assert_eq!(two.on_the_server(), record("Mine", 1));
@@ -838,7 +855,12 @@ fn a_save_the_answer_was_given_over_is_asked_about_only_once_it_would_come_after
             if by_a_save {
                 two.save(None, &record("Theirs", 1));
             }
-            let put = two.answer(None, &first, &record("Theirs", 1));
+            // The notes held since the question were not shown.
+            let answer = record("Theirs", 1);
+            let put = match by_a_save {
+                true => two.answer(None, &first, &answer),
+                false => two.insist(None, &first, &answer),
+            };
             assert_eq!(put.saved == Saved::Nothing, by_a_save, "{put:?}");
             assert_eq!(two.here(), Some(record("Theirs", 1)));
             if out_of_order {
@@ -966,7 +988,8 @@ fn each_held_save_asked_about_can_be_answered_and_that_ends_it() {
         two.save(None, &record("Theirs", 2));
         two.theirs(&record("Theirs", 2));
         let first = one(two.send());
-        let put = two.answer(None, &first, &mine);
+        // The landings were changed elsewhere too, which was not shown.
+        let put = two.insist(None, &first, &mine);
         let asked: Vec<_> = put.in_question.iter().map(|asked| &asked.save).collect();
         assert_eq!(asked.len(), 2, "{put:?}");
         assert_eq!(two.here(), Some(record("Mine", 1)));
@@ -977,7 +1000,9 @@ fn each_held_save_asked_about_can_be_answered_and_that_ends_it() {
             let put = two.answer(None, asked[0], &mine);
             assert_eq!((put.saved, put.in_question.len()), (Saved::Nothing, 1));
         }
-        let put = two.answer(Some(MAY_WRITE), asked[1], again);
+        // Its question named the notes as there now, but the save had not
+        // changed those: it would change the landings alone.
+        let put = two.insist(Some(MAY_WRITE), asked[1], again);
         assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
         assert!(put.in_question.is_empty(), "{put:?}");
         assert!(two.send().is_empty());

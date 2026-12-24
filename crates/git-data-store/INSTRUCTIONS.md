@@ -15,7 +15,8 @@ It was pilot-logbook's `rust/git`, moved here on pilot-logbook#440; the issues n
   `src/packing.rs`: packing what saves leave loose. `src/sync_state.rs`: the one sync state a
   host shows. `src/driver.rs`: replaying the saves
   waiting apart, and moving the branch once, and putting a save on the tip as it arrives or
-  as an answer (ADR 0001). `src/transport.rs`: how that reaches the
+  as an answer (ADR 0001). `src/undoes.rs`: whether a save would change what an answer, or a
+  later save, wrote. `src/unseen.rs`: whether an answer would replace what no question showed. `src/transport.rs`: how that reaches the
   server. `src/sign_in.rs`: signing in, with the feature `sign-in` alone.
 - **It only moves bytes.** The changeset (`src/changeset.rs`) and the patterns
   (`src/pattern.rs`) are what an application hands it, and need nothing of git or the network.
@@ -538,7 +539,9 @@ file, not the application's records:
         { "wrote": ["<each commit that carried the save answered, then the answer's own>"],
           "at": "<the commit the branch was at once it was given>",
           "after": ["<for a save on the branch then, each save after it that put there what the answer settled, by its id>"] }
-      ] }
+      ],
+      "asked": [ { "record": "<the id of the record that the question's path has, or the path>", "field": ["<a field it named>"], "now": "<what it said is there, any JSON; left out for nothing>" } ],
+      "asked_of_answers": [ ] }
   ],
   "unconfirmed": { "base": "<commit>", "tip": "<commit>" },
   "journal": { "write": "replace", "branch": "<commit>", "origin": "<commit>", "undo": [ ],
@@ -583,7 +586,12 @@ does: nothing stored changed (git-data-store#84).
 An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
 0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
 in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
-question (`saves_that_arrive_are_noted_together_and_dropped_alone`). A save is a
+question (`saves_that_arrive_are_noted_together_and_dropped_alone`).
+**`asked` and `asked_of_answers`** (git-data-store#80, below) are left out where there are none, and
+the version is still 3. A file without them is read as one where nothing was shown yet. **0.9.0 to
+0.13.0 read a file with them**, and leave them out when they next write it: no save is lost by it,
+and the person is asked once more
+(`what_was_shown_is_noted_in_the_file_and_may_be_left_out`). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -797,7 +805,7 @@ and `not_sent` says why).
   cautions is this too. The application is given the intent it replaces, so that it can keep
   the ids that one made, and answers the new one's. Its `read_at` is the commit whose record
   the answer was made over (the rule is in `in_place_of`'s doc comment). Asked about, nothing
-  is written, and the save in question stays as it was.
+  is kept, and the save in question stays as it was, but for the note of what was asked (below).
 - **`drop_save`** (`drop_in_question` until 0.6.0): an answer that drops a save in question.
   It also drops a save that is **to be tried** (no commit, not in question), by the id an
   `Error::ReplayFailed` names, so that one the application fails at every time does not hold
@@ -925,8 +933,8 @@ and `not_sent` says why).
     (`the_store_asks_where_the_application_does_not`). An application that asks its rules again
     for why a save is in question, as after a restart, is to do the same where they would keep it.
   - **A save made in place of one waiting is the person's word on it**, so the store keeps it
-    over an earlier answer at once, and does not ask about it for that: whether the store had
-    asked, for the answer's sake, or the application, for a reason of its own
+    over an earlier answer at once, where the question said that it would change that, or where the
+    save was made over the one that was answered, and the answer has put back what it had
     (`a_save_confirmed_in_place_of_one_waiting_is_kept_over_the_answer_at_once`). The
     application's comparison still may: read at the replaced save's own `read_at`, it asks where
     that answer has since changed the same field.
@@ -934,9 +942,6 @@ and `not_sent` says why).
     - A person's answer gives a field the value it has already, and the save it answers had not
       changed that field. It is not one the answer wrote, so a save waiting may still change it.
       They are not asked.
-    - The application asks a person about a save waiting for a reason of its own (a caution, a
-      clash of other fields). They are not told that it would also change their earlier answer.
-      They still have to confirm it.
     - A person answers over a save on the branch, then drops, or answers in its turn, a save
       written after it (`after` still names that one). Built again, the older save is asked about
       though it needn't be, and the answer may be too.
@@ -952,18 +957,6 @@ and `not_sent` says why).
     - A person makes a record offline and deletes it, and another device makes it too. They answer
       the first save as it was: the deletion is carried out, and they are not asked, so the other
       device's record goes with it, as in 0.9.0 to 0.11.0.
-    - A person corrects one field of a record offline, then another, and another device changes the
-      first field. The send asks about the first correction, and merges and sends the second. An
-      answer to the first that holds the older value of the second field, read at the commit now
-      shown, replaces it: the second correction is lost and nobody is asked, as in 0.9.0 to 0.11.0,
-      but that 0.11.0 asked where the person made the record offline and answered twice, and
-      another device made it too between the answers.
-      A record's own id does not prevent it. A guard against it is git-data-store#80. An
-      application does reach this case: pilot-logbook's "Save it as it is", as released in
-      v0.14.1, sends the older save's values again, read at the question's commit
-      (its fix: Open-Aviation-Solutions/pilot-logbook#585).
-      So `read_at` is the commit whose record the answer was made over (the rule is in
-      `in_place_of`'s doc comment).
     - An answer fails (`Error::Damaged`) where the commit of an earlier one that it settles is
       here but damaged, or that commit's parent is missing, as in 0.11.0.
     - After a `replace`, where the answer's commit is not here, what it wrote can't be told, and a
@@ -982,6 +975,62 @@ and `not_sent` says why).
     (`note_later`): both were commits as they arrived, so the first could note nothing then
     (`a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it`). Its `after` names it, so
     that the first still comes before it while it is to be tried again.
+- **An answer replaces only what the person was shown** (git-data-store#80, ADR 0001 section 3;
+  `unseen.rs`). It is asked about once more where it would replace anything that was changed since
+  the save it answers was read, and that no question showed, whatever its own value is
+  (`an_answer_that_replaces_what_the_question_did_not_name_is_asked_about_once`,
+  `in_every_order_what_an_answer_replaces_was_shown`).
+  - **Whether anything was changed** is told in the stored files, by record and field as `undoes`
+    does: what differs between the save's `read_at` and the tip, wherever a record moved to, against
+    what the answer would change. Most answers end here, and the application is not asked again. So
+    does one that keeps all that was changed in a list (`keeps`,
+    `what_was_changed_in_a_list_is_asked_about_only_where_it_is_undone`).
+    - What a save or answer noted in `answers` changed counts too, while what it left is still there:
+      a person may have put back the very value that the save was read at, as their later word
+      (`a_value_changed_after_the_question_was_not_shown`). Not an answer to a save that this one was
+      made over, as that has put back what the person had in hand.
+    - Where a commit of these can't be read, everything counts
+      (`where_what_was_read_is_not_known_the_answer_is_asked_about`).
+  - **Which fields, and whether they were shown,** is told in the application's terms, as a question's
+    fields are, so that the file a field is in makes no difference
+    (`a_clash_settled_by_the_person_is_taken_at_once`). It is asked about the answer with no base,
+    over the files as they are, which names each field that would change, and what is there; and over
+    those before each change, as a field that differs from the answer there too, with the same value,
+    was not changed. Where it doesn't ask a `Clash` or `Gone` that names fields, or names none that
+    was changed, the fields of the files are named instead
+    (`the_store_names_what_the_application_does_not`).
+  - **Shown** is what was noted as shown (`Entry::was_shown`): the field, or the whole that it is in,
+    in a question about the same record, with the value still there. The record is told by its
+    `id`, as its file may be named by a value that was changed
+    (`a_clash_over_the_name_of_a_file_is_taken_at_once`). `asked` has the save's own
+    question, as last worked out. Of one that the store asked (`undoes`), it has only what the save
+    had changed when it was made, as a page may show no more
+    (`a_field_that_the_save_asked_about_left_alone_was_not_shown`). `asked_of_answers` has those of
+    the questions about answers, the application's own too, and is kept over replays, so that an
+    answer sent again after a send is taken. Both go once the save is in question no more. A question
+    with no fields shows nothing, but a `Gone` that the record at its path is not there
+    (`a_record_deleted_since_is_put_back_only_once_that_was_shown`).
+  - **It always ends**: a question names every field that is asked about, and each is noted, so the
+    same answer over the same files has nothing left to ask. The note is written last, once the
+    question is made (`what_nobody_was_asked_was_not_shown`).
+  - **The last that an application is asked** is the answer over the files as they are, with its base,
+    and then with none if the person is asked, as pilot-logbook and pilot-training keep what they
+    last answered (`the_last_an_application_is_asked_is_what_comes_of_the_answer`).
+  - **An application must** show every field of the question that an answer raised, before the answer
+    can be given again; and name, with no base, every field that a save would change, of every record
+    that it writes.
+  - **Known, and left.** In the first four a person is asked once more than they need be.
+    - Another device made the same change as the save did, to a field that the answer changes to
+      something else: the question did not name it, as there was no clash.
+    - A page works a question out afresh and shows more than the store was told, as pilot-logbook's
+      does for a caution; or a file of a record with no `id` is renamed between the two tries.
+    - An older version of the application is used in between, or a damaged copy was fetched again.
+    - The application asks about a file that a save did not compare (the safety net): that names no
+      field, so the answer to it is asked about, by its fields.
+    - An application that writes several records, and with no base asks about the first alone: what
+      the answer replaces in the others is not told.
+    - The app is killed after the note is written and before the question is shown. The same answer
+      is then taken, though nobody saw the question.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

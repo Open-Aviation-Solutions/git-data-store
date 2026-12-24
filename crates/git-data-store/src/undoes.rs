@@ -35,10 +35,10 @@ type File = (String, Option<Value>, Option<Value>);
 
 /// A record a commit or a changeset changes: the file it is in, or, moved to
 /// another, both, the one it was in first.
-struct Change {
-    paths: Vec<String>,
-    was: Option<Value>,
-    now: Option<Value>,
+pub(crate) struct Change {
+    pub paths: Vec<String>,
+    pub was: Option<Value>,
+    pub now: Option<Value>,
 }
 
 /// The file of each record that `changeset`, made on `tip`, would change from
@@ -63,15 +63,7 @@ pub(crate) fn undoes(
     if answers.is_empty() {
         return Ok(Vec::new());
     }
-    let mut files = Vec::new();
-    for file in &changeset.writes {
-        let now = Some(value(&file.text));
-        files.push((file.path.clone(), at(repo, tip, &file.path)?, now));
-    }
-    for path in &changeset.deletes {
-        files.push((path.clone(), at(repo, tip, path)?, None));
-    }
-    let asked = changes(files);
+    let asked = asked_of(repo, changeset, tip)?;
     let mut undone = Vec::new();
     // The fields of each change that a later answer wrote.
     let mut settled: Vec<(usize, Vec<String>)> = Vec::new();
@@ -130,6 +122,23 @@ pub(crate) fn undoes(
         settled.extend(by_this);
     }
     Ok(undone)
+}
+
+/// What a changeset made on `tip` would change.
+pub(crate) fn asked_of(
+    repo: &Repository,
+    changeset: &Changeset,
+    tip: ObjectId,
+) -> Result<Vec<Change>> {
+    let mut files = Vec::new();
+    for file in &changeset.writes {
+        let now = Some(value(&file.text));
+        files.push((file.path.clone(), at(repo, tip, &file.path)?, now));
+    }
+    for path in &changeset.deletes {
+        files.push((path.clone(), at(repo, tip, path)?, None));
+    }
+    Ok(changes(files))
 }
 
 /// Whether a save's commit changed a field that one of the commits `wrote`
@@ -192,7 +201,7 @@ fn own<'a>(
 /// what is behind the first of them is walked in step with what is behind
 /// `read_at`, and once the two meet there is none to find: the rest of the
 /// history is not read.
-fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
+pub(crate) fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Change>> {
     let wrote: Vec<_> = answer.wrote.iter().map(|id| commit_id(id)).collect();
     let mut behind = wrote.first().copied().flatten();
     let mut next = Some(read_at);
@@ -212,7 +221,7 @@ fn since(repo: &Repository, answer: &Answer, read_at: ObjectId) -> Result<Vec<Ch
 
 /// The commit one was made on, its first where it was made on more. None where
 /// it was made on none, or can't be read.
-fn parent(repo: &Repository, commit: ObjectId) -> Option<ObjectId> {
+pub(crate) fn parent(repo: &Repository, commit: ObjectId) -> Option<ObjectId> {
     let (_, parents, _) = repo.commit(commit).ok()?;
     parents.first().copied()
 }
@@ -269,7 +278,7 @@ fn left(
 
 /// Each field both changes are of, or, where one is within the other, the one
 /// within.
-fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
+pub(crate) fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
     let (one, other) = (one.fields(), other.fields());
     let pairs = one.iter().flat_map(|a| other.iter().map(move |b| (a, b)));
     let within = pairs.filter_map(|(a, b)| match (a.starts_with(b), b.starts_with(a)) {
@@ -281,12 +290,12 @@ fn overlap(one: &Change, other: &Change) -> Vec<Vec<String>> {
 }
 
 /// Whether two records are there or not alike, and have the same at a field.
-fn alike_at(one: &Option<Value>, other: &Option<Value>, field: &[String]) -> bool {
+pub(crate) fn alike_at(one: &Option<Value>, other: &Option<Value>, field: &[String]) -> bool {
     one.is_some() == other.is_some() && field_of(one, field) == field_of(other, field)
 }
 
 /// What a record has at a field, if it is there and has one.
-fn field_of<'a>(record: &'a Option<Value>, field: &[String]) -> Option<&'a Value> {
+pub(crate) fn field_of<'a>(record: &'a Option<Value>, field: &[String]) -> Option<&'a Value> {
     let field = field.iter();
     field.fold(record.as_ref(), |value, key| value?.get(key.as_str()))
 }
@@ -296,7 +305,7 @@ fn field_of<'a>(record: &'a Option<Value>, field: &[String]) -> Option<&'a Value
 /// again, and, where their order was changed, those in both are in the order
 /// they are in now. An element is told by its `id`, if it has one, and else is
 /// what it is. False where any of the three is no list.
-fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Value>) -> bool {
+pub(crate) fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Value>) -> bool {
     let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned();
     let (Some(was), Some(now), Some(asked)) = (list(was), list(now), list(asked)) else {
         return false;
@@ -337,7 +346,7 @@ impl Change {
 
     /// Whether two changes are of one record: by its `id` alone, or by its
     /// file where either has none.
-    fn is_of(&self, other: &Change) -> bool {
+    pub fn is_of(&self, other: &Change) -> bool {
         let (ids, others) = (self.ids(), other.ids());
         if ids.is_empty() || others.is_empty() {
             return self.paths.iter().any(|path| other.paths.contains(path));
@@ -345,8 +354,14 @@ impl Change {
         ids.iter().any(|id| others.contains(id))
     }
 
+    /// What tells its record from others, as `record_at` does.
+    pub fn record(&self) -> String {
+        let id = self.ids().first().map(|id| name(id));
+        id.unwrap_or_else(|| self.left().to_string())
+    }
+
     /// The file it left the record in, or deleted.
-    fn left(&self) -> &str {
+    pub fn left(&self) -> &str {
         &self.paths[self.paths.len() - 1]
     }
 }
@@ -359,7 +374,7 @@ fn id(record: &Option<Value>) -> Option<&Value> {
 /// The files changed, each as it was and as it is, by record: one made as
 /// another with its `id` goes is that one moved. Where several have one `id`,
 /// those most alike are paired first.
-fn changes(files: Vec<File>) -> Vec<Change> {
+pub(crate) fn changes(files: Vec<File>) -> Vec<Change> {
     let mut changes: Vec<_> = files.into_iter().map(Some).collect();
     let mut pairs = Vec::new();
     for (from, gone) in changes.iter().enumerate() {
@@ -394,6 +409,25 @@ fn changes(files: Vec<File>) -> Vec<Change> {
     moved
 }
 
+/// What tells the record of the file at `path` from others: its `id`, in the
+/// first of these commits where the file is there with one, or the path.
+pub(crate) fn record_at(
+    repo: &Repository,
+    path: &str,
+    commits: &[Option<ObjectId>],
+) -> Result<String> {
+    for commit in commits.iter().flatten() {
+        if let Some(id) = id(&at(repo, *commit, path)?) {
+            return Ok(name(id));
+        }
+    }
+    Ok(path.to_string())
+}
+
+fn name(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_string)
+}
+
 /// How many fields two records have alike.
 fn alike(one: &Option<Value>, other: &Option<Value>) -> usize {
     match (one, other) {
@@ -408,7 +442,7 @@ fn alike(one: &Option<Value>, other: &Option<Value>) -> usize {
 }
 
 /// Each file a commit changed, as its parent had it and as it does.
-fn changed_by(repo: &Repository, commit: ObjectId) -> Result<Vec<File>> {
+pub(crate) fn changed_by(repo: &Repository, commit: ObjectId) -> Result<Vec<File>> {
     let (after, parents, _) = repo.commit(commit)?;
     let before = match parents.first() {
         Some(parent) => Some(repo.commit(*parent)?.0),
@@ -417,6 +451,15 @@ fn changed_by(repo: &Repository, commit: ObjectId) -> Result<Vec<File>> {
     let mut files = Vec::new();
     changed_within(repo, "", before, Some(after), &mut files)?;
     Ok(files)
+}
+
+/// What differs of each record between two commits.
+pub(crate) fn between(repo: &Repository, from: ObjectId, to: ObjectId) -> Result<Vec<Change>> {
+    let (from, ..) = repo.commit(from)?;
+    let (to, ..) = repo.commit(to)?;
+    let mut files = Vec::new();
+    changed_within(repo, "", Some(from), Some(to), &mut files)?;
+    Ok(changes(files))
 }
 
 /// Each file that differs between two directories at `path`, either of which

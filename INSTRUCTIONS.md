@@ -321,6 +321,18 @@ page's release was tested with, so that cargo has one choice for each crate
   be tried, is asked about where it would change what an ordinary save (`put`) made since wrote, as
   0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
   was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to.
+- **Not released yet**, breaking (git-data-store#80): an answer (`in_place_of`) replaces only what
+  the person was shown. One that would replace anything changed since the save it answers was read,
+  and that no question named, is `Saved::Asked`, a `Clash` of those fields; the same answer is then
+  taken. **Breaking**, with no public item changed, as `in_place_of` may ask where it kept the save.
+  **A consumer must show every field of the question that an answer raised**, before the answer can
+  be sent again: the save's own question need not name them, and the second time the store takes
+  the answer as confirmed. pilot-training's page is to change first. **An application's `Replay`** is
+  asked more over such an answer: with no base, over the files as they are and as they were. Its
+  question is then to name every field that the save would change, and one that keeps what it
+  answered is to go by the last for that intent. **`waiting.json`** is still version 3: a save in
+  question gains `asked` and `asked_of_answers`, which 0.9.0 to 0.13.0 ignore, and leave out when
+  they next write it.
 
 ## Releasing
 

@@ -19,9 +19,11 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::repository::sync;
-use crate::{Error, Result};
+use crate::undoes::field_of;
+use crate::{Error, FieldClash, Question, QuestionKind, Result};
 
 /// The version of the file this writes. One with a later version, written by a
 /// later store, is refused and never written over; an earlier one is read
@@ -169,6 +171,59 @@ pub(crate) struct Entry {
     /// kept as it was put in question (git-data-store#89). None noted by 0.9.0.
     #[serde(default)]
     pub answers: Vec<Answer>,
+    /// For a save in question, each value there that its question showed the
+    /// person, as last worked out; and each that a question about an answer to
+    /// it did. An answer replaces one of those unasked (`unseen`,
+    /// git-data-store#80). Left out of the file where there are none, as by
+    /// every version before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked_of_answers: Vec<AskedField>,
+}
+
+/// A value that a question showed the person as there now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AskedField {
+    /// The record that the question was about (`undoes::record_at`), as its
+    /// file may be named by a value of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+    /// The field, by the question's name for it.
+    pub field: Vec<String>,
+    /// What was there: none where nothing was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<Value>,
+}
+
+impl AskedField {
+    pub fn new(record: Option<String>, clash: &FieldClash) -> AskedField {
+        AskedField {
+            record,
+            field: clash.field.clone(),
+            now: clash.now.clone(),
+        }
+    }
+
+    /// Whether it is this field, or a part of it, or has it as a part.
+    pub fn is_within(&self, field: &[String]) -> bool {
+        self.field.starts_with(field) || field.starts_with(&self.field)
+    }
+
+    /// What a question shows: each field it names, or, of a record that is
+    /// gone, that it is. One of neither (a caution) shows nothing.
+    pub fn of(question: &Question, record: Option<String>) -> Vec<AskedField> {
+        if question.fields.is_empty() && question.kind == QuestionKind::Gone {
+            return vec![AskedField {
+                record,
+                field: Vec::new(),
+                now: None,
+            }];
+        }
+        let fields = question.fields.iter();
+        let shown = fields.map(|clash| AskedField::new(record.clone(), clash));
+        shown.collect()
+    }
 }
 
 /// An answer given in another's place while a save waited, or the saves that
@@ -198,6 +253,16 @@ impl Answer {
     fn is_of_arrivals(&self) -> bool {
         self.after.is_empty() && self.wrote.first() == Some(&self.at)
     }
+
+    /// The commits that it made itself, and not those of the save answered.
+    pub fn own(&self) -> &[String] {
+        let first = match (self.is_of_arrivals(), self.wrote.last() == Some(&self.at)) {
+            (true, _) => 0,
+            (_, true) => self.wrote.len() - 1,
+            _ => self.wrote.len(),
+        };
+        &self.wrote[first..]
+    }
 }
 
 impl Entry {
@@ -215,6 +280,40 @@ impl Entry {
         };
         let answers = self.answers.iter();
         answers.filter(|answer| !before(answer)).collect()
+    }
+
+    /// It is in question no more: kept, or come to nothing.
+    pub fn not_in_question(&mut self) {
+        (self.in_question, self.depends_on) = (false, None);
+        (self.asked, self.asked_of_answers) = (Vec::new(), Vec::new());
+    }
+
+    /// Note what a question about an answer to it showed, in place of what an
+    /// earlier did of the same fields.
+    pub fn note_asked_of_answer(&mut self, shown: Vec<AskedField>) {
+        let is_one = |noted: &AskedField| {
+            let mut shown = shown.iter();
+            shown.any(|one| one.record == noted.record && one.field == noted.field)
+        };
+        self.asked_of_answers.retain(|noted| !is_one(noted));
+        self.asked_of_answers.extend(shown);
+    }
+
+    /// Whether a question about it, or about an answer to it, showed what is
+    /// there now of this field, itself or as a part of another.
+    pub fn was_shown(&self, record: Option<&str>, clash: &FieldClash) -> bool {
+        // As the file gives it back: null as none, and a number as it is read.
+        let kept = |value: Option<&Value>| {
+            let value = value.filter(|value| !value.is_null())?.to_string();
+            serde_json::from_str::<Value>(&value).ok()
+        };
+        let now = kept(clash.now.as_ref());
+        let mut noted = self.asked.iter().chain(&self.asked_of_answers);
+        noted.any(|noted| {
+            let within = clash.field.strip_prefix(noted.field.as_slice());
+            noted.record.as_deref() == record
+                && within.is_some_and(|within| kept(field_of(&noted.now, within)) == now)
+        })
     }
 
     /// Note a save that arrived, kept as `commit`: with those that arrived

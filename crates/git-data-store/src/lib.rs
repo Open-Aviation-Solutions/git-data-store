@@ -30,6 +30,7 @@ mod sync_state;
 mod three_way;
 mod transport;
 mod undoes;
+mod unseen;
 mod waiting;
 
 #[cfg(test)]

@@ -35,7 +35,10 @@ owner confirms before 0.12.0 is published: which commit an answer is read at. Th
 changed, in section 3, says what it said before. Amended on 24 December 2026 by #89, from
 the owner's answers of 23 and 24 December 2026 on #89: an older value never replaces a newer one
 through a save in question unless the person was asked about it. The paragraph it
-added is in section 3 ("An older value is asked about before it replaces a newer one").
+added is in section 3 ("An older value is asked about before it replaces a newer one"). Amended on
+24 December 2026 by #80, from the owner's answers of that day on #80 and #89: an answer is asked
+about once more where it would replace what the person was not shown. The paragraph it added
+follows that one ("An answer replaces only what the person was shown").
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -471,6 +474,32 @@ What follows:
     change what an ordinary save made since wrote, just as for an answer made since. Made since
     are one that arrives while it waits so, and one saved after it that a replay keeps while
     putting it in question. A list that keeps what was changed in it since is no reason to ask.
+- **An answer replaces only what the person was shown** (#80, the owner's answers of
+  24 December 2026; until then it did so unasked). An answer is asked about once more where it
+  would replace anything that was changed since the save it answers was read, and that no question
+  showed. Whether the answer's value is older or new makes no difference, and the store does not
+  work out which it is: the way built first did, by looking for the value in the history, and each
+  review found another place that a value could have come from.
+  - **Changed** is: not what was there at the save's `read_at`. A value that others changed and
+    changed back is what the person read, and is not asked about; one that the person put back
+    themselves, by a save made since, is. Where the `read_at` can't be read, everything is taken to
+    be changed.
+  - **Shown** is what a question named, with the value it said is there now, while that still is.
+    Nothing else is taken to be shown for being tied to it. The save's own question counts as it was
+    last worked out, and so does each question about an answer to it. A caution shows nothing, and
+    that a record is gone shows that.
+  - **In the ordinary clash nothing is new**: the question named what was changed, so one's own value,
+    or a third one, is taken at once.
+  - **It ends.** The question names every such value together, and the store notes them on the save
+    (`asked` and `asked_of_answers` in `waiting.json`, which older versions ignore and leave out).
+    So the same answer is taken the next time. Only a further change to one of them has it asked
+    about again, and the save can always be dropped.
+  - **An application shows that question**, with every field of it, before the answer can be given
+    again: the second time the store takes it as confirmed. The save's own question need not name
+    those fields.
+  - **An ordinary save is left alone.** Older values in one, sent as read at a newer commit, are
+    taken as the person's word, as the store has nothing to tell them from an honest correction by:
+    `read_at` is the commit that the form was filled from.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer
