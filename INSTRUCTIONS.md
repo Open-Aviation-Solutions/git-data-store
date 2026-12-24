@@ -320,7 +320,8 @@ page's release was tested with, so that cargo has one choice for each crate
   with no public item changed, as it changes which commits a save makes. A save in question, or to
   be tried, is asked about where it would change what an ordinary save (`put`) made since wrote, as
   0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
-  was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to.
+  was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
+  but for some of several noted together, once one of those is dropped or answered under them.
 - **Not released yet**, breaking (git-data-store#80): an answer (`in_place_of`) replaces only what
   the person was shown. One that would replace anything changed since the save it answers was read,
   and that no question named, is `Saved::Asked`, a `Clash` of those fields; the same answer is then

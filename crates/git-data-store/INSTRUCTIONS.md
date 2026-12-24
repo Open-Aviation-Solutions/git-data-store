@@ -586,7 +586,9 @@ does: nothing stored changed (git-data-store#84).
 An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
 0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
 in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
-question (`saves_that_arrive_are_noted_together_and_dropped_alone`).
+question (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the whole
+note out where one of its saves is dropped or answered, so under them the others in it no longer
+stand, and a save in question may then replace what they wrote.
 **`asked` and `asked_of_answers`** (git-data-store#80, below) are left out where there are none, and
 the version is still 3. A file without them is read as one where nothing was shown yet. **0.9.0 to
 0.13.0 read a file with them**, and leave them out when they next write it: no save is lost by it,
@@ -869,7 +871,11 @@ and `not_sent` says why).
     branch had once it was given (`at`). The two are compared field by field, as `three_way`
     compares, but in the stored files, as the store does not see an application's views: a file
     that is not JSON is one value, and so is a list, but that one which still has all that the
-    answer put in it, and nothing that it took out, changes nothing the answer wrote (`keeps`,
+    answer put in it, in its place, and nothing that it took out, changes nothing the answer wrote
+    (`keeps`; never where an `id` is there twice, or is null,
+    `a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told`). What an earlier answer or
+    save changed in that list is still looked at
+    (`a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change`,
     `a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out`). A record the answer made is written whole,
     but for the next two.
   - **A deletion is carried out only of a record the save answered had made**, by its first

@@ -145,7 +145,7 @@ const LIST: &str = "lists/l.json";
 
 /// A record that is a list, compared element by element by their ids, with
 /// their order apart, as checklist's items are, or as one value. An intent is
-/// the list.
+/// the list, or `noted`, the list with the notes beside it.
 #[derive(Clone, Copy, Debug)]
 enum List {
     ById,
@@ -156,26 +156,38 @@ fn item(id: &str, x: u32) -> Value {
     json!({ "id": id, "x": x })
 }
 
+fn noted(list: Value, notes: u32) -> Value {
+    json!({ "list": list, "notes": notes })
+}
+
+/// The list of an intent, and its notes, null where it has none.
+fn parts(items: &Value) -> (&Value, &Value) {
+    let list = items.get("list").unwrap_or(items);
+    (list, items.get("notes").unwrap_or(&Value::Null))
+}
+
 fn list_of(items: &Value) -> String {
-    json!({ "id": "l", "list": items }).to_string()
+    let (list, notes) = parts(items);
+    json!({ "id": "l", "list": list, "notes": notes }).to_string()
 }
 
 impl List {
     fn view(self, items: &Value) -> Value {
+        let (items, notes) = parts(items);
         let List::ById = self else {
-            return json!({ "list": items });
+            return json!({ "list": items, "notes": notes });
         };
         let id = |item: &Value| item["id"].as_str().unwrap().to_string();
         let items = items.as_array().unwrap();
         let by_id = items.iter().map(|item| (id(item), json!([item])));
         let order: Vec<_> = items.iter().map(id).collect();
-        json!({ "items": Value::Object(by_id.collect()), "order": order })
+        json!({ "items": Value::Object(by_id.collect()), "order": order, "notes": notes })
     }
 
     /// What it was made of, with what the order lacks last.
     fn items(self, view: &Value) -> Value {
         let List::ById = self else {
-            return view["list"].clone();
+            return view.clone();
         };
         let mut left = view["items"].as_object().unwrap().clone();
         let order = view["order"].as_array().unwrap().iter();
@@ -183,7 +195,8 @@ impl List {
             .filter_map(|id| left.remove(id.as_str().unwrap()))
             .collect();
         items.extend(left.into_iter().map(|(_, item)| item));
-        items.iter().map(|item| item[0].clone()).collect()
+        let items: Value = items.iter().map(|item| item[0].clone()).collect();
+        json!({ "list": items, "notes": view["notes"] })
     }
 }
 
@@ -192,7 +205,7 @@ impl Replay for List {
         let seen = |files: &Files| {
             let text = files.read(LIST).unwrap().remove(0).text;
             let record: Value = serde_json::from_str(&text).unwrap();
-            self.view(&record["list"])
+            self.view(&record)
         };
         let mut asked = self.view(&serde_json::from_str(intent).unwrap());
         let was = was.map(seen);
@@ -418,6 +431,48 @@ fn a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out() {
         };
         let there = git(&device.server.repo(), &["show", &format!("main:{LIST}")]);
         assert_eq!(there.trim(), list_of(&list));
+    }
+}
+
+/// Two saves in question, of a list and of the notes beside it. The person
+/// changes an element of the list, and then answers the second save, putting
+/// one in, or changing the same element once more, as they do. The first save
+/// keeps what the answer did to the list, but would take out the element that
+/// they changed, which is asked about; one that leaves it as the answer has it
+/// is carried out.
+#[test]
+fn a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change() {
+    let app = &List::ById;
+    let list = |a: u32, c: u32, notes: u32| noted(json!([item("a", a), item("c", c)]), notes);
+    for asked in [true, false] {
+        let device = Device::with(&[(LIST, &list_of(&list(1, 1, 1)))]);
+        let theirs = |list: &Value| {
+            Server::change(&device.server.repo(), &[(LIST, &list_of(list))]);
+        };
+        let first = match asked {
+            true => noted(json!([item("a", 2)]), 1),
+            false => list(2, 1, 1),
+        };
+        device.save_by(app, None, &first);
+        theirs(&list(3, 1, 1));
+        assert_eq!(device.send_by(app).len(), 1);
+        device.save_by(app, None, &list(3, 1, 2));
+        theirs(&list(3, 1, 3));
+        let in_question = device.send_by(app);
+        assert_eq!(in_question.len(), 2, "{in_question:?}");
+        device.save_by(app, None, &list(3, 5, 3));
+        let (c, d) = (if asked { 5 } else { 6 }, item("d", 1));
+        let answer = |a, c| noted(json!([item("a", a), item("c", c), d]), 2);
+        let give = || device.answer_to(&in_question[1].save, app, &answer(3, c));
+        if !asked {
+            let saved = give();
+            assert!(matches!(saved, Ok(Saved::Asked(_))), "{saved:?}");
+        }
+        let saved = give();
+        assert!(matches!(saved, Ok(Saved::Kept { .. })), "{saved:?}");
+        assert_eq!(device.send_by(app).len(), 1);
+        theirs(&answer(1, if asked { 1 } else { c }));
+        assert_eq!(device.send_by(app).len(), usize::from(asked), "{first}");
     }
 }
 

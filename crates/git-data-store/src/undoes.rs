@@ -6,7 +6,7 @@
 //! answer wrote (git-data-store#69): what the answer's commit changed, against
 //! what the save would, field by field as `three_way` compares, in the stored
 //! files. A file that is not JSON is one value, as a list is; but a list that
-//! still has all that the answer put in it, and nothing that it took out,
+//! still has all that the answer put in it, in its place, and nothing that it took out,
 //! changes nothing the answer wrote (`keeps`).
 //!
 //! Two records are one where they have one `id`, a field of their JSON,
@@ -65,8 +65,10 @@ pub(crate) fn undoes(
     }
     let asked = asked_of(repo, changeset, tip)?;
     let mut undone = Vec::new();
-    // The fields of each change that a later answer wrote.
-    let mut settled: Vec<(usize, Vec<String>)> = Vec::new();
+    // The fields of each change that a later answer wrote; and each list that
+    // the change keeps what that answer did to, as the answer left it. What an
+    // earlier one did to that is still to be kept.
+    let mut settled: Vec<(usize, Vec<String>, Option<Value>)> = Vec::new();
     for answer in answers.iter().rev() {
         let left_at = match commit_id(&answer.at) {
             Some(id) if repo.has_commit(id)? => id,
@@ -106,16 +108,21 @@ pub(crate) fn undoes(
                 for field in overlap(change, written) {
                     // Left as it was, it is not one this answer settled: an
                     // earlier may have.
-                    let later = |(m, by): &(usize, Vec<String>)| *m == n && field.starts_with(by);
-                    if as_made(&field) || settled.iter().any(later) {
+                    let mut later = settled.iter();
+                    let later = later.find(|(m, by, _)| *m == n && field.starts_with(by));
+                    if as_made(&field) || matches!(later, Some((.., None))) {
                         continue;
                     }
                     let [was, left_there, asked] =
                         [&written.was, &left, &change.now].map(|it| field_of(it, &field));
-                    if !alike_at(&change.now, &left, &field) && !keeps(was, left_there, asked) {
+                    let left_there = later.map_or(left_there, |(.., list)| list.as_ref());
+                    let is_kept = keeps(was, left_there, asked);
+                    let is_there = change.now.is_some() == left.is_some();
+                    if !(is_there && left_there == asked) && !is_kept {
                         undone.extend(change.paths.clone());
                     }
-                    by_this.push((n, field));
+                    let list = left_there.filter(|_| is_kept).cloned();
+                    by_this.push((n, field, list));
                 }
             }
         }
@@ -302,9 +309,10 @@ pub(crate) fn field_of<'a>(record: &'a Option<Value>, field: &[String]) -> Optio
 
 /// Whether a list, as it is `asked`, keeps what was changed in it from `was` to
 /// `now`: each element put in or changed is there, none taken out is there
-/// again, and, where their order was changed, those in both are in the order
+/// again, and, where any was put in or moved, those in both are in the order
 /// they are in now. An element is told by its `id`, if it has one, and else is
-/// what it is. False where any of the three is no list.
+/// what it is. False where they can't be told apart by that (one there twice in
+/// a list, or an `id` that is null), or any of the three is no list.
 pub(crate) fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Value>) -> bool {
     let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned();
     let (Some(was), Some(now), Some(asked)) = (list(was), list(now), list(asked)) else {
@@ -313,6 +321,13 @@ pub(crate) fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Val
     fn key(element: &Value) -> &Value {
         element.get("id").unwrap_or(element)
     }
+    let is_told = |list: &Vec<Value>| {
+        let mut keys = list.iter().map(key).enumerate();
+        keys.all(|(n, it)| !it.is_null() && !list[..n].iter().any(|had| key(had) == it))
+    };
+    if ![&was, &now, &asked].into_iter().all(is_told) {
+        return false;
+    }
     let has = |list: &[Value], element: &Value| list.iter().any(|it| key(it) == key(element));
     let ordered = |list: &[Value], other: &[Value]| -> Vec<Value> {
         let both = list.iter().filter(|element| has(other, element));
@@ -320,10 +335,10 @@ pub(crate) fn keeps(was: Option<&Value>, now: Option<&Value>, asked: Option<&Val
     };
     let put = now.iter().filter(|element| !was.contains(element));
     let taken = was.iter().filter(|element| !has(&now, element));
-    let moved = ordered(&was, &now) != ordered(&now, &was);
+    let placed = now.iter().any(|it| !has(&was, it)) || ordered(&was, &now) != ordered(&now, &was);
     put.into_iter().all(|element| asked.contains(element))
         && taken.into_iter().all(|element| !has(&asked, element))
-        && (!moved || ordered(&asked, &now) == ordered(&now, &asked))
+        && (!placed || ordered(&asked, &now) == ordered(&now, &asked))
 }
 
 impl Change {
