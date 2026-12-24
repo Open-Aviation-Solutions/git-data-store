@@ -315,6 +315,13 @@ page's release was tested with, so that cargo has one choice for each crate
   only in its ids. What each answer goes by is in the
   [crate's instructions](crates/git-data-store/INSTRUCTIONS.md). Nothing stored changed, and
   nothing without the `sign-in` feature. None of it was tried against the real GitHub.
+- **Not released yet**, breaking (git-data-store#89): an older value of a person's no longer
+  replaces a newer one through a save in question, unless they were asked about it. **Breaking**,
+  with no public item changed, as it changes which commits a save makes. A save in question, or to
+  be tried, is asked about where it would change what an ordinary save (`put`) made since wrote, as
+  0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
+  was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
+  but for some of several noted together, once one of those is dropped or answered under them.
 
 ## Releasing
 

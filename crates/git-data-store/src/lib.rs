@@ -43,6 +43,8 @@ mod disconnect_tests;
 #[cfg(test)]
 mod driver_tests;
 #[cfg(test)]
+mod older_tests;
+#[cfg(test)]
 mod store_tests;
 #[cfg(test)]
 mod sync_state_tests;

@@ -44,8 +44,8 @@ pub trait Replay {
     /// be read, so that what it was read at is not known (`Base::Unknown`).
     ///
     /// It is asked again for the same save in every replay, and answers alike
-    /// for the same files. For one that waited when an answer was given, and
-    /// would change what that answer wrote, it may be asked once more with
+    /// for the same files. For one that waited when an answer was given, or
+    /// another save made, and would change what that wrote, it may be asked once more with
     /// `was` none, for a question that names the fields. Everything else asked of
     /// the store's directory waits until this answers, so it must ask nothing
     /// of a store itself.
@@ -129,8 +129,8 @@ pub struct Question {
 #[serde(rename_all = "lowercase")]
 pub enum QuestionKind {
     /// Fields that the save and someone else changed differently; or that the
-    /// save would change, and an answer given while it waited wrote
-    /// (`GitStore::in_place_of`).
+    /// save would change, and an answer or another save made while it waited
+    /// wrote (`GitStore::in_place_of`).
     Clash,
     /// Cautions for the person to confirm.
     Cautions,
@@ -242,7 +242,10 @@ impl GitStore {
     /// fetched. If it is asked about, nothing is kept, and the question is
     /// for the person then and there. If it comes to nothing, nothing is
     /// kept, unless it was read over a save in question: it is then kept to
-    /// be tried (`Saved::Held`). No other save is tried.
+    /// be tried (`Saved::Held`). No other save is tried. Kept, it is the
+    /// person's later word: a save in question, or to be tried, that would
+    /// change a field it wrote is asked about, at every later replay, as for
+    /// an answer (`in_place_of`, git-data-store#89).
     ///
     /// An error is a save not made, and leaves the copy as it was: a failure
     /// of the disk or the copy is one, and not a question, and so is a replay
@@ -625,6 +628,10 @@ impl GitStore {
         let mut in_question = Vec::new();
         let mut nothing = Vec::new();
         let record = &mut saves.record;
+        let commit = kept.as_ref().and_then(|new| new.commit.as_ref());
+        if let (None, Some(commit)) = (answering, commit) {
+            note_arrival(&mut record.saves, commit);
+        }
         if let Some(id) = answering {
             record.saves.retain(|save| save.id != id);
             // After an answer in its place, every save in question is tried
@@ -675,6 +682,7 @@ impl GitStore {
                 }
             }
             record.saves = stay;
+            note_later(&mut tried);
         }
         record.saves.extend(kept);
         record.saves.extend(tried);
@@ -810,7 +818,7 @@ impl GitStore {
                     Replayed::Ask(question) if of_it(&question) => question,
                     _ => Question {
                         kind: QuestionKind::Clash,
-                        why: format!("it would change what an answer given since wrote in {path}"),
+                        why: format!("it would replace a newer value in {path}"),
                         path: Some(path),
                         fields: Vec::new(),
                         read_at: None,
@@ -1036,6 +1044,7 @@ impl GitStore {
                 }
             }
         }
+        note_later(&mut saves.record.saves);
         if tip == saves.tip && saves.record.saves == before {
             return Ok((in_question, nothing));
         }
@@ -1057,6 +1066,38 @@ impl GitStore {
             log::warn!("could not note that the saves were replayed; the next use will: {error}");
         }
         Ok((in_question, nothing))
+    }
+}
+
+/// Note a new save, kept as `commit` as it arrived, on those waiting with no
+/// commit, as an answer is (`GitStore::note_answer`, git-data-store#89): the
+/// person made it later. On each, whatever it changed: a save may ask for more
+/// than its own commit had to change, and `undoes` asks only over what it wrote.
+fn note_arrival(saves: &mut [Entry], commit: &str) {
+    for save in saves.iter_mut().filter(|save| save.commit.is_none()) {
+        save.note_arrival(commit);
+    }
+}
+
+/// The same, of each save kept while one made before it, tried with it, was
+/// not: noted once. While it is still to be tried after that one, it is
+/// written over it (`Answer::after`), and does not hold it back.
+fn note_later(saves: &mut [Entry]) {
+    for n in 1..saves.len() {
+        let (before, later) = saves.split_at_mut(n);
+        let Some(commit) = &later[0].commit else {
+            continue;
+        };
+        let its = |commit: &String| later[0].commits.contains(commit);
+        for save in before.iter_mut().filter(|save| save.commit.is_none()) {
+            if !save.answers.iter().any(|noted| noted.wrote.iter().any(its)) {
+                save.answers.push(Answer {
+                    wrote: vec![commit.clone()],
+                    at: commit.clone(),
+                    after: vec![later[0].id.clone()],
+                });
+            }
+        }
     }
 }
 

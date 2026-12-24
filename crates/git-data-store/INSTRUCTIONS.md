@@ -579,7 +579,13 @@ question among them, but one given on it is not known, and does not stand. **0.1
 read a file with them**, leave them out when they next write it, and then replace an answer as
 they always did. **0.11.0** writes the same file as 0.12.0, and each reads the other's: only what
 is asked about over an answer differs (git-data-store#77, below). **0.13.0** writes it as 0.12.0
-does: nothing stored changed (git-data-store#84). A save is a
+does: nothing stored changed (git-data-store#84).
+An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
+0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
+in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
+question (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the whole
+note out where one of its saves is dropped or answered, so under them the others in it no longer
+stand, and a save in question may then replace what they wrote. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -856,7 +862,13 @@ and `not_sent` says why).
     (`an_answer_stands_after_a_correction_made_since_the_held_save`). Its values are those the
     branch had once it was given (`at`). The two are compared field by field, as `three_way`
     compares, but in the stored files, as the store does not see an application's views: a file
-    that is not JSON is one value, and so is a list. A record the answer made is written whole,
+    that is not JSON is one value, and so is a list, but that one which still has all that the
+    answer put in it, in its place, and nothing that it took out, changes nothing the answer wrote
+    (`keeps`; never where an `id` is there twice, or is null,
+    `a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told`). What an earlier answer or
+    save changed in that list is still looked at
+    (`a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change`,
+    `a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out`). A record the answer made is written whole,
     but for the next two.
   - **A deletion is carried out only of a record the save answered had made**, by its first
     commit (git-data-store#29); one of a record that was there before is asked about
@@ -964,6 +976,18 @@ and `not_sent` says why).
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out, and a correction of a record it made
       is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
+- **An older value is asked about before it replaces a newer one** (git-data-store#89,
+  ADR 0001 section 3).
+  - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`
+    notes it in their `answers` (`note_arrival`), as an answer is, and `undoes` asks about them by
+    it (`a_save_made_stands_over_one_in_question_before_it`). It is noted on each of them, whatever
+    they are of, as a save may ask for more than its own commit had to change
+    (`a_save_made_stands_over_all_that_one_in_question_asks`); one of another field or record is
+    still carried out (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
+  - **So does a save made after one that a replay puts in question, and kept by it**
+    (`note_later`): both were commits as they arrived, so the first could note nothing then
+    (`a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it`). Its `after` names it, so
+    that the first still comes before it while it is to be tried again.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

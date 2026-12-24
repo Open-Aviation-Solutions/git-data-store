@@ -164,14 +164,16 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub not_all_noted: bool,
     /// The answers given while it waited, oldest first: what they wrote, it
-    /// is not to change unasked (`undoes`, git-data-store#69). None of a save
-    /// made since, and none noted by 0.9.0.
+    /// is not to change unasked (`undoes`, git-data-store#69). So too a save
+    /// that arrived while it waited with no commit, or was made after it and
+    /// kept as it was put in question (git-data-store#89). None noted by 0.9.0.
     #[serde(default)]
     pub answers: Vec<Answer>,
 }
 
-/// An answer given in another's place while a save waited, as noted on that
-/// save.
+/// An answer given in another's place while a save waited, or the saves that
+/// arrived then, as noted on that save: those with no answer between them are
+/// one note, their commits newest first (`Entry::note_arrival`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Answer {
     /// The commits whose changes the answer settled: those that carried the
@@ -187,6 +189,15 @@ pub(crate) struct Answer {
     /// be tried after the save, it comes before the answer, which was given
     /// over it.
     pub after: Vec<String>,
+}
+
+impl Answer {
+    /// Whether it is of saves that arrived. An answer that took the place of a
+    /// save with a commit has that one first, and is at its own; one of a
+    /// single commit is alike either way.
+    fn is_of_arrivals(&self) -> bool {
+        self.after.is_empty() && self.wrote.first() == Some(&self.at)
+    }
 }
 
 impl Entry {
@@ -206,11 +217,35 @@ impl Entry {
         answers.filter(|answer| !before(answer)).collect()
     }
 
+    /// Note a save that arrived, kept as `commit`: with those that arrived
+    /// just before it, if it is so, so that the file grows by no more than an
+    /// id for each.
+    pub fn note_arrival(&mut self, commit: &str) {
+        match self.answers.last_mut() {
+            Some(noted) if noted.is_of_arrivals() => {
+                noted.wrote.insert(0, commit.to_string());
+                noted.at = commit.to_string();
+            }
+            _ => self.answers.push(Answer {
+                wrote: vec![commit.to_string()],
+                at: commit.to_string(),
+                after: Vec::new(),
+            }),
+        }
+    }
+
     /// Take out the answers that one of these commits carried, or the save
-    /// answered: dropped, or answered again.
+    /// answered: dropped, or answered again. Of saves that arrived, those
+    /// alone.
     pub fn forget(&mut self, commits: &[String]) {
-        self.answers
-            .retain(|answer| !answer.wrote.iter().any(|commit| commits.contains(commit)));
+        self.answers.retain_mut(|answer| {
+            if !answer.is_of_arrivals() {
+                return !answer.wrote.iter().any(|commit| commits.contains(commit));
+            }
+            answer.wrote.retain(|commit| !commits.contains(commit));
+            answer.at = answer.wrote.first().cloned().unwrap_or_default();
+            !answer.wrote.is_empty()
+        });
     }
 }
 

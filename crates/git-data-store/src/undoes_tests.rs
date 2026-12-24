@@ -12,7 +12,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::repository::Repository;
 use crate::testing::{feed_git, git, stopped_at, writes, Server, MAY_WRITE};
-use crate::undoes::undoes;
+use crate::undoes::{keeps, undoes};
 use crate::waiting::Answer;
 use crate::{
     commit_id, three_way, Base, Changeset, Compared, FieldClash, Files, GitStore, InQuestion, Put,
@@ -323,15 +323,33 @@ fn an_answer_that_changes_a_field_the_held_save_set_loses_nothing() {
 }
 
 /// A held save that changes only a field the answer did not is carried out,
-/// with nothing asked.
+/// with nothing asked: but where the person has changed that field since with
+/// a save of its own, that one stands, and it is asked about
+/// (git-data-store#89).
 #[test]
 fn a_held_save_of_another_field_is_carried_out() {
-    let (two, first, _) = Two::held(&record("Theirs", 3), &record("Mine", 3));
-    two.save(None, &record("Theirs", 1));
-    let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
-    assert!(put.in_question.is_empty(), "{put:?}");
-    assert_eq!(two.on_the_server(), record("Mine", 3));
-    assert_eq!(two.waiting(), 0);
+    for by_the_person in [false, true] {
+        let (two, first, held) = Two::held(&record("Theirs", 3), &record("Mine", 3));
+        match by_the_person {
+            true => assert!(matches!(
+                two.save(None, &record("Theirs", 1)),
+                Saved::Kept { .. }
+            )),
+            false => {
+                two.theirs(&record("Theirs", 1));
+                crate::testing::refresh(&two.store()).unwrap();
+            }
+        }
+        let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+        if by_the_person {
+            assert_eq!([one(put.in_question), one(two.send())], [&*held; 2]);
+            assert_eq!(two.on_the_server(), record("Mine", 1));
+        } else {
+            assert!(put.in_question.is_empty(), "{put:?}");
+            assert_eq!(two.on_the_server(), record("Mine", 3));
+            assert_eq!(two.waiting(), 0);
+        }
+    }
 }
 
 /// A deletion held behind the save that made its record is carried out once
@@ -1280,4 +1298,105 @@ fn a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id() {
         [&moved, &again],
         ("m.json", r#"{"x":4,"l":[1],"y":1}"#)
     ));
+}
+
+/// Two corrections of the notes, both in question, as another device changed
+/// them: then the notes corrected with a save of its own, to what the second
+/// was read at (git-data-store#89). The newest stands, and the second is still
+/// in question; it is then answered, which its question lets through at once.
+#[test]
+fn a_save_made_stands_over_one_in_question_before_it() {
+    let two = Two::new();
+    two.save(None, &record("Mine", 1));
+    two.save(None, &record("Third", 1));
+    two.theirs(&record("Theirs", 1));
+    let [_, second] = &two.send()[..] else {
+        panic!("not both in question");
+    };
+    let kept = two.save(None, &record("Mine", 1));
+    assert!(matches!(kept, Saved::Kept { .. }), "{kept:?}");
+    for _ in 0..3 {
+        two.send();
+        assert_eq!(two.on_the_server(), record("Mine", 1));
+    }
+    asked_about_the_notes(&two.send(), &second.save, "Third", "Mine");
+    let put = two.answer(Some(MAY_WRITE), &second.save, &record("Third", 1));
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert!(two.send().is_empty());
+    assert_eq!(two.on_the_server(), record("Third", 1));
+}
+
+/// A save made of another field, or of another record, does not hold back the
+/// one in question: it is carried out once it fits, with nothing more asked.
+#[test]
+fn a_save_made_of_something_else_leaves_one_in_question_as_it_was() {
+    for later in [record("Theirs", 5), record_of("r2", "Other", 1)] {
+        let two = Two::new();
+        two.save(None, &record("Mine", 1));
+        two.theirs(&record("Theirs", 1));
+        one(two.send());
+        assert!(matches!(two.save(None, &later), Saved::Kept { .. }));
+        assert_eq!(two.send().len(), 1);
+        let landings = two.on_the_server()["landings"].as_u64().unwrap();
+        two.theirs(&record("As logged", landings));
+        assert!(two.send().is_empty());
+        assert_eq!(two.on_the_server(), record("Mine", landings));
+    }
+}
+
+/// Saves that arrive one after another are one note on a save in question,
+/// which grows by an id for each; and one of them dropped leaves the others'
+/// part of it, so that they still stand.
+#[test]
+fn saves_that_arrive_are_noted_together_and_dropped_alone() {
+    let two = Two::new();
+    two.save(None, &record("Mine", 1));
+    two.theirs(&record("Theirs", 1));
+    let first = one(two.send());
+    two.save(None, &record("As logged", 1));
+    two.save(None, &record_of("r2", "Mine", 1));
+    let its = |saves: &[Value]| saves[0]["answers"].as_array().unwrap().clone();
+    two.edit(|saves| {
+        let [noted] = &its(saves)[..] else {
+            panic!("{saves:?}");
+        };
+        let commits = [&saves[2]["commit"], &saves[1]["commit"]];
+        assert_eq!(noted["wrote"], json!(commits));
+        assert_eq!(noted["at"], saves[2]["commit"]);
+    });
+    two.theirs(&record_of("r2", "Theirs", 1));
+    let in_question = two.send();
+    assert_eq!(in_question.len(), 2, "{in_question:?}");
+    two.store().drop_save(&in_question[1].save).unwrap();
+    two.edit(|saves| assert_eq!(its(saves)[0]["wrote"].as_array().unwrap().len(), 1));
+    assert_eq!(one(two.send()), first);
+    assert_eq!(two.on_the_server(), record("As logged", 1));
+}
+
+/// A list keeps what was changed in it only where that can be told: not where
+/// an `id` is there twice, or is null, nor where what was put in since is moved.
+#[test]
+fn a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told() {
+    let one = |id: Value, x: u32| json!({ "id": id, "x": x });
+    let keeps = |was: &[Value], now: &[Value], asked: &[Value]| {
+        let [was, now, asked] = [was, now, asked].map(|list| Value::Array(list.to_vec()));
+        keeps(Some(&was), Some(&now), Some(&asked))
+    };
+    for id in [json!("a"), Value::Null] {
+        let (first, second) = (one(id.clone(), 1), one(id, 2));
+        let both = [first.clone(), second.clone()];
+        let turned = [second.clone(), first.clone()];
+        assert!(!keeps(&both, &[second], &[first]));
+        assert!(!keeps(&both, &turned, &both));
+    }
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|id| one(json!(id), 1));
+    let a2 = one(json!("a"), 2);
+    let was = [a.clone(), b.clone()];
+    let put = [a.clone(), c.clone(), b.clone()];
+    assert!(!keeps(&was, &put, &[a.clone(), b.clone(), c.clone()]));
+    assert!(keeps(&was, &put, &[a2.clone(), c.clone(), b.clone()]));
+    let put = [a.clone(), b.clone(), c.clone(), d.clone()];
+    assert!(!keeps(&was, &put, &[a.clone(), b.clone(), d, c]));
+    // Nothing was put in or moved: the order may be anew.
+    assert!(keeps(&was, &[a2.clone(), b.clone()], &[b, a2]));
 }
