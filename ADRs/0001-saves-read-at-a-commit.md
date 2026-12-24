@@ -468,7 +468,9 @@ What follows:
 - **An older value is asked about before it replaces a newer one** (#89, the owner's
   answers of 23 and 24 December 2026; until then it did so unasked).
   - **A save waiting with no commit** (in question, or to be tried) is asked about where it would
-    change what an ordinary save made since wrote, just as for an answer made since.
+    change what an ordinary save made since wrote, just as for an answer made since. Made since
+    are one that arrives while it waits so, and one saved after it that a replay keeps while
+    putting it in question.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer

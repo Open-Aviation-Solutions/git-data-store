@@ -970,13 +970,14 @@ and `not_sent` says why).
   ADR 0001 section 3).
   - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`
     notes it in their `answers` (`note_arrival`), as an answer is, and `undoes` asks about them by
-    it (`a_save_made_stands_over_one_in_question_before_it`). One of no record that they changed
-    is not noted
-    (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
-  - **Known, and left.**
-    - Two saves are waiting as commits when a replay puts the first in question and keeps the
-      second. The second is not noted on the first, as it is only as it arrives, so the first may
-      later replace it, if a field comes to be as the first was read over.
+    it (`a_save_made_stands_over_one_in_question_before_it`). It is noted on each of them, whatever
+    they are of, as a save may ask for more than its own commit had to change
+    (`a_save_made_stands_over_all_that_one_in_question_asks`); one of another field or record is
+    still carried out (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
+  - **So does a save made after one that a replay puts in question, and kept by it**
+    (`note_later`): both were commits as they arrived, so the first could note nothing then
+    (`a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it`). Its `after` names it, so
+    that the first still comes before it while it is to be tried again.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

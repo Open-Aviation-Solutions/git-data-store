@@ -18,7 +18,7 @@
 
 use crate::files::file_at;
 use crate::save;
-use crate::undoes::{self, settles, undoes};
+use crate::undoes::{settles, undoes};
 use crate::waiting::{self, Answer, Entry, Writer};
 use crate::{
     commit_id, journal, move_refs, reached, show_here, started_at, step, Changeset, Comparison,
@@ -630,7 +630,7 @@ impl GitStore {
         let record = &mut saves.record;
         let commit = kept.as_ref().and_then(|new| new.commit.as_ref());
         if let (None, Some(commit)) = (answering, commit) {
-            note_arrival(repo, &mut record.saves, commit);
+            note_arrival(&mut record.saves, commit);
         }
         if let Some(id) = answering {
             record.saves.retain(|save| save.id != id);
@@ -682,6 +682,7 @@ impl GitStore {
                 }
             }
             record.saves = stay;
+            note_later(&mut tried);
         }
         record.saves.extend(kept);
         record.saves.extend(tried);
@@ -1043,6 +1044,7 @@ impl GitStore {
                 }
             }
         }
+        note_later(&mut saves.record.saves);
         if tip == saves.tip && saves.record.saves == before {
             return Ok((in_question, nothing));
         }
@@ -1069,16 +1071,36 @@ impl GitStore {
 
 /// Note a new save, kept as `commit` as it arrived, on those waiting with no
 /// commit, as an answer is (`GitStore::note_answer`, git-data-store#89): the
-/// person made it later. One known to be of no record that it changed needs
-/// none.
-fn note_arrival(repo: &Repository, saves: &mut [Entry], commit: &String) {
+/// person made it later. On each, whatever it changed: a save may ask for more
+/// than its own commit had to change, and `undoes` asks only over what it wrote.
+fn note_arrival(saves: &mut [Entry], commit: &str) {
     for save in saves.iter_mut().filter(|save| save.commit.is_none()) {
-        if !undoes::apart(repo, &save.commits, commit) {
-            save.answers.push(Answer {
-                wrote: vec![commit.clone()],
-                at: commit.clone(),
-                after: Vec::new(),
-            });
+        save.answers.push(Answer {
+            wrote: vec![commit.to_string()],
+            at: commit.to_string(),
+            after: Vec::new(),
+        });
+    }
+}
+
+/// The same, of each save kept while one made before it, tried with it, was
+/// not: noted once. While it is still to be tried after that one, it is
+/// written over it (`Answer::after`), and does not hold it back.
+fn note_later(saves: &mut [Entry]) {
+    for n in 1..saves.len() {
+        let (before, later) = saves.split_at_mut(n);
+        let Some(commit) = &later[0].commit else {
+            continue;
+        };
+        let its = |commit: &String| later[0].commits.contains(commit);
+        for save in before.iter_mut().filter(|save| save.commit.is_none()) {
+            if !save.answers.iter().any(|noted| noted.wrote.iter().any(its)) {
+                save.answers.push(Answer {
+                    wrote: vec![commit.clone()],
+                    at: commit.clone(),
+                    after: vec![later[0].id.clone()],
+                });
+            }
         }
     }
 }

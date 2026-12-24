@@ -128,15 +128,6 @@ pub(crate) fn undoes(
     Ok(undone)
 }
 
-/// Whether the commits that carried a save are known to have changed no record
-/// that `other` did: false where any of them can't be read.
-pub(crate) fn apart(repo: &Repository, commits: &[String], other: &String) -> bool {
-    let read = |commits| settled_by(repo, commits).unwrap_or_default();
-    let (one, other) = (read(commits), read(std::slice::from_ref(other)));
-    let both = one.iter().any(|a| other.iter().any(|b| a.is_of(b)));
-    !one.is_empty() && !other.is_empty() && !both
-}
-
 /// Whether a save's commit changed a field that one of the commits `wrote`
 /// did.
 pub(crate) fn settles(repo: &Repository, commit: &String, wrote: &[String]) -> Result<bool> {
