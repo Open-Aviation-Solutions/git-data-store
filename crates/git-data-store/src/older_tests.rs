@@ -4,8 +4,8 @@
 
 //! An older value of a person's never replaces a newer one unless they were
 //! asked about it (git-data-store#89), where one save is of two
-//! files: made-up records, over a git server the test starts, with the store
-//! opened anew for every call.
+//! files, or of a list: made-up records, over a git server the test starts,
+//! with the store opened anew for every call.
 
 use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
@@ -78,6 +78,53 @@ impl Replay for Joined {
     }
 }
 
+const LIST: &str = "lists/l.json";
+
+/// A record that is a list, compared element by element by their ids, as
+/// checklist's items are. An intent is each element's value, by its id.
+struct List;
+
+fn list_of(items: &Value) -> String {
+    let items = items.as_object().unwrap().iter();
+    let items: Vec<_> = items.map(|(id, x)| json!({ "id": id, "x": x })).collect();
+    json!({ "id": "l", "list": items }).to_string()
+}
+
+impl Replay for List {
+    fn replay(&self, intent: &str, was: Option<&Files>, now: &Files) -> Replayed {
+        let seen = |files: &Files| {
+            let text = files.read(LIST).unwrap().remove(0).text;
+            let record: Value = serde_json::from_str(&text).unwrap();
+            let items = record["list"].as_array().unwrap().iter();
+            let items = items.map(|it| (it["id"].as_str().unwrap().to_string(), it["x"].clone()));
+            Value::Object(items.collect())
+        };
+        let asked: Value = serde_json::from_str(intent).unwrap();
+        let was = was.map_or(Base::Unknown, |was| Base::Present(seen(was)));
+        let (compared, comparison) = three_way(&was, Some(&asked), Some(&seen(now)));
+        let list = match compared {
+            Compared::AlreadyThere => return Replayed::Nothing,
+            Compared::Unchanged => asked,
+            Compared::Merged(list) => list,
+            Compared::Clash(fields) => {
+                return Replayed::Ask(Question {
+                    kind: QuestionKind::Clash,
+                    why: "changed since".to_string(),
+                    path: Some(LIST.to_string()),
+                    fields,
+                    read_at: None,
+                    depends_on: None,
+                })
+            }
+        };
+        Replayed::Keep {
+            changeset: writes(&[(LIST, &list_of(&list))]),
+            message: "Save".to_string(),
+            compared: Some(comparison),
+        }
+    }
+}
+
 /// A person's device, and the server that others save to.
 struct Device {
     server: Server,
@@ -122,12 +169,20 @@ impl Device {
 
     /// The ordinary form saved, read at a commit (none: the one shown).
     fn save(&self, read_at: Option<&str>, asked: &Value) -> Saved {
-        let put = self.store().put(None, &asked.to_string(), read_at, &Joined);
+        self.save_by(&Joined, read_at, asked)
+    }
+
+    fn save_by(&self, app: &impl Replay, read_at: Option<&str>, asked: &Value) -> Saved {
+        let put = self.store().put(None, &asked.to_string(), read_at, app);
         put.unwrap().saved
     }
 
     fn send(&self) -> Vec<InQuestion> {
-        let replayed = self.store().replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Joined);
+        self.send_by(&Joined)
+    }
+
+    fn send_by(&self, app: &impl Replay) -> Vec<InQuestion> {
+        let replayed = self.store().replay_apart(MAY_WRITE, REPLAY_ROUNDS, app);
         let replayed = replayed.unwrap();
         assert!(replayed.not_sent.is_none(), "{replayed:?}");
         replayed.in_question
@@ -169,5 +224,38 @@ fn a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it() {
     for _ in 0..2 {
         assert_eq!(device.send().len(), 1);
         assert_eq!(device.on_the_server(), (json!(1), json!(1)));
+    }
+}
+
+/// An element that the person put in a list since is no reason to ask about a
+/// save in question that keeps it, and changes another; one that they changed
+/// is.
+#[test]
+fn a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out() {
+    for (later, carried_out) in [
+        (json!({ "a": 3, "c": 1 }), true),
+        (json!({ "a": 1, "c": 1 }), false),
+    ] {
+        let device = Device::new();
+        let theirs = |list: Value| {
+            Server::change(&device.server.repo(), &[(LIST, &list_of(&list))]);
+        };
+        theirs(json!({ "a": 1 }));
+        crate::testing::refresh(&device.store()).unwrap();
+        device.save_by(&List, None, &json!({ "a": 2, "d": 1 }));
+        theirs(json!({ "a": 3 }));
+        assert_eq!(device.send_by(&List).len(), 1);
+        let kept = device.save_by(&List, None, &later);
+        assert!(matches!(kept, Saved::Kept { .. }), "{kept:?}");
+        device.send_by(&List);
+        theirs(json!({ "a": 1, "c": 1 }));
+        let in_question = device.send_by(&List);
+        assert_eq!(in_question.is_empty(), carried_out, "{in_question:?}");
+        let list = match carried_out {
+            true => json!({ "a": 2, "c": 1, "d": 1 }),
+            false => json!({ "a": 1, "c": 1 }),
+        };
+        let there = git(&device.server.repo(), &["show", &format!("main:{LIST}")]);
+        assert_eq!(there.trim(), list_of(&list));
     }
 }

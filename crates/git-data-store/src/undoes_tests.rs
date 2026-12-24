@@ -1343,3 +1343,32 @@ fn a_save_made_of_something_else_leaves_one_in_question_as_it_was() {
         assert_eq!(two.on_the_server(), record("Mine", landings));
     }
 }
+
+/// Saves that arrive one after another are one note on a save in question,
+/// which grows by an id for each; and one of them dropped leaves the others'
+/// part of it, so that they still stand.
+#[test]
+fn saves_that_arrive_are_noted_together_and_dropped_alone() {
+    let two = Two::new();
+    two.save(None, &record("Mine", 1));
+    two.theirs(&record("Theirs", 1));
+    let first = one(two.send());
+    two.save(None, &record("As logged", 1));
+    two.save(None, &record_of("r2", "Mine", 1));
+    let its = |saves: &[Value]| saves[0]["answers"].as_array().unwrap().clone();
+    two.edit(|saves| {
+        let [noted] = &its(saves)[..] else {
+            panic!("{saves:?}");
+        };
+        let commits = [&saves[2]["commit"], &saves[1]["commit"]];
+        assert_eq!(noted["wrote"], json!(commits));
+        assert_eq!(noted["at"], saves[2]["commit"]);
+    });
+    two.theirs(&record_of("r2", "Theirs", 1));
+    let in_question = two.send();
+    assert_eq!(in_question.len(), 2, "{in_question:?}");
+    two.store().drop_save(&in_question[1].save).unwrap();
+    two.edit(|saves| assert_eq!(its(saves)[0]["wrote"].as_array().unwrap().len(), 1));
+    assert_eq!(one(two.send()), first);
+    assert_eq!(two.on_the_server(), record("As logged", 1));
+}

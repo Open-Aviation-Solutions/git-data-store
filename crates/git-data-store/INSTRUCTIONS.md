@@ -581,7 +581,9 @@ they always did. **0.11.0** writes the same file as 0.12.0, and each reads the o
 is asked about over an answer differs (git-data-store#77, below). **0.13.0** writes it as 0.12.0
 does: nothing stored changed (git-data-store#84).
 An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
-0.11.0 to 0.13.0 keep to that one. A save is a
+0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
+in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
+question (`saves_that_arrive_are_noted_together_and_dropped_alone`). A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -858,7 +860,9 @@ and `not_sent` says why).
     (`an_answer_stands_after_a_correction_made_since_the_held_save`). Its values are those the
     branch had once it was given (`at`). The two are compared field by field, as `three_way`
     compares, but in the stored files, as the store does not see an application's views: a file
-    that is not JSON is one value, and so is a list. A record the answer made is written whole,
+    that is not JSON is one value, and so is a list, but that one which still has all that the
+    answer put in it, and nothing that it took out, changes nothing the answer wrote (`keeps`,
+    `a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out`). A record the answer made is written whole,
     but for the next two.
   - **A deletion is carried out only of a record the save answered had made**, by its first
     commit (git-data-store#29); one of a record that was there before is asked about

@@ -1075,11 +1075,7 @@ impl GitStore {
 /// than its own commit had to change, and `undoes` asks only over what it wrote.
 fn note_arrival(saves: &mut [Entry], commit: &str) {
     for save in saves.iter_mut().filter(|save| save.commit.is_none()) {
-        save.answers.push(Answer {
-            wrote: vec![commit.to_string()],
-            at: commit.to_string(),
-            after: Vec::new(),
-        });
+        save.note_arrival(commit);
     }
 }
 
