@@ -164,14 +164,15 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub not_all_noted: bool,
     /// The answers given while it waited, oldest first: what they wrote, it
-    /// is not to change unasked (`undoes`, git-data-store#69). None of a save
-    /// made since, and none noted by 0.9.0.
+    /// is not to change unasked (`undoes`, git-data-store#69). So too a save
+    /// that arrived while it waited with no commit (git-data-store#89). None
+    /// of a save made since, and none noted by 0.9.0.
     #[serde(default)]
     pub answers: Vec<Answer>,
 }
 
-/// An answer given in another's place while a save waited, as noted on that
-/// save.
+/// An answer given in another's place while a save waited, or a save that
+/// arrived then, as noted on that save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Answer {
     /// The commits whose changes the answer settled: those that carried the

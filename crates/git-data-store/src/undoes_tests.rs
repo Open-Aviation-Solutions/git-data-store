@@ -323,15 +323,33 @@ fn an_answer_that_changes_a_field_the_held_save_set_loses_nothing() {
 }
 
 /// A held save that changes only a field the answer did not is carried out,
-/// with nothing asked.
+/// with nothing asked: but where the person has changed that field since with
+/// a save of its own, that one stands, and it is asked about
+/// (git-data-store#89).
 #[test]
 fn a_held_save_of_another_field_is_carried_out() {
-    let (two, first, _) = Two::held(&record("Theirs", 3), &record("Mine", 3));
-    two.save(None, &record("Theirs", 1));
-    let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
-    assert!(put.in_question.is_empty(), "{put:?}");
-    assert_eq!(two.on_the_server(), record("Mine", 3));
-    assert_eq!(two.waiting(), 0);
+    for by_the_person in [false, true] {
+        let (two, first, held) = Two::held(&record("Theirs", 3), &record("Mine", 3));
+        match by_the_person {
+            true => assert!(matches!(
+                two.save(None, &record("Theirs", 1)),
+                Saved::Kept { .. }
+            )),
+            false => {
+                two.theirs(&record("Theirs", 1));
+                crate::testing::refresh(&two.store()).unwrap();
+            }
+        }
+        let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
+        if by_the_person {
+            assert_eq!([one(put.in_question), one(two.send())], [&*held; 2]);
+            assert_eq!(two.on_the_server(), record("Mine", 1));
+        } else {
+            assert!(put.in_question.is_empty(), "{put:?}");
+            assert_eq!(two.on_the_server(), record("Mine", 3));
+            assert_eq!(two.waiting(), 0);
+        }
+    }
 }
 
 /// A deletion held behind the save that made its record is carried out once
@@ -1285,7 +1303,7 @@ fn a_record_the_save_answered_made_is_told_by_its_file_where_it_has_no_id() {
 /// Two corrections of the notes, both in question, as another device changed
 /// them: then the notes corrected with a save of its own, to what the second
 /// was read at (git-data-store#89). The newest stands, and the second is still
-/// in question.
+/// in question; it is then answered, which its question lets through at once.
 #[test]
 fn a_save_made_stands_over_one_in_question_before_it() {
     let two = Two::new();
@@ -1302,25 +1320,26 @@ fn a_save_made_stands_over_one_in_question_before_it() {
         assert_eq!(two.on_the_server(), record("Mine", 1));
     }
     asked_about_the_notes(&two.send(), &second.save, "Third", "Mine");
+    let put = two.answer(Some(MAY_WRITE), &second.save, &record("Third", 1));
+    assert!(matches!(put.saved, Saved::Kept { .. }), "{put:?}");
+    assert!(two.send().is_empty());
+    assert_eq!(two.on_the_server(), record("Third", 1));
 }
 
-/// The landings corrected after the notes, and sent while the notes are asked
-/// about: an answer that holds the older landings, read at what is now shown,
-/// is asked about, and nothing is lost (git-data-store#80). So too where it is
-/// the other device that changed them.
+/// A save made of another field, or of another record, does not hold back the
+/// one in question: it is carried out once it fits, with nothing more asked.
 #[test]
-fn an_answer_that_holds_an_older_value_is_asked_about() {
-    for theirs in [false, true] {
+fn a_save_made_of_something_else_leaves_one_in_question_as_it_was() {
+    for later in [record("Theirs", 5), record_of("r2", "Other", 1)] {
         let two = Two::new();
         two.save(None, &record("Mine", 1));
-        if !theirs {
-            two.save(None, &record("Mine", 2));
-        }
-        two.theirs(&record("Theirs", if theirs { 2 } else { 1 }));
-        let first = one(two.send());
-        assert_eq!(two.on_the_server(), record("Theirs", 2));
-        let put = two.answer(Some(MAY_WRITE), &first, &record("Mine", 1));
-        assert_eq!(two.on_the_server(), record("Theirs", 2), "theirs {theirs}");
-        assert!(matches!(put.saved, Saved::Asked(_)), "{put:?}");
+        two.theirs(&record("Theirs", 1));
+        one(two.send());
+        assert!(matches!(two.save(None, &later), Saved::Kept { .. }));
+        assert_eq!(two.send().len(), 1);
+        let landings = two.on_the_server()["landings"].as_u64().unwrap();
+        two.theirs(&record("As logged", landings));
+        assert!(two.send().is_empty());
+        assert_eq!(two.on_the_server(), record("Mine", landings));
     }
 }

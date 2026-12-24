@@ -32,7 +32,10 @@ added, under step 4 of section 3, says so. Amended on 22 December 2026 by #69, f
 place stands over the saves waiting when it was given. The paragraph it added, in section 3 ("Saved again is the person's last word"), says so. Amended on 23 December 2026 by #82,
 from the architect's answers of that day on #80, given in the owner's absence, which the
 owner confirms before 0.12.0 is published: which commit an answer is read at. The paragraph it
-changed, in section 3, says what it said before.
+changed, in section 3, says what it said before. Amended on 24 December 2026 by #89, from
+the owner's answers of 23 and 24 December 2026 on #89: an older value never replaces a newer one
+through a save in question unless the person was asked about it. The paragraph it
+added is in section 3 ("An older value is asked about before it replaces a newer one").
 
 Note: pilot-training#29's answers were given on 18 December 2026; that comment is headed
 "Answers (2026-12-19)" and is cited by that name.
@@ -462,6 +465,10 @@ What follows:
   written after it. It holds over later replays and after a restart. What the answer wrote
   is told by comparing its commit, field by field, in the stored files, and a record moved to
   another file by its `id`. Where it can't be told, the save is asked about.
+- **An older value is asked about before it replaces a newer one** (#89, the owner's
+  answers of 23 and 24 December 2026; until then it did so unasked).
+  - **A save waiting with no commit** (in question, or to be tried) is asked about where it would
+    change what an ordinary save made since wrote, just as for an answer made since.
 - **Arriving, answering and sending are one operation**: try to put this save on the tip. A
   new save is replayed over the branch with its `read_at`; if it is asked about on arrival,
   nothing is kept and the page asks then and there, as pilot-logbook#475 settled. An answer

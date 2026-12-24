@@ -579,7 +579,9 @@ question among them, but one given on it is not known, and does not stand. **0.1
 read a file with them**, leave them out when they next write it, and then replace an answer as
 they always did. **0.11.0** writes the same file as 0.12.0, and each reads the other's: only what
 is asked about over an answer differs (git-data-store#77, below). **0.13.0** writes it as 0.12.0
-does: nothing stored changed (git-data-store#84). A save is a
+does: nothing stored changed (git-data-store#84).
+An ordinary save is noted in `answers` too (git-data-store#89), in the shape an answer has, so
+0.11.0 to 0.13.0 keep to that one. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
@@ -964,6 +966,17 @@ and `not_sent` says why).
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out, and a correction of a record it made
       is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
+- **An older value is asked about before it replaces a newer one** (git-data-store#89,
+  ADR 0001 section 3).
+  - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`
+    notes it in their `answers` (`note_arrival`), as an answer is, and `undoes` asks about them by
+    it (`a_save_made_stands_over_one_in_question_before_it`). One of no record that they changed
+    is not noted
+    (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
+  - **Known, and left.**
+    - Two saves are waiting as commits when a replay puts the first in question and keeps the
+      second. The second is not noted on the first, as it is only as it arrives, so the first may
+      later replace it, if a field comes to be as the first was read over.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the
