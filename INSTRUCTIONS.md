@@ -322,6 +322,9 @@ page's release was tested with, so that cargo has one choice for each crate
   0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
   was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
   but for some of several noted together, once one of those is dropped or answered under them.
+- **Not released yet** (git-data-store#92): `refresh` no longer puts a repository with no commit
+  in the place of a copy that can't be read, as one that lost its branch, which lists no files:
+  it is refused, and the copy kept. Nothing in the API or stored changed.
 
 ## Releasing
 

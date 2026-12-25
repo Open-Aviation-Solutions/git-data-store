@@ -463,7 +463,9 @@ not here, and the server's branch is read as not reaching the tip. Where only th
 can't be opened, the index has the commit, and each is `Error::Disk`. The disagreement was
 `Other` before 0.9.0 (git-data-store#54, `a_pack_the_system_will_not_open_is_not_damage`).
 Telling it apart in `saves` was tried in #56 and taken out after two reviews each found a case
-it got wrong. A repository with no commit never takes the place of files that are here. Everything read is
+it got wrong. A repository with no commit never takes the place of files that are here, nor of
+a copy that can't be read (`can_be_read`): one that lost its branch lists no files, but may be
+the last that holds them (git-data-store#92). Everything read is
 checked against its id (`Repository::read`), as gitoxide does not do so itself. A save that
 meets damage leaves a note in the copy (`damaged`), as a refresh may not come upon it: the
 history behind the last commit. Until then what could be read still can.
