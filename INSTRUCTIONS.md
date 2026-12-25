@@ -324,7 +324,8 @@ page's release was tested with, so that cargo has one choice for each crate
   but for some of several noted together, once one of those is dropped or answered under them.
 - **Not released yet** (git-data-store#92): `refresh` no longer puts a repository with no commit
   in the place of a copy that can't be read, as one that lost its branch, which lists no files:
-  it is refused, and the copy kept. Nothing in the API or stored changed.
+  it is refused, and the copy kept, but for a copy that holds no ref of the server's branch
+  either. Nothing in the API or stored changed.
 
 ## Releasing
 

@@ -1076,13 +1076,15 @@ fn a_damaged_copy_is_kept_if_the_repository_has_no_commit() {
 fn a_copy_that_lost_its_branch_is_kept_if_the_repository_has_no_commit() {
     let server = Server::start();
     let (store, root) = fetched(&server.url());
+    let save = writes(&[("a.json", "{}")]);
+    keep(&store, None, &save, "Save", "act", None).unwrap();
     let copy = root.path().join("copy");
     git(&copy, &["update-ref", "-d", "refs/heads/main"]);
-    let before = snapshot(&copy);
+    let before = snapshot(root.path());
     git(&server.repo(), &["update-ref", "-d", "refs/heads/main"]);
     let error = refresh(&store).unwrap_err();
     assert!(error.why().contains("has no commit"), "{error}");
-    assert_eq!(snapshot(&copy), before);
+    assert_eq!(snapshot(root.path()), before);
 }
 
 /// What is not the copy's fault does not have it fetched again, for which a
