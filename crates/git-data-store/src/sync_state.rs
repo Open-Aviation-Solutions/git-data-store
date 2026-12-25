@@ -139,7 +139,7 @@ impl GitStore {
     /// whose server's refs are kept in what is damaged (`refs/remotes/origin`
     /// a file, `packed-refs` a directory). Damage is `false`; where
     /// the system fails to say, it is the error (`Error::over_the_copy`).
-    fn can_be_read(&self) -> Result<bool> {
+    pub(crate) fn can_be_read(&self) -> Result<bool> {
         Ok(match self.files().reading()? {
             Reading::Usable => true,
             Reading::AtNone => match repository::holds_a_servers_ref(&self.place.copy) {

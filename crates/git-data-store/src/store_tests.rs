@@ -14,8 +14,8 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 use crate::testing::{
-    digits, feed_git, fetched, git, keep, refresh, stopped_at, store, thief, when_at, writes, Kept,
-    Server, FIRST, MAY_READ, MAY_WRITE,
+    digits, feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, thief, when_at,
+    writes, Kept, Server, FIRST, MAY_READ, MAY_WRITE,
 };
 use crate::{forget_copy, Changeset, Error, GitStore};
 
@@ -1068,6 +1068,23 @@ fn a_damaged_copy_is_kept_if_the_repository_has_no_commit() {
     assert!(error.why().contains("has no commit"), "{error}");
     assert_eq!(store.read(ALL).unwrap(), files);
     is_the_servers(root.path(), &server);
+}
+
+/// It lists no files, as an empty repository's does, but the records it lost
+/// its branch to are still in it (git-data-store#92).
+#[test]
+fn a_copy_that_lost_its_branch_is_kept_if_the_repository_has_no_commit() {
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let save = writes(&[("a.json", "{}")]);
+    keep(&store, None, &save, "Save", "act", None).unwrap();
+    let copy = root.path().join("copy");
+    git(&copy, &["update-ref", "-d", "refs/heads/main"]);
+    let before = snapshot(root.path());
+    git(&server.repo(), &["update-ref", "-d", "refs/heads/main"]);
+    let error = refresh(&store).unwrap_err();
+    assert!(error.why().contains("has no commit"), "{error}");
+    assert_eq!(snapshot(root.path()), before);
 }
 
 /// What is not the copy's fault does not have it fetched again, for which a

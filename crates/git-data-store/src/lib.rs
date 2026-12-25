@@ -898,7 +898,8 @@ impl GitStore {
     /// it is that repository's, or else (none, another's, or one that is
     /// damaged) as a fresh copy, which takes its place once it is whole. One
     /// that fails leaves the files as they were. A repository with no commit is
-    /// refused, unless there are no files here for it to replace.
+    /// refused, unless there are no files here for it to replace: a copy that
+    /// can't be read, as one that lost its branch, may still hold them.
     ///
     /// A save is not checked against the files it was worked out from. This
     /// relies on one client using the copy at a time, which refreshes, reads
@@ -920,8 +921,10 @@ impl GitStore {
             return Ok(());
         }
         self.clone_apart(token, on_progress)?;
-        // Files that can't be listed may still be there to save.
-        let none_here = self.files().list("**").is_ok_and(|paths| paths.is_empty());
+        // Files that can't be listed, or a copy that can't be read (one that
+        // lost its branch lists none), may still be there to save.
+        let none_here = self.files().list("**").is_ok_and(|paths| paths.is_empty())
+            && matches!(self.can_be_read(), Ok(true));
         if !none_here && !Files::new(&self.place.apart).exists() {
             self.drop_apart();
             return Err(no_commit());
