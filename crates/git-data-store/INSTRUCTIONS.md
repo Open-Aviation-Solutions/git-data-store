@@ -771,9 +771,10 @@ are the crate's.
   its kind.
 - **A failure's kind is a word of the store's** (`Error::kind`, git-data-store#96, ADR 0002), so
   that every application, and the page's package, keys its words by one spelling: the variant's
-  name in snake case, but for `ReplayFailed`, which is `unreadable`. `Error::url`,
-  `Error::saves` and `Error::failed_save` answer what some carry. A word once released is changed only as a breaking
-  change (`each_failure_has_its_word_and_what_it_carries`).
+  name in snake case. `no_copy` and `other_repository` come of a disconnect alone: other calls
+  that meet the same answer `other` (git-data-store#106). `Error::url`, `Error::saves` and
+  `Error::failed_save` answer what some carry. A word once released is changed only as a
+  breaking change (`each_failure_has_its_word_and_what_it_carries`).
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
   replay, and a later one asks the application again.
 - Stopped before its write, what is shown is what was before it; after, the next use finishes

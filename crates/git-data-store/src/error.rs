@@ -130,9 +130,11 @@ impl Error {
     }
 
     /// Which kind of failure it is, as a word a host keys its own words by
-    /// (git-data-store#96): the variant's name in snake case, but for
-    /// `ReplayFailed`, which is `unreadable`, as records or a save that this
-    /// version of the application can't read are what stops a replay.
+    /// (git-data-store#96): the variant's name in snake case.
+    ///
+    /// `no_copy` and `other_repository` come of `disconnect` and `may_disconnect`
+    /// alone, and other calls that meet the same answer `other` (git-data-store#106):
+    /// a page that wants to know ahead of one asks `copy_here` or the sync state.
     pub fn kind(&self) -> &'static str {
         // Every variant by name, so that a new one is given its word here.
         match self {
@@ -146,7 +148,7 @@ impl Error {
             Error::HasOtherHistory(_) => "has_other_history",
             Error::Connecting { .. } => "connecting",
             Error::Disconnecting { .. } => "disconnecting",
-            Error::ReplayFailed { .. } => "unreadable",
+            Error::ReplayFailed { .. } => "replay_failed",
             Error::SavesNotInHistory { .. } => "saves_not_in_history",
             Error::OtherRepository(_) => "other_repository",
             Error::NoCopy(_) => "no_copy",
@@ -330,7 +332,7 @@ mod tests {
             save: None,
             why: why(),
         };
-        assert_eq!(told(&failed), ("unreadable", None, None));
+        assert_eq!(told(&failed), ("replay_failed", None, None));
         assert_eq!(failed.failed_save(), None);
         let kept = ReplayFailed {
             save: Some("an-id".to_string()),
