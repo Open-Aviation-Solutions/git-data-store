@@ -173,7 +173,8 @@ pub(crate) struct Entry {
 
 /// An answer given in another's place while a save waited, or the saves that
 /// arrived then, as noted on that save: those with no answer between them are
-/// one note, their commits newest first (`Entry::note_arrival`).
+/// one note, their commits newest first (`Entry::note_arrival`). So are the
+/// commits that carried a later save kept beside it (`driver::note_later`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Answer {
     /// The commits whose changes the answer settled: those that carried the
@@ -192,6 +193,21 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// The commits of saves that arrived, or of a later one kept, each as a note
+    /// of its own, newest first; an answer's as it is. It is told by the order
+    /// alone, whether or not `after` names any.
+    pub fn apart(&self) -> Vec<Answer> {
+        if self.wrote.first() != Some(&self.at) {
+            return vec![self.clone()];
+        }
+        let alone = |commit: &String| Answer {
+            wrote: vec![commit.clone()],
+            at: commit.clone(),
+            after: self.after.clone(),
+        };
+        self.wrote.iter().map(alone).collect()
+    }
+
     /// Whether it is of saves that arrived. An answer that took the place of a
     /// save with a commit has that one first, and is at its own; one of a
     /// single commit is alike either way.
@@ -548,6 +564,31 @@ mod tests {
             found,
             [("waiting", &None), ("undone", &None), ("carried", &None)]
         );
+    }
+
+    /// A later save noted by each commit that carried it goes whole once it is
+    /// dropped or answered, whether or not it still names a save to come after;
+    /// and one that arrives next is put before its commits, or by itself.
+    #[test]
+    fn a_later_save_noted_by_each_of_its_commits_is_forgotten_whole() {
+        for (after, notes) in [(vec!["later"], 2), (vec![], 1)] {
+            let mut save: super::Entry = serde_json::from_value(serde_json::json!({
+                "id": "s", "saved": { "seconds": 1, "offset": 0 }, "commit": null,
+                "commits": [], "answered": [], "read_at": null, "intent": "",
+                "answers": [{ "wrote": ["2", "1"], "at": "2", "after": after }]
+            }))
+            .unwrap();
+            save.note_arrival("3");
+            assert_eq!(save.answers.len(), notes);
+            let apart = save.answers.iter().rev().flat_map(|noted| noted.apart());
+            let at: Vec<_> = apart.map(|one| one.at).collect();
+            assert_eq!(at, ["3", "2", "1"]);
+            save.forget(&["1".to_string(), "2".to_string()]);
+            let [left] = &save.answers[..] else {
+                panic!("{:?}", save.answers);
+            };
+            assert_eq!((&*left.at, left.wrote.len()), ("3", 1));
+        }
     }
 
     /// Every save of version 2 keeps its id, and has its first commit (the
