@@ -223,13 +223,54 @@ impl Error {
     }
 }
 
-/// The server's words in one line, without the token.
+/// What the base64 of git's header (`transport.rs`) begins with, whatever the
+/// token: that of `x-access-token:`, 15 bytes, and so of no byte after it.
+const HEADERS_BEGINNING: &str = "eC1hY2Nlc3MtdG9rZW46";
+
+/// How many of a token's first characters tell it, so that one cut short is
+/// known: one more than `github_pat_`, the longest beginning that GitHub's
+/// tokens have in common, which ordinary words may hold.
+const TELLS_A_TOKEN: usize = 12;
+
+/// The server's words in one line, without the token: wherever its first
+/// characters are, with as many more as go on as it does, and so whole or cut
+/// short. A shorter token is taken out only whole.
+///
+/// The words end at git's header, if it is in them: where its base64 ends
+/// can't be told, as it may be broken over lines, so what the server said
+/// after it is lost. It is known by its beginning and not by the token in
+/// hand, which may have been renewed since the header was sent.
 pub(crate) fn without_token(words: &str, token: &str) -> String {
+    const TAKEN_OUT: &str = "(the token)";
     let words = words.replace(char::is_control, " ");
-    match token {
-        "" => words,
-        token => words.replace(token, "(the token)"),
+    let header = words.find(HEADERS_BEGINNING);
+    let beginning = match token.char_indices().nth(TELLS_A_TOKEN) {
+        Some((end, _)) => &token[..end],
+        None => token,
+    };
+
+    let mut clean = String::new();
+    // Where the token found last ends. Another may begin before that, as one
+    // cut short goes on for as long as what follows it happens to match.
+    let mut end = 0;
+    for (at, letter) in words.char_indices() {
+        if Some(at) == header {
+            clean.push_str(TAKEN_OUT);
+            break;
+        }
+        let rest = &words[at..];
+        if !token.is_empty() && rest.starts_with(beginning) {
+            if at >= end {
+                clean.push_str(TAKEN_OUT);
+            }
+            let same = rest.chars().zip(token.chars()).take_while(|(a, b)| a == b);
+            end = end.max(at + same.map(|(a, _)| a.len_utf8()).sum::<usize>());
+        }
+        if at >= end {
+            clean.push(letter);
+        }
     }
+    clean
 }
 
 impl fmt::Display for Error {

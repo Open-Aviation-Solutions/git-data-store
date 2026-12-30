@@ -53,6 +53,8 @@ struct Shared {
     /// Whether the next push's pack is answered with a redirect to itself.
     redirect_push: AtomicBool,
     redirect: Mutex<Option<(String, When)>>,
+    /// Whether every request is refused with its own `Authorization` header.
+    repeat_authorization: AtomicBool,
     /// How many bytes the last push was.
     pushed: AtomicUsize,
 }
@@ -112,6 +114,7 @@ impl Server {
                 ending: Mutex::new(None),
                 redirect_push: AtomicBool::new(false),
                 redirect: Mutex::new(None),
+                repeat_authorization: AtomicBool::new(false),
                 pushed: AtomicUsize::new(0),
             }),
         };
@@ -179,7 +182,8 @@ impl Server {
         *self.shared.before_push_refs.lock().unwrap() = Some(Box::new(run));
     }
 
-    /// Answer the next push's pack with an HTTP status, and not take it.
+    /// Answer the next push's pack with an HTTP status, and not take it. The
+    /// words say back its `Authorization` header.
     pub fn answer_next_push(&self, status: &'static str) {
         *self.shared.push_status.lock().unwrap() = Some(status);
     }
@@ -216,6 +220,14 @@ impl Server {
     /// Answer every request with a redirect to the same path at `server`.
     pub fn redirect_to(&self, server: &str, when: When) {
         *self.shared.redirect.lock().unwrap() = Some((server.to_string(), when));
+    }
+
+    /// Refuse every request, saying back its `Authorization` header, which
+    /// no server should.
+    pub fn repeat_authorization(&self) {
+        self.shared
+            .repeat_authorization
+            .store(true, Ordering::Relaxed);
     }
 
     /// Have every push refused by a hook, which says why.
@@ -332,6 +344,9 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
             return out.flush();
         }
     }
+    if shared.repeat_authorization.load(Ordering::Relaxed) {
+        return refuse(out, "403 Forbidden", header("authorization"));
+    }
     match token.as_str() {
         MAY_WRITE => {}
         MAY_READ if !pushes => {}
@@ -360,7 +375,8 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
             return out.flush();
         }
         if let Some(status) = shared.push_status.lock().unwrap().take() {
-            return refuse(out, status, "Made up.");
+            let why = format!("Made up: {}", header("authorization"));
+            return refuse(out, status, &why);
         }
     }
 

@@ -558,6 +558,31 @@ fn the_token_is_not_kept_or_shown() {
     holds_no_token(root.path());
 }
 
+/// Whichever of a push's answers says it, and a hook's over two lines.
+#[test]
+fn a_header_said_back_is_taken_out_of_a_fetch_and_a_push() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    for (status, kind) in [
+        ("403 Forbidden", Error::NotTaken as fn(String) -> Error),
+        ("500 Internal Server Error", Error::Other),
+    ] {
+        server.answer_next_push(status);
+        let said = format!("Made up: Basic (the token) (HTTP status {status})");
+        assert_eq!(fails(&store, MAY_WRITE), kind(said));
+    }
+    server.refuse_pushes("Basic eC1hY2Nlc3MtdG9rZW46bWF5\n LXdyaXRl, no");
+    let hook = fails(&store, MAY_WRITE);
+    let said = "pre-receive hook declined; Basic (the token)";
+    assert_eq!(hook, Error::NotTaken(said.to_string()));
+
+    server.repeat_authorization();
+    let said = "Basic (the token) (HTTP status 403 Forbidden)";
+    let fetch = refresh(&store).unwrap_err();
+    assert_eq!(fetch, Error::TokenRefused(said.to_string()));
+    assert_eq!(fails(&store, MAY_WRITE), Error::NotTaken(said.to_string()));
+}
+
 #[test]
 fn one_use_of_the_copy_waits_for_another() {
     let server = Server::start();
