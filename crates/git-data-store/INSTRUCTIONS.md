@@ -165,8 +165,10 @@ git-data-store#3:
   name), then, for a repository's copy, `disagreement` (with `why`), `in_doubt`,
   `in_question` (a save in question, or to be tried), `waiting` (saves that are commits here)
   and `synced`. Beside it, whichever it is: `waiting` and `in_question`, the counts of each;
-  `asks`, how many of those `in_question` need the person's answer, the rest being to be tried
-  (git-data-store#96); and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
+  `asks`, how many of those `in_question` need the person's answer (git-data-store#96), which
+  can be given only once the state allows it (not under a disagreement, nor with no copy), and
+  which leaves out a save to be tried that can't be replayed: a host learns of that only from
+  `Error::ReplayFailed`; and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
   damaged or started here has no `waiting.json` (with one it would be a repository's), so
   nothing waits there and its branch is not read for it; with no copy or a repository's,
   what waits is `waiting`'s, **refusals included**: with no copy it is `none` where nothing
@@ -769,8 +771,8 @@ are the crate's.
   its kind.
 - **A failure's kind is a word of the store's** (`Error::kind`, git-data-store#96, ADR 0002), so
   that every application, and the page's package, keys its words by one spelling: the variant's
-  name in snake case, but for `ReplayFailed`, which is `unreadable`. `Error::url` and
-  `Error::saves` answer what some carry. A word once released is changed only as a breaking
+  name in snake case, but for `ReplayFailed`, which is `unreadable`. `Error::url`,
+  `Error::saves` and `Error::failed_save` answer what some carry. A word once released is changed only as a breaking
   change (`each_failure_has_its_word_and_what_it_carries`).
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
   replay, and a later one asks the application again.

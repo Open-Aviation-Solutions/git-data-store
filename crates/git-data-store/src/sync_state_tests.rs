@@ -140,11 +140,12 @@ fn in_doubt_with_the_save_still_waiting() {
 
 /// A save in question with another committed after it is in question, with
 /// both counts; and saves to be tried are counted with those in question, but
-/// not among those that need an answer.
+/// not among those that need an answer. One that needs an answer is counted
+/// under a disagreement too, where it can't be answered.
 #[test]
 fn in_question_or_to_be_tried_leads_saves_waiting() {
     let server = Server::start();
-    let (store, _root) = fetched(&server.url());
+    let (store, root) = fetched(&server.url());
     kept_here(&store, "asked.json");
     Server::move_on(&server.repo());
     let replayed = store.replay_apart(MAY_WRITE, REPLAY_ROUNDS, &Asks).unwrap();
@@ -156,6 +157,20 @@ fn in_question_or_to_be_tried_leads_saves_waiting() {
     assert_eq!(store.start_again().unwrap().len(), 2);
     assert_eq!(state(&store), (SyncStateKind::InQuestion, 0, 2));
     assert_eq!(store.sync_state().unwrap().asks, 1);
+    // The copy loses its branch.
+    git(
+        &root.path().join("copy"),
+        &["update-ref", "-d", "refs/heads/main"],
+    );
+    let lost = store.sync_state().unwrap();
+    assert!(
+        matches!(lost.state, SyncStateKind::Disagreement { .. }),
+        "{lost:?}"
+    );
+    assert_eq!(lost.asks, 1);
+    let save = &replayed.in_question[0].save;
+    let answer = store.in_place_of(Some(MAY_WRITE), save, None, str::to_string, &Asks);
+    assert!(answer.is_err(), "{answer:?}");
 
     let (store, _root) = fetched(&server.url());
     kept_here(&store, "one.json");

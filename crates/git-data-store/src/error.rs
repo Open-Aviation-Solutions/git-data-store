@@ -176,6 +176,15 @@ impl Error {
         }
     }
 
+    /// The id of the save waiting that stopped a replay (`ReplayFailed`'s
+    /// `save`), which `GitStore::drop_save` takes. None for a save not kept yet.
+    pub fn failed_save(&self) -> Option<&str> {
+        match self {
+            Error::ReplayFailed { save, .. } => save.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Of an `io::Error` met in the copy: damage, or the system's.
     pub(crate) fn over_the_copy(error: io::Error) -> Error {
         match is_the_systems(&error) {
@@ -322,6 +331,13 @@ mod tests {
             why: why(),
         };
         assert_eq!(told(&failed), ("unreadable", None, None));
+        assert_eq!(failed.failed_save(), None);
+        let kept = ReplayFailed {
+            save: Some("an-id".to_string()),
+            why: why(),
+        };
+        assert_eq!(kept.failed_save(), Some("an-id"));
+        assert_eq!(MovedOn(why()).failed_save(), None);
         let (url, why) = ("https://example.com/data".to_string(), why());
         let not_in_history = SavesNotInHistory {
             saves: 2,

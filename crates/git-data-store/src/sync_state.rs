@@ -27,8 +27,11 @@ pub struct SyncState {
     pub waiting: usize,
     /// How many saves are in question, or wait to be tried.
     pub in_question: usize,
-    /// How many of those are in question, and need the person's answer: the
-    /// rest are to be tried, and need none (git-data-store#96).
+    /// How many of those are in question, and need the person's answer
+    /// (git-data-store#96), which can be given only once the state allows it:
+    /// not under a disagreement, nor with no copy. A save to be tried that
+    /// can't be replayed is not counted, though it may wait for the person to
+    /// drop it: a host learns of it only from `Error::ReplayFailed`.
     pub asks: usize,
     /// When the server's branch was last fetched, in seconds since 1970
     /// (`Waiting::fetched`).
