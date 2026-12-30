@@ -997,14 +997,9 @@ and `not_sent` says why).
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out, and a correction of a record it made
       is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
-      So a change declined in that answer may then be carried out by another save in question, and
-      nobody is asked (git-data-store#108). Of ordinary saves (below), one commit noted that is not
-      here is enough to be asked about any change. A save sent by a different commit from the one
-      it arrived as is such a one: after the copy is fetched again, only the commit sent is here
-      (`a_save_made_before_the_copy_was_fetched_again_stands_over_one_in_question`).
-    - A person puts an element in a list, and another device changes that element, before they save
-      again. A save in question that keeps the other device's value is asked about, though it
-      replaces nothing of theirs, as a list is one value.
+      Of ordinary saves noted together (below), one not here is enough to be asked about any
+      change: one that was sent by another commit than it arrived as is not (git-data-store#108,
+      `a_save_made_before_the_copy_was_fetched_again_stands_over_one_in_question`).
 - **An older value is asked about before it replaces a newer one** (git-data-store#89,
   ADR 0001 section 3).
   - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`
@@ -1013,27 +1008,10 @@ and `not_sent` says why).
     they are of, as a save may ask for more than its own commit had to change
     (`a_save_made_stands_over_all_that_one_in_question_asks`); one of another field or record is
     still carried out (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
-    - **Those noted together are still read one by one** (`Answer::apart`, git-data-store#108),
-      each by what its own commit changed and left, and not by what the newest left: another
-      device, or a replay that put the save itself in question, may have taken its change out
-      before the next one was made. The rule above for a list that an answer left otherwise than
-      the save it answered had it does not come into it, as each is as its own commit left it, and
-      so two saves that each put an element in a list ask nothing.
-    - **A list that several wrote is followed from the newest back**, answers and saves alike. While
-      it was, as each was made, just as the one before had left it, a save in question is to keep
-      what each did as the newest of them left the list, so that a person may change their own
-      element again. Where it was not, something else changed it between, and what those before did
-      is to be kept as the last of them left it (`Settled::was`,
-      `a_change_to_a_list_stands_though_it_is_gone_when_a_later_save_is_made`).
   - **So does a save made after one that a replay puts in question, and kept by it**
     (`note_later`): both were commits as they arrived, so the first could note nothing then
     (`a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it`). Its `after` names it, so
-    that the first still comes before it while it is to be tried again. It is noted by every commit
-    that carried it, as the newest, made again without the first, shows nothing of a change that it
-    took back (git-data-store#108, `a_change_taken_back_by_the_next_save_is_asked_about`). They are
-    newest first, as arrivals are, which is what tells them from an answer's: read as an answer's,
-    whose first commit is the answered save's, a deletion of a record it made would be carried out
-    (`a_later_save_noted_by_each_of_its_commits_is_not_read_as_an_answer`).
+    that the first still comes before it while it is to be tried again.
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the

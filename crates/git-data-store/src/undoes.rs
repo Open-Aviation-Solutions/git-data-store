@@ -42,26 +42,12 @@ struct Change {
     now: Option<Value>,
 }
 
-/// A field of a change that an answer wrote, for those before it to be read by.
-struct Settled {
-    /// Which of the changes asked for.
-    change: usize,
-    field: Vec<String>,
-    /// What was there as the answer was given.
-    was: Option<Value>,
-    /// A list that the change keeps what the answer did to, as it was last
-    /// left: what an earlier answer did to it is still to be kept. None for any
-    /// other field, which is settled.
-    list: Option<Value>,
-}
-
 /// The file of each record that `changeset`, made on `tip`, would change from
 /// what these answers wrote, oldest first, in a field as the last of them to
 /// write it left it: moved to another file, both. Where an answer's commit is
 /// not here, as after a `replace`, what it wrote can't be told, and each
-/// record changed is one. Saves that arrived are taken each by itself
-/// (`Answer::apart`), as what one wrote may be gone by the time of the next,
-/// and so any commit of theirs that is not here is enough.
+/// record changed is one. So too where any commit of several saves noted
+/// together is not here.
 ///
 /// None in a record that the save answered was the one that made (`made`), as
 /// what waits behind it is the person's own later change to their new record:
@@ -89,11 +75,19 @@ pub(crate) fn undoes(
     }
     let asked = changes(files);
     let mut undone = Vec::new();
-    let mut settled: Vec<Settled> = Vec::new();
-    let answers = answers.iter().rev();
-    for answer in &answers.flat_map(|it| it.apart()).collect::<Vec<_>>() {
+    // The fields of each change that a later answer wrote; and each list that
+    // the change keeps what that answer did to, as the answer left it. What an
+    // earlier one did to that is still to be kept.
+    let mut settled: Vec<(usize, Vec<String>, Option<Value>)> = Vec::new();
+    for answer in answers.iter().rev() {
+        // Saves that arrived are one note, `at` the newest: each is to be here.
+        let arrivals = answer.is_of_arrivals();
+        let mut all_here = true;
+        for commit in answer.wrote.iter().filter(|_| arrivals) {
+            all_here &= commit_id(commit).map_or(Ok(false), |id| repo.has_commit(id))?;
+        }
         let left_at = match commit_id(&answer.at) {
-            Some(id) if repo.has_commit(id)? => id,
+            Some(id) if all_here && repo.has_commit(id)? => id,
             _ => {
                 let changed = asked.iter().filter(|change| !change.fields().is_empty());
                 undone.extend(changed.flat_map(|change| change.paths.clone()));
@@ -101,9 +95,6 @@ pub(crate) fn undoes(
             }
         };
         let wrote = settled_by(repo, &answer.wrote)?;
-        // What its own commit did, if it made one.
-        let own_commit = answer.wrote.last().filter(|last| **last == answer.at);
-        let last = settled_by(repo, own_commit.map_or(&[], std::slice::from_ref))?;
         let made = made(repo, answer)?;
         let own = own(repo, answer, &made, &wrote);
         let since = match read_at {
@@ -123,8 +114,6 @@ pub(crate) fn undoes(
                     continue;
                 }
                 let left = left(repo, written, &wrote, left_at)?;
-                let before = last.iter().find(|change| change.is_of(written));
-                let before = before.map_or(&left, |change| &change.was);
                 let was_made =
                     own.iter().any(|made| made.is_of(written)) && !(moved && nameless(written));
                 let since: Vec<_> = since.iter().filter(|had| had.is_of(written)).collect();
@@ -135,31 +124,26 @@ pub(crate) fn undoes(
                 for field in overlap(change, written) {
                     // Left as it was, it is not one this answer settled: an
                     // earlier may have.
-                    let mut later = settled.iter().rev();
-                    let later = later.find(|it| it.change == n && field.starts_with(&it.field));
-                    if as_made(&field) || later.is_some_and(|it| it.list.is_none()) {
+                    let mut later = settled.iter();
+                    let later = later.find(|(m, by, _)| *m == n && field.starts_with(by));
+                    if as_made(&field) || matches!(later, Some((.., None))) {
                         continue;
                     }
                     let [was, left_there, asked] =
                         [&written.was, &left, &change.now].map(|it| field_of(it, &field));
                     // An answer that took back what the save it answered did to
                     // a list left it as it `was`, which would tell of no change.
-                    let as_written = field_of(&written.now, &field) == left_there;
-                    // Where the list was no more as this left it when the later
-                    // one was made, what this did may be gone from it since.
-                    let later = later.filter(|it| it.was.as_ref() == left_there);
-                    let left_there = later.map_or(left_there, |it| it.list.as_ref());
-                    let is_there = change.now.is_some() == left.is_some();
+                    // What a save that arrived took back is a change its own
+                    // commit made.
+                    let as_written = arrivals || field_of(&written.now, &field) == left_there;
+                    let left_there = later.map_or(left_there, |(.., list)| list.as_ref());
                     let is_kept = as_written && keeps(was, left_there, asked);
+                    let is_there = change.now.is_some() == left.is_some();
                     if !(is_there && left_there == asked) && !is_kept {
                         undone.extend(change.paths.clone());
                     }
-                    by_this.push(Settled {
-                        change: n,
-                        was: field_of(before, &field).cloned(),
-                        list: left_there.filter(|_| is_kept).cloned(),
-                        field,
-                    });
+                    let list = left_there.filter(|_| is_kept).cloned();
+                    by_this.push((n, field, list));
                 }
             }
         }

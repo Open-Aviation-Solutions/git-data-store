@@ -1081,9 +1081,7 @@ fn note_arrival(saves: &mut [Entry], commit: &str) {
 
 /// The same, of each save kept while one made before it, tried with it, was
 /// not: noted once. While it is still to be tried after that one, it is
-/// written over it (`Answer::after`), and does not hold it back. It is noted by
-/// every commit that carried it, newest first as arrivals are: the newest, made
-/// without the save before it, may not show what it took back of that one.
+/// written over it (`Answer::after`), and does not hold it back.
 fn note_later(saves: &mut [Entry]) {
     for n in 1..saves.len() {
         let (before, later) = saves.split_at_mut(n);
@@ -1094,7 +1092,7 @@ fn note_later(saves: &mut [Entry]) {
         for save in before.iter_mut().filter(|save| save.commit.is_none()) {
             if !save.answers.iter().any(|noted| noted.wrote.iter().any(its)) {
                 save.answers.push(Answer {
-                    wrote: later[0].commits.iter().rev().cloned().collect(),
+                    wrote: vec![commit.clone()],
                     at: commit.clone(),
                     after: vec![later[0].id.clone()],
                 });
