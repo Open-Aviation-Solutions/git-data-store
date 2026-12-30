@@ -681,32 +681,31 @@ mod tests {
                 String::from_utf8(lines.join(end.as_bytes())).unwrap()
             };
             let cut = &token[..token.len() - 1];
-            // Base64 has a `/` too, but not after its padding.
-            let by_a_slash = match base64.ends_with('=') {
-                true => "(the token)/(the token)/a",
-                false => "(the token)(the token)/a",
-            };
             for (words, clean) in [
                 (format!("for {token}, no"), "for (the token), no"),
-                (format!("Basic {base64} no"), "Basic (the token) no"),
-                (format!("Basic {renewed}, no"), "Basic (the token), no"),
-                (format!("{renewed}.git"), "(the token).git"),
-                // With nothing between, or what base64 has too.
-                (format!("{base64}{token}"), "(the token)(the token)"),
-                (format!("{base64}/{token}/a"), by_a_slash),
-                (format!("{token}{base64}"), "(the token)(the token)"),
-                (format!("{base64}, {base64}."), "(the token), (the token)."),
-                // Cut short.
+                (format!("{token}{token}"), "(the token)(the token)"),
+                (format!("é{token}é, no"), "é(the token)é, no"),
+                // Cut short, at the end of the words and within them.
                 (format!("for {cut}"), "for (the token)"),
-                (format!("for {cut}\n"), "for (the token)"),
-                (format!("for {}", &token[..8]), "for (the token)"),
-                (format!("{base64}{cut}"), "(the token)(the token)"),
+                (format!("for {cut}\n"), "for (the token) "),
+                (format!("for {}", &token[..12]), "for (the token)"),
+                (format!("for {cut}; no"), "for (the token); no"),
+                (format!("for {cut}\0no"), "for (the token) no"),
+                (format!("for {cut}…"), "for (the token)…"),
+                // The words end at the header, whole, cut short or renewed.
+                (format!("Basic {base64} no"), "Basic (the token)"),
+                (format!("Basic {renewed}, no"), "Basic (the token)"),
                 (format!("Basic {}", &base64[..30]), "Basic (the token)"),
+                (format!("{base64}, {base64}."), "(the token)"),
+                (format!("{base64}/{token}/a"), "(the token)"),
+                (format!("{base64}{cut}"), "(the token)"),
+                (format!("{token}{base64}"), "(the token)(the token)"),
+                (format!("{cut}{base64}"), "(the token)(the token)"),
                 // Broken over lines, as they are and as a push's are joined.
-                (wrapped(76, "\n") + " no", "(the token) no"),
-                (wrapped(76, "\r\n  ") + " no", "(the token) no"),
-                (wrapped(76, "; ") + " no", "(the token) no"),
-                (wrapped(9, "\n") + " no", "(the token) no"),
+                (wrapped(76, "\n") + " no", "(the token)"),
+                (wrapped(76, "\r\n  ") + " no", "(the token)"),
+                (wrapped(76, "; ") + " no", "(the token)"),
+                (wrapped(76, "\nremote: "), "(the token)"),
             ] {
                 let error = Error::Other(words.clone()).without(&token);
                 assert_eq!(error.why(), clean, "{words:?}");
@@ -714,28 +713,38 @@ mod tests {
         }
     }
 
+    /// By the character and not the byte, and where a token cut short is
+    /// followed by what it goes on with: the first letter of another. This one
+    /// has its own beginning in it again.
+    #[test]
+    fn a_token_of_any_letters_is_taken_out() {
+        let token = "añadido-made-up-añadido-made-ü";
+        let cut = "añadido-made-up-";
+        for (words, clean) in [
+            (format!("é{token}ü"), "é(the token)ü"),
+            (format!("{cut}é; ñ"), "(the token)é; ñ"),
+            (format!("for {cut}{token}, no"), "for (the token), no"),
+            ("añadido-mad é".to_string(), "añadido-mad é"),
+        ] {
+            let error = Error::Other(words).without(token);
+            assert_eq!(error.why(), clean);
+        }
+    }
+
     #[test]
     fn other_words_of_a_servers_stay() {
         let [short, long] = tokens();
-        for token in [&short, &long] {
+        for token in [&short, &long, ""] {
             for words in [
                 "github_pat_ and ghu_ begin tokens; use one",
                 "use a token that begins ghu_",
+                "tokens must begin with github_pat_",
                 "x-access-token: refused; see a/b/c+d==",
                 "eC1hY2Nlc3M is no header",
             ] {
                 let error = Error::Other(words.into()).without(token);
                 assert_eq!(error.why(), words);
             }
-        }
-        // After padding, the next line is not the header's. Without any, its
-        // first word can't be told from it.
-        for (token, clean) in [
-            (&short, "(the token) denied by policy"),
-            (&long, "(the token) by policy"),
-        ] {
-            let words = in_base64(token) + "\ndenied by policy";
-            assert_eq!(Error::Other(words).without(token).why(), clean);
         }
     }
 

@@ -227,76 +227,50 @@ impl Error {
 /// token: that of `x-access-token:`, 15 bytes, and so of no byte after it.
 const HEADERS_BEGINNING: &str = "eC1hY2Nlc3MtdG9rZW46";
 
-/// The least of a token's beginning that is taken out where the words end in
-/// it, so that ordinary words stay. Up to seven characters can so be left:
-/// `ghu_` and three more, or `github_`.
-const CUT_SHORT: usize = 8;
+/// How many of a token's first characters tell it, so that one cut short is
+/// known: one more than `github_pat_`, the longest beginning that GitHub's
+/// tokens have in common, which ordinary words may hold.
+const TELLS_A_TOKEN: usize = 12;
 
-const TAKEN_OUT: &str = "(the token)";
-
-/// The server's words in one line, without the token: as it stands, whole or
-/// cut short by the words' end, and then in git's header. The token goes
-/// first, as the header's base64 would run on into one right after it.
+/// The server's words in one line, without the token: wherever its first
+/// characters are, with as many more as go on as it does, and so whole or cut
+/// short. A shorter token is taken out only whole.
+///
+/// The words end at git's header, if it is in them: where its base64 ends
+/// can't be told, as it may be broken over lines, so what the server said
+/// after it is lost. It is known by its beginning and not by the token in
+/// hand, which may have been renewed since the header was sent.
 pub(crate) fn without_token(words: &str, token: &str) -> String {
-    let mut words = match token {
-        "" => words.to_string(),
-        token => words.replace(token, TAKEN_OUT),
+    const TAKEN_OUT: &str = "(the token)";
+    let words = words.replace(char::is_control, " ");
+    let header = words.find(HEADERS_BEGINNING);
+    let beginning = match token.char_indices().nth(TELLS_A_TOKEN) {
+        Some((end, _)) => &token[..end],
+        None => token,
     };
-    let ended = words.trim_end();
-    let cut = |most| ended.strip_suffix(token.get(..most)?);
-    if let Some(before) = (CUT_SHORT..token.len()).rev().find_map(cut) {
-        words = format!("{before}{TAKEN_OUT}");
-    }
 
-    let (mut clean, mut rest) = (String::new(), words.as_str());
-    while let Some(next) = rest.chars().next() {
-        rest = if let Some(after) = after_header(rest) {
+    let mut clean = String::new();
+    // Where the token found last ends. Another may begin before that, as one
+    // cut short goes on for as long as what follows it happens to match.
+    let mut end = 0;
+    for (at, letter) in words.char_indices() {
+        if Some(at) == header {
             clean.push_str(TAKEN_OUT);
-            after
-        } else {
-            clean.push(if next.is_control() { ' ' } else { next });
-            &rest[next.len_utf8()..]
-        };
-    }
-    clean
-}
-
-/// What follows git's header, if the words begin with it. It is known by its
-/// beginning and not by the token in hand, which may have been renewed since
-/// the header was sent; and it may be cut short, or broken over lines.
-fn after_header(words: &str) -> Option<&str> {
-    let mut rest = words;
-    for letter in HEADERS_BEGINNING.chars() {
-        rest = over_a_break(rest.strip_prefix(letter)?);
-    }
-    loop {
-        let run = rest.trim_start_matches(is_base64);
-        rest = over_a_break(run);
-        if rest == run {
             break;
         }
+        let rest = &words[at..];
+        if !token.is_empty() && rest.starts_with(beginning) {
+            if at >= end {
+                clean.push_str(TAKEN_OUT);
+            }
+            let same = rest.chars().zip(token.chars()).take_while(|(a, b)| a == b);
+            end = end.max(at + same.map(|(a, _)| a.len_utf8()).sum::<usize>());
+        }
+        if at >= end {
+            clean.push(letter);
+        }
     }
-    // The padding, which ends it.
-    let rest = rest.strip_prefix('=').unwrap_or(rest);
-    Some(rest.strip_prefix('=').unwrap_or(rest))
-}
-
-/// The words from the next line on, where they are at a line's end and base64
-/// may go on there: the end is a control character, or the `; ` a push's lines
-/// are joined with (`protocol.rs`). An ordinary word there can't be told from
-/// base64, and goes too if no padding came before it: better that than any of
-/// a token shown.
-fn over_a_break(words: &str) -> &str {
-    let next = words.trim_start_matches(|c: char| c.is_control() || c == ';' || c == ' ');
-    let ends = |c: char| c.is_control() || c == ';';
-    match words[..words.len() - next.len()].contains(ends) && next.starts_with(is_base64) {
-        true => next,
-        false => words,
-    }
-}
-
-fn is_base64(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '+' || c == '/'
+    clean
 }
 
 impl fmt::Display for Error {

@@ -573,7 +573,7 @@ fn a_header_said_back_is_taken_out_of_a_fetch_and_a_push() {
     }
     server.refuse_pushes("Basic eC1hY2Nlc3MtdG9rZW46bWF5\n LXdyaXRl, no");
     let hook = fails(&store, MAY_WRITE);
-    let said = "pre-receive hook declined; Basic (the token), no";
+    let said = "pre-receive hook declined; Basic (the token)";
     assert_eq!(hook, Error::NotTaken(said.to_string()));
 
     server.repeat_authorization();
