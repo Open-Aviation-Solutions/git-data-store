@@ -182,7 +182,8 @@ impl Server {
         *self.shared.before_push_refs.lock().unwrap() = Some(Box::new(run));
     }
 
-    /// Answer the next push's pack with an HTTP status, and not take it.
+    /// Answer the next push's pack with an HTTP status, and not take it. The
+    /// words say back its `Authorization` header.
     pub fn answer_next_push(&self, status: &'static str) {
         *self.shared.push_status.lock().unwrap() = Some(status);
     }
@@ -374,7 +375,8 @@ fn answer(stream: Box<dyn Stream>, shared: &Shared) -> io::Result<()> {
             return out.flush();
         }
         if let Some(status) = shared.push_status.lock().unwrap().take() {
-            return refuse(out, status, "Made up.");
+            let why = format!("Made up: {}", header("authorization"));
+            return refuse(out, status, &why);
         }
     }
 

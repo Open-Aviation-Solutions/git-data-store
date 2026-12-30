@@ -24,6 +24,7 @@ use tokio::runtime::{self, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::error::without_token;
 use crate::{Error, Result};
 
 /// How long each wait on the server may take, and not the whole of a request.
@@ -109,7 +110,11 @@ impl Connection {
         let question = format!("/info/refs?service={name}");
         let request = self.request(Method::GET, &question);
         let answer = wait_for(request.send())?.map_err(raise_from)?;
-        let answer = accepted(answer, &format!("application/x-{name}-advertisement"))?;
+        let answer = accepted(
+            answer,
+            &format!("application/x-{name}-advertisement"),
+            &self.token,
+        )?;
         // What follows goes straight to where this was redirected, as git's does.
         self.repository = answer
             .url()
@@ -149,6 +154,7 @@ impl Connection {
                 body,
                 answer: Task(NETWORK.spawn(request.send())),
                 result,
+                token: self.token.clone(),
                 never_connected: Arc::default(),
             }),
             answer: None,
@@ -412,8 +418,9 @@ fn client(address: &Url, redirect: Policy) -> reqwest::Result<Client> {
     client.build()
 }
 
-/// An answer that is git's, or the server's refusal, with its words.
-fn accepted(mut answer: Response, content_type: &str) -> Result<Response> {
+/// An answer that is git's, or the server's refusal, with its words. The token
+/// is taken out of them before they are cut, as part of one is harder to know.
+fn accepted(mut answer: Response, content_type: &str, token: &str) -> Result<Response> {
     let status = answer.status();
     let is = answer.headers().get(CONTENT_TYPE).cloned();
     let is = is.as_ref().and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -435,7 +442,8 @@ fn accepted(mut answer: Response, content_type: &str) -> Result<Response> {
         .and_then(|words| words.ok())
         .flatten()
         .unwrap_or_default();
-    let words: String = String::from_utf8_lossy(&words).chars().take(500).collect();
+    let words = without_token(&String::from_utf8_lossy(&words), token);
+    let words: String = words.chars().take(500).collect();
     let why = match words.trim() {
         "" => format!("HTTP status {status}"),
         words => format!("{words} (HTTP status {status})"),
@@ -463,6 +471,8 @@ struct Sending {
     body: mpsc::Sender<Option<Bytes>>,
     answer: Task,
     result: String,
+    /// To take it out of a refusal's words.
+    token: String,
     /// Set if the request failed before it had a connection to the server
     /// (git-data-store#31).
     never_connected: Arc<AtomicBool>,
@@ -511,7 +521,7 @@ impl Sending {
                 }
                 error
             })?;
-        accepted(answer, &self.result)
+        accepted(answer, &self.result, &self.token)
     }
 }
 
@@ -643,13 +653,117 @@ mod tests {
         assert_eq!(error, Error::Unreachable("a b (the token)".into()));
     }
 
-    /// Here the header of `x-access-token:made-up`, whole and cut short,
-    /// which is not the token in hand's.
+    /// Made up, of the shapes of GitHub's two kinds: the first's header ends
+    /// in padding, and the second's in none.
+    fn tokens() -> [String; 2] {
+        let long = "11MADEUP0madeUpMadeUp_".to_string() + &"notAToken5".repeat(6);
+        [
+            format!("ghu_{}", "MadeUp".repeat(6)),
+            format!("github_pat_{long:0<82}"),
+        ]
+    }
+
+    /// The base64 that git's requests have the token in.
+    fn in_base64(token: &str) -> String {
+        let connection = Connection::new("https://git.invalid/a.git", token).unwrap();
+        let request = connection.request(Method::GET, "").build().unwrap();
+        let header = request.headers()["authorization"].to_str().unwrap();
+        header.strip_prefix("Basic ").unwrap().to_string()
+    }
+
     #[test]
-    fn a_header_of_another_token_is_taken_out_too() {
-        let words = "eC1hY2Nlc3MtdG9rZW46bWFkZS11cA==, eC1hY2Nlc3MtdG9rZW46bWFk.";
-        let error = Error::Other(words.into()).without("renewed");
-        assert_eq!(error.why(), "(the token), (the token).");
+    fn a_servers_words_are_without_the_token_in_every_form() {
+        let renewed = in_base64("renewed-since");
+        for token in tokens() {
+            let base64 = in_base64(&token);
+            let wrapped = |columns: usize, end: &str| {
+                let lines: Vec<_> = base64.as_bytes().chunks(columns).collect();
+                String::from_utf8(lines.join(end.as_bytes())).unwrap()
+            };
+            let cut = &token[..token.len() - 1];
+            // Base64 has a `/` too, but not after its padding.
+            let by_a_slash = match base64.ends_with('=') {
+                true => "(the token)/(the token)/a",
+                false => "(the token)(the token)/a",
+            };
+            for (words, clean) in [
+                (format!("for {token}, no"), "for (the token), no"),
+                (format!("Basic {base64} no"), "Basic (the token) no"),
+                (format!("Basic {renewed}, no"), "Basic (the token), no"),
+                (format!("{renewed}.git"), "(the token).git"),
+                // With nothing between, or what base64 has too.
+                (format!("{base64}{token}"), "(the token)(the token)"),
+                (format!("{base64}/{token}/a"), by_a_slash),
+                (format!("{token}{base64}"), "(the token)(the token)"),
+                (format!("{base64}, {base64}."), "(the token), (the token)."),
+                // Cut short.
+                (format!("for {cut}"), "for (the token)"),
+                (format!("for {cut}\n"), "for (the token)"),
+                (format!("for {}", &token[..8]), "for (the token)"),
+                (format!("{base64}{cut}"), "(the token)(the token)"),
+                (format!("Basic {}", &base64[..30]), "Basic (the token)"),
+                // Broken over lines, as they are and as a push's are joined.
+                (wrapped(76, "\n") + " no", "(the token) no"),
+                (wrapped(76, "\r\n  ") + " no", "(the token) no"),
+                (wrapped(76, "; ") + " no", "(the token) no"),
+                (wrapped(9, "\n") + " no", "(the token) no"),
+            ] {
+                let error = Error::Other(words.clone()).without(&token);
+                assert_eq!(error.why(), clean, "{words:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_words_of_a_servers_stay() {
+        let [short, long] = tokens();
+        for token in [&short, &long] {
+            for words in [
+                "github_pat_ and ghu_ begin tokens; use one",
+                "use a token that begins ghu_",
+                "x-access-token: refused; see a/b/c+d==",
+                "eC1hY2Nlc3M is no header",
+            ] {
+                let error = Error::Other(words.into()).without(token);
+                assert_eq!(error.why(), words);
+            }
+        }
+        // After padding, the next line is not the header's. Without any, its
+        // first word can't be told from it.
+        for (token, clean) in [
+            (&short, "(the token) denied by policy"),
+            (&long, "(the token) by policy"),
+        ] {
+            let words = in_base64(token) + "\ndenied by policy";
+            assert_eq!(Error::Other(words).without(token).why(), clean);
+        }
+    }
+
+    /// The refusal's words are cut, and the token is out of them by then.
+    #[test]
+    fn a_long_refusal_shows_no_part_of_the_token() {
+        let [_, token] = tokens();
+        for said in [token.as_str(), &token[..60], &in_base64(&token)] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/data.git", server.local_addr().unwrap());
+            let body = ".".repeat(440) + said;
+            let answering = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                let length = body.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\
+                     Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            });
+            let mut connection = Connection::new(&url, &token).unwrap();
+            let error = connection.ask(Service::Fetch).err().unwrap();
+            answering.join().unwrap();
+            let clean = ".".repeat(440) + "(the token) (HTTP status 403 Forbidden)";
+            assert_eq!(error, Error::TokenRefused(clean));
+        }
     }
 
     #[test]
