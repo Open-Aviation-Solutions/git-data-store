@@ -16,7 +16,7 @@ use crate::{CopyHere, Error, GitStore, Result, Waiting};
 ///
 /// ```json
 /// { "state": "disagreement", "why": "…", "waiting": 2, "in_question": 0,
-///   "fetched": 1765800000, "backed_up": 1765700000 }
+///   "asks": 0, "fetched": 1765800000, "backed_up": 1765700000 }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SyncState {
@@ -27,6 +27,9 @@ pub struct SyncState {
     pub waiting: usize,
     /// How many saves are in question, or wait to be tried.
     pub in_question: usize,
+    /// How many of those are in question, and need the person's answer: the
+    /// rest are to be tried, and need none (git-data-store#96).
+    pub asks: usize,
     /// When the server's branch was last fetched, in seconds since 1970
     /// (`Waiting::fetched`).
     pub fetched: Option<i64>,
@@ -69,6 +72,7 @@ impl SyncState {
     fn of(here: CopyHere, readable: bool, waiting: Waiting) -> SyncState {
         let to_send = waiting.saves.iter().filter(|save| save.committed).count();
         let in_question = waiting.saves.len() - to_send;
+        let asks = waiting.saves.iter().filter(|save| save.in_question).count();
         let state = match here {
             CopyHere::Damaged => SyncStateKind::Damaged,
             CopyHere::None => SyncStateKind::None,
@@ -88,6 +92,7 @@ impl SyncState {
             state,
             waiting: to_send,
             in_question,
+            asks,
             fetched: waiting.fetched,
             backed_up: waiting.backed_up,
         }

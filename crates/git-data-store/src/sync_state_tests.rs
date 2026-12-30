@@ -59,12 +59,13 @@ fn without_a_repository(root: &Path, url: &str) -> SyncStateKind {
         state,
         waiting,
         in_question,
+        asks,
         fetched,
         backed_up,
     } = here;
     assert_eq!(
-        (waiting, in_question, fetched, backed_up),
-        (0, 0, None, None)
+        (waiting, in_question, asks, fetched, backed_up),
+        (0, 0, 0, None, None)
     );
     state
 }
@@ -138,7 +139,8 @@ fn in_doubt_with_the_save_still_waiting() {
 }
 
 /// A save in question with another committed after it is in question, with
-/// both counts; and saves to be tried are counted with those in question.
+/// both counts; and saves to be tried are counted with those in question, but
+/// not among those that need an answer.
 #[test]
 fn in_question_or_to_be_tried_leads_saves_waiting() {
     let server = Server::start();
@@ -150,6 +152,10 @@ fn in_question_or_to_be_tried_leads_saves_waiting() {
     assert_eq!(state(&store), (SyncStateKind::InQuestion, 0, 1));
     kept_here(&store, "after.json");
     assert_eq!(state(&store), (SyncStateKind::InQuestion, 1, 1));
+    // The one after it is to be tried too now, and asks nothing.
+    assert_eq!(store.start_again().unwrap().len(), 2);
+    assert_eq!(state(&store), (SyncStateKind::InQuestion, 0, 2));
+    assert_eq!(store.sync_state().unwrap().asks, 1);
 
     let (store, _root) = fetched(&server.url());
     kept_here(&store, "one.json");
@@ -157,6 +163,7 @@ fn in_question_or_to_be_tried_leads_saves_waiting() {
     assert_eq!(store.start_again().unwrap().len(), 2);
     kept_here(&store, "three.json");
     assert_eq!(state(&store), (SyncStateKind::InQuestion, 1, 2));
+    assert_eq!(store.sync_state().unwrap().asks, 0);
 }
 
 /// The saves waiting and the copy disagree (a file of them brought back
@@ -460,6 +467,7 @@ fn the_answer_is_spelled_for_a_host() {
         state,
         waiting: 2,
         in_question: 1,
+        asks: 1,
         fetched,
         backed_up: None,
     };
@@ -475,6 +483,7 @@ fn the_answer_is_spelled_for_a_host() {
             "why": "the saves waiting here can't be checked",
             "waiting": 2,
             "in_question": 1,
+            "asks": 1,
             "fetched": 1765800000,
             "backed_up": null,
         })
@@ -495,6 +504,7 @@ fn the_answer_is_spelled_for_a_host() {
                 "state": name,
                 "waiting": 2,
                 "in_question": 1,
+                "asks": 1,
                 "fetched": null,
                 "backed_up": null,
             })
