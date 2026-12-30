@@ -643,6 +643,15 @@ mod tests {
         assert_eq!(error, Error::Unreachable("a b (the token)".into()));
     }
 
+    /// Here the header of `x-access-token:made-up`, whole and cut short,
+    /// which is not the token in hand's.
+    #[test]
+    fn a_header_of_another_token_is_taken_out_too() {
+        let words = "eC1hY2Nlc3MtdG9rZW46bWFkZS11cA==, eC1hY2Nlc3MtdG9rZW46bWFk.";
+        let error = Error::Other(words.into()).without("renewed");
+        assert_eq!(error.why(), "(the token), (the token).");
+    }
+
     #[test]
     fn the_token_goes_over_http_to_this_machine_alone() {
         let goes = |url: &str| Connection::new(url, "secret").is_ok();

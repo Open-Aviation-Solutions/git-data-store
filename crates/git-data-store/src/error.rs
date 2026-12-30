@@ -165,13 +165,31 @@ impl Error {
     }
 }
 
+/// What the base64 of git's header (`transport.rs`) begins with, whatever the
+/// token: that of `x-access-token:`, 15 bytes, and so of no byte after it.
+const HEADERS_BEGINNING: &str = "eC1hY2Nlc3MtdG9rZW46";
+
 /// The server's words in one line, without the token.
 pub(crate) fn without_token(words: &str, token: &str) -> String {
-    let words = words.replace(char::is_control, " ");
+    let words = without_header(&words.replace(char::is_control, " "));
     match token {
         "" => words,
         token => words.replace(token, "(the token)"),
     }
+}
+
+/// The words without the token as git's header has it. It is known by its
+/// beginning and not by the token in hand, which may have been renewed since
+/// the header was sent; and a header cut short is taken out too.
+fn without_header(words: &str) -> String {
+    let base64 = |c: char| c.is_ascii_alphanumeric() || "+/=".contains(c);
+    let mut parts = words.split(HEADERS_BEGINNING);
+    let mut clean = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        clean.push_str("(the token)");
+        clean.push_str(part.trim_start_matches(base64));
+    }
+    clean
 }
 
 impl fmt::Display for Error {

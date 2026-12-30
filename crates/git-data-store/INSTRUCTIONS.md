@@ -74,7 +74,8 @@ others are journaled ("A write stopped part-way", below).
   the disk. So is one with `http://`, but to this machine itself (a local server, as the
   tests'): the token would go in clear.
 - **The token is an argument** of each call that needs it: never kept, written, logged or in
-  an error (`reach` takes it out of the server's words).
+  an error (`reach` takes it out of the server's words, as it stands and as the header has it
+  in base64, known by the header's beginning, so that one renewed since is taken out too).
   It is sent as the password with the username `x-access-token` (`transport.rs`), GitHub's
   convention. GitLab ignores the username and Gitea's source takes the password as the token,
   so there is no username setting (read, not tried).

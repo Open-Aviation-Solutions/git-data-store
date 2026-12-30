@@ -526,6 +526,17 @@ fn a_link_in_the_repository_is_not_followed() {
 
 /// Not in an error, though the server repeats it, nor in any file.
 #[test]
+fn a_header_said_back_is_taken_out_of_a_fetch_and_a_push() {
+    let server = Server::start();
+    let (store, _root) = fetched(&server.url());
+    server.repeat_authorization();
+    let said = "Basic (the token) (HTTP status 403 Forbidden)";
+    let fetch = refresh(&store).unwrap_err();
+    assert_eq!(fetch, Error::TokenRefused(said.to_string()));
+    assert_eq!(fails(&store, MAY_WRITE), Error::NotTaken(said.to_string()));
+}
+
+#[test]
 fn the_token_is_not_kept_or_shown() {
     fn holds_no_token(directory: &Path) {
         for entry in fs::read_dir(directory).unwrap().flatten() {
