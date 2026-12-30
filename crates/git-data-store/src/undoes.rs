@@ -7,7 +7,8 @@
 //! what the save would, field by field as `three_way` compares, in the stored
 //! files. A file that is not JSON is one value, as a list is; but a list that
 //! still has all that the answer put in it, in its place, and nothing that it took out,
-//! changes nothing the answer wrote (`keeps`).
+//! changes nothing the answer wrote (`keeps`), unless the answer left the list
+//! otherwise than the save it answered had it.
 //!
 //! Two records are one where they have one `id`, a field of their JSON,
 //! whatever files they are in. A file's name may be shared by records in
@@ -45,7 +46,8 @@ struct Change {
 /// what these answers wrote, oldest first, in a field as the last of them to
 /// write it left it: moved to another file, both. Where an answer's commit is
 /// not here, as after a `replace`, what it wrote can't be told, and each
-/// record changed is one.
+/// record changed is one. So too where any commit of several saves noted
+/// together is not here.
 ///
 /// None in a record that the save answered was the one that made (`made`), as
 /// what waits behind it is the person's own later change to their new record:
@@ -78,8 +80,14 @@ pub(crate) fn undoes(
     // earlier one did to that is still to be kept.
     let mut settled: Vec<(usize, Vec<String>, Option<Value>)> = Vec::new();
     for answer in answers.iter().rev() {
+        // Saves that arrived are one note, `at` the newest: each is to be here.
+        let arrivals = answer.is_of_arrivals();
+        let mut all_here = true;
+        for commit in answer.wrote.iter().filter(|_| arrivals) {
+            all_here &= commit_id(commit).map_or(Ok(false), |id| repo.has_commit(id))?;
+        }
         let left_at = match commit_id(&answer.at) {
-            Some(id) if repo.has_commit(id)? => id,
+            Some(id) if all_here && repo.has_commit(id)? => id,
             _ => {
                 let changed = asked.iter().filter(|change| !change.fields().is_empty());
                 undone.extend(changed.flat_map(|change| change.paths.clone()));
@@ -123,8 +131,13 @@ pub(crate) fn undoes(
                     }
                     let [was, left_there, asked] =
                         [&written.was, &left, &change.now].map(|it| field_of(it, &field));
+                    // An answer that took back what the save it answered did to
+                    // a list left it as it `was`, which would tell of no change.
+                    // What a save that arrived took back is a change its own
+                    // commit made.
+                    let as_written = arrivals || field_of(&written.now, &field) == left_there;
                     let left_there = later.map_or(left_there, |(.., list)| list.as_ref());
-                    let is_kept = keeps(was, left_there, asked);
+                    let is_kept = as_written && keeps(was, left_there, asked);
                     let is_there = change.now.is_some() == left.is_some();
                     if !(is_there && left_there == asked) && !is_kept {
                         undone.extend(change.paths.clone());
