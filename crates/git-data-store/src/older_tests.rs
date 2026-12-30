@@ -234,12 +234,13 @@ fn a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it() {
 
 /// An element that the person put in a list since is no reason to ask about a
 /// save in question that keeps it, and changes another; one that they changed
-/// is.
+/// is. So too where they put in another with a second save.
 #[test]
 fn a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out() {
-    for (later, carried_out) in [
-        (json!({ "a": 3, "c": 1 }), true),
-        (json!({ "a": 1, "c": 1 }), false),
+    for (later, again, carried_out) in [
+        (json!({ "a": 3, "c": 1 }), false, true),
+        (json!({ "a": 3, "c": 1 }), true, true),
+        (json!({ "a": 1, "c": 1 }), false, false),
     ] {
         let device = Device::new();
         let theirs = |list: Value| {
@@ -252,14 +253,19 @@ fn a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out() {
         assert_eq!(device.send_by(&List).len(), 1);
         let kept = device.save_by(&List, None, &later);
         assert!(matches!(kept, Saved::Kept { .. }), "{kept:?}");
+        let mut list = json!({ "a": 1, "c": 1 });
+        if again {
+            device.save_by(&List, None, &json!({ "a": 3, "c": 1, "e": 1 }));
+            list["e"] = json!(1);
+        }
         device.send_by(&List);
-        theirs(json!({ "a": 1, "c": 1 }));
+        theirs(list.clone());
         let in_question = device.send_by(&List);
         assert_eq!(in_question.is_empty(), carried_out, "{in_question:?}");
-        let list = match carried_out {
-            true => json!({ "a": 2, "c": 1, "d": 1 }),
-            false => json!({ "a": 1, "c": 1 }),
-        };
+        if carried_out {
+            list["a"] = json!(2);
+            list["d"] = json!(1);
+        }
         let there = git(&device.server.repo(), &["show", &format!("main:{LIST}")]);
         assert_eq!(there.trim(), list_of(&list));
     }
@@ -308,5 +314,100 @@ fn a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_chan
         }
         theirs(&answer);
         assert_eq!(device.send_by(&List).len(), usize::from(asked), "{first}");
+    }
+}
+
+/// Two saves in question that ask for the same change to a list, each with a
+/// note of its own (git-data-store#108). The person answers the first, and
+/// takes the change back, or lets it stand; and may then answer a third, of
+/// another note, putting an element in the list. The second is asked about
+/// where it would make the change they took back, though the list is then as it
+/// was before the first save, and is carried out where they let it stand.
+#[test]
+fn a_change_to_a_list_that_an_answer_took_back_is_asked_about() {
+    let list =
+        |a: u32, x: u32, y: u32, z: u32| json!({ "a": a, "notes": { "x": x, "y": y, "z": z } });
+    // The first answer's own note: another value, or the one that is there, so
+    // that with the change taken back it makes no commit.
+    for (a, x) in [(1, 6), (1, 9), (2, 6)] {
+        for between in [false, true] {
+            let device = Device::new();
+            let theirs = |list: &Value| {
+                Server::change(&device.server.repo(), &[(LIST, &list_of(list))]);
+            };
+            let answer = |save: &str, answer: &Value| {
+                let (shown, intent) = (device.shown(), |_: &str| answer.to_string());
+                let store = device.store();
+                let put = store.in_place_of(None, save, Some(&shown), intent, &List);
+                put.unwrap();
+            };
+            theirs(&list(1, 1, 1, 1));
+            crate::testing::refresh(&device.store()).unwrap();
+            let open = device.shown();
+            device.save_by(&List, None, &list(2, 5, 1, 1));
+            let mut second = list(2, 1, 7, 1);
+            second["d"] = json!(1);
+            device.save_by(&List, Some(&open), &second);
+            device.save_by(&List, Some(&open), &list(1, 1, 1, 5));
+            theirs(&list(1, 9, 8, 8));
+            let in_question = device.send_by(&List);
+            assert_eq!(in_question.len(), 3, "{in_question:?}");
+
+            let mut there = list(a, x, 8, 8);
+            answer(&in_question[0].save, &there);
+            if between {
+                there["c"] = json!(1);
+                there["notes"]["z"] = json!(6);
+                answer(&in_question[2].save, &there);
+            }
+            device.send_by(&List);
+            there["notes"]["y"] = json!(1);
+            theirs(&there);
+            let asked = device.send_by(&List);
+            let asked = asked.iter().any(|it| it.save == in_question[1].save);
+            assert_eq!(asked, a == 1, "{there}");
+            if !asked {
+                there["d"] = json!(1);
+                there["notes"]["y"] = json!(7);
+            }
+            let on_the_server = git(&device.server.repo(), &["show", &format!("main:{LIST}")]);
+            assert_eq!(on_the_server.trim(), list_of(&there));
+        }
+    }
+}
+
+/// The copy lost and fetched again, and then a save made of something else
+/// (git-data-store#108). An earlier one, sent by another commit than the one it
+/// arrived as, still stands over the save in question, though the commit noted
+/// is not here to say what it wrote. Where each noted is here, one that changes
+/// something else is carried out.
+#[test]
+fn a_save_made_before_the_copy_was_fetched_again_stands_over_one_in_question() {
+    for sent_by_another in [true, false] {
+        let device = Device::new();
+        device.save(None, &asks(5, 1));
+        device.theirs(9, 1);
+        assert_eq!(device.send().len(), 1);
+        if sent_by_another {
+            device.save(None, &asks(1, 1));
+            device.theirs(9, 2);
+        } else {
+            device.save(None, &asks(9, 2));
+        }
+        assert_eq!(device.send().len(), 1);
+        std::fs::write(device.here.path().join("copy/HEAD"), "").unwrap();
+        crate::testing::refresh(&device.store()).unwrap();
+        let notes = if sent_by_another { 1 } else { 9 };
+        let kept = device.save(None, &asks(notes, 4));
+        assert!(matches!(kept, Saved::Kept { .. }), "{kept:?}");
+        if !sent_by_another {
+            device.send();
+            device.theirs(1, 4);
+        }
+        for _ in 0..2 {
+            assert_eq!(device.send().len(), usize::from(sent_by_another));
+            let notes = if sent_by_another { 1 } else { 5 };
+            assert_eq!(device.on_the_server(), (json!(notes), json!(4)));
+        }
     }
 }

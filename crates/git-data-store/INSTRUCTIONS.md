@@ -882,7 +882,11 @@ and `not_sent` says why).
     that is not JSON is one value, and so is a list, but that one which still has all that the
     answer put in it, in its place, and nothing that it took out, changes nothing the answer wrote
     (`keeps`; never where an `id` is there twice, or is null,
-    `a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told`). What an earlier answer or
+    `a_list_keeps_what_was_changed_in_it_only_where_that_can_be_told`). Where the
+    answer left the list otherwise than the save it answered had it, as where the person took that
+    change back, `keeps` is not used, and a save that leaves the list any other way than the answer
+    did is asked about (git-data-store#108,
+    `a_change_to_a_list_that_an_answer_took_back_is_asked_about`). What an earlier answer or
     save changed in that list is still looked at
     (`a_save_that_keeps_what_an_answer_put_in_a_list_is_asked_about_an_earlier_change`,
     `a_save_in_question_that_keeps_what_was_put_in_a_list_is_carried_out`). A record the answer made is written whole,
@@ -993,6 +997,9 @@ and `not_sent` says why).
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out, and a correction of a record it made
       is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
+      Of ordinary saves noted together (below), one not here is enough to be asked about any
+      change: one that was sent by another commit than it arrived as is not (git-data-store#108,
+      `a_save_made_before_the_copy_was_fetched_again_stands_over_one_in_question`).
 - **An older value is asked about before it replaces a newer one** (git-data-store#89,
   ADR 0001 section 3).
   - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`

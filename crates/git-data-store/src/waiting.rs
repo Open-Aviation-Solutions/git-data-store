@@ -195,7 +195,7 @@ impl Answer {
     /// Whether it is of saves that arrived. An answer that took the place of a
     /// save with a commit has that one first, and is at its own; one of a
     /// single commit is alike either way.
-    fn is_of_arrivals(&self) -> bool {
+    pub fn is_of_arrivals(&self) -> bool {
         self.after.is_empty() && self.wrote.first() == Some(&self.at)
     }
 }
