@@ -997,9 +997,15 @@ and `not_sent` says why).
       person is asked about any change by a save it is noted on. Where only the commits of the save
       answered are not here, what those changed is left out, and a correction of a record it made
       is asked about (`a_correction_is_asked_about_where_an_earlier_answer_cant_be_read`).
-      Of ordinary saves noted together (below), one not here is enough to be asked about any
-      change: one that was sent by another commit than it arrived as is not (git-data-store#108,
+      So a change the person declined in that answer may then be carried out by another save in
+      question, and they are not asked (git-data-store#110).
+      Of ordinary saves noted together (below), one commit not here is enough to be asked about
+      any change. A save sent by a different commit from the one it arrived as is not here after
+      the copy is fetched again (git-data-store#108,
       `a_save_made_before_the_copy_was_fetched_again_stands_over_one_in_question`).
+    - A person's answer keeps their own change to a list, and another device added an element to
+      that list meanwhile. Another save in question that changes the list further, keeping both,
+      is asked about, though it replaces nothing of theirs (git-data-store#111).
 - **An older value is asked about before it replaces a newer one** (git-data-store#89,
   ADR 0001 section 3).
   - **An ordinary save stands over the saves in question, or to be tried, when it arrived**: `put`
@@ -1008,10 +1014,22 @@ and `not_sent` says why).
     they are of, as a save may ask for more than its own commit had to change
     (`a_save_made_stands_over_all_that_one_in_question_asks`); one of another field or record is
     still carried out (`a_save_made_of_something_else_leaves_one_in_question_as_it_was`).
+    - **The rule above for a list that an answer left otherwise than the save it answered had
+      it is not applied to ordinary saves noted together.** `keeps` is used for each commit of
+      theirs, against the list as the newest of them left it, so a change taken out before the
+      newest was made may show nothing to keep (the first known case below).
   - **So does a save made after one that a replay puts in question, and kept by it**
     (`note_later`): both were commits as they arrived, so the first could note nothing then
     (`a_save_kept_stands_over_an_earlier_one_put_in_question_beside_it`). Its `after` names it, so
     that the first still comes before it while it is to be tried again.
+  - **Known, and left.** In each, a save in question is carried out and the person is not asked.
+    - A person changes a list, and the change is then taken out, by another device or by a replay
+      that puts their save of it in question. They then save something else. An earlier save in
+      question may then replace what they last chose for the list (git-data-store#111).
+    - A person changes a value, in a list or a plain field, and puts it back with their next
+      save, before either is sent. The send puts the first in question and keeps the second. The
+      second is noted on the first by its newest commit alone, which no longer shows that the
+      change was put back. The first may later be carried out (git-data-store#111).
 - **One write**: the saves as they stand and the branch to the new tip, journaled as a save
   put on the tip is (`show_kept`, the journal's `keep`), so a kill leaves the answer made, whole, or not at all
   (`an_answer_stopped_at_each_step_leaves_it_whole`). An answer that keeps nothing writes the
