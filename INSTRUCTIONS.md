@@ -76,8 +76,14 @@ Keep it that way.
 
 ## Consumers
 
-`pilot-logbook` (its rules, its API and its local server) and
-pilot-logbook-tauri, and `pilot-training`.
+- `pilot-logbook` (its rules, its API and its local server), by a caret range.
+- `pilot-logbook-tauri`, by an exact version, with `pilot-logbook-api` by a release's tag.
+- `pilot-training`, by a caret range, with the `sign-in` feature.
+- `pilot-training-tauri`, which names no version of it: it takes it through
+  `pilot-training-api`, pinned to a commit of pilot-training.
+- `checklist`, by a caret range.
+- `checklist-tauri`, which names no version of it: it takes it through `checklist-api`, pinned
+  to a commit of checklist.
 
 Choose the best API, not the compatible one: while the crate is on `0.x`, a
 breaking change is fine, landed with a matching pull request in each
@@ -315,29 +321,65 @@ page's release was tested with, so that cargo has one choice for each crate
   only in its ids. What each answer goes by is in the
   [crate's instructions](crates/git-data-store/INSTRUCTIONS.md). Nothing stored changed, and
   nothing without the `sign-in` feature. None of it was tried against the real GitHub.
-- **Not released yet**, breaking (git-data-store#89): an older value of a person's no longer
-  replaces a newer one through a save in question, unless they were asked about it. **Breaking**,
-  with no public item changed, as it changes which commits a save makes. A save in question, or to
-  be tried, is asked about where it would change what an ordinary save (`put`) made since wrote, as
-  0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
-  was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
-  but for some of several noted together, once one of those is dropped or answered under them.
-- **Not released yet** (git-data-store#78): a server's words that repeat git's `Authorization`
-  header no longer hold the token in base64 in an error, and end there; nor do they hold a token cut
-  short, from 12 characters on. Nothing in the API or stored changed.
-- **Not released yet** (git-data-store#92): `refresh` no longer puts a repository with no commit
-  in the place of a copy that can't be read, as one that lost its branch, which lists no files:
-  it is refused, and the copy kept, but for a copy that holds no ref of the server's branch
-  either. Nothing in the API or stored changed.
-- **Not released yet**, breaking (git-data-store#96): two facts a host's page needs, for the
-  package of [ADR 0002](ADRs/0002-the-pages-side-written-once.md). **New**: `Error::kind`, a
-  failure's kind as a word (the variant's name in snake case), with `Error::url`, `Error::saves` and `Error::failed_save` for what
-  some carry; and
-  `SyncState::asks`, how many saves need the person's answer, which `in_question` counts with
-  those to be tried. **Breaking**: `SyncState` gains that public field, so code that builds one,
-  or takes one apart without `..`, stops compiling; and what it serialises to gains `asks`.
-  `Error` has no new variant, so a match of every one compiles as before. Nothing stored
-  changed.
+- **0.14.0**, breaking (git-data-store#89 and #96; #78 and #92 break nothing). None of it was
+  tried against the real GitHub.
+  - **A save in question is asked about before it replaces what the person saved since with the
+    ordinary form** (git-data-store#89), but in the known cases below. **Breaking**, with no
+    public item changed, as it changes which commits a save makes and which saves in question
+    are asked about. A save in question, or to be tried, is asked about where it would change
+    what an ordinary save (`put`) made since wrote, much as 0.11.0 has it for an answer.
+    **A consumer** changes no call for this, but may have a test to change for the next two
+    points.
+    - **A list changes the other way too**: a save in question that keeps what an answer
+      changed in a list (all it put in, in its place, and nothing it took out) is carried out,
+      where 0.11.0 to 0.13.0 asked. So is one that keeps what an ordinary save changed in a
+      list. Neither where the elements can't be told apart (an `id` there twice, or null).
+      Where the save answered had changed the list and the answer left it otherwise, as by
+      declining the change, another save must leave it just as the answer did, or is asked
+      about, as before (git-data-store#108).
+    - **The store's own `Question::why`**, given where the application's comparison with no
+      base asks nothing about the record, is "it would replace a newer value in {path}", where
+      it was "it would change what an answer given since wrote in {path}".
+    - **After the copy is fetched again**, where one of the ordinary saves noted was sent by a
+      different commit from the one it arrived as, a save in question is asked about for any
+      change (git-data-store#108).
+    - **`waiting.json`** keeps its shape and version 3: an ordinary save is noted in
+      `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to, but for some of
+      several noted together, once one of those is dropped or answered under them.
+    - **An ordinary save made under an earlier version** was not noted, and a save in question
+      may replace what it wrote unasked. One sent before the upgrade stays so. One still unsent
+      then is noted only where a `replay_apart` under 0.14.0 builds it before anything else
+      sends it (`send`, or a `put` or an answer with a token), and before any answer.
+    - **Known, and left.** A save in question may be carried out, and the person not asked:
+      - after the copy is lost and fetched again, where it makes a change that they declined in
+        an answer before that (git-data-store#110);
+      - where another device, or a replay, takes their change to a list out between two of
+        their ordinary saves: an earlier save in question may replace what they last chose for
+        the list (git-data-store#111);
+      - where they put a change back with their next save, before either was sent: if the first
+        is put in question, it may make the change again when it is carried out
+        (git-data-store#111).
+
+      And a save in question may be asked about though it replaces nothing, where their answer
+      kept their own change to a list, another device had added to that list, and the save
+      changes it further, keeping both (git-data-store#111). An answer that holds an older
+      value, read at the commit now shown, still replaces a later correction unasked
+      (git-data-store#80).
+  - **Two facts a host's page needs** (git-data-store#96), for the package of
+    [ADR 0002](ADRs/0002-the-pages-side-written-once.md). **New**: `Error::kind`, a failure's
+    kind as a word (the variant's name in snake case), with `Error::url`, `Error::saves` and
+    `Error::failed_save` for what some carry; and `SyncState::asks`, how many saves need the
+    person's answer, which `in_question` counts with those to be tried. **Breaking**:
+    `SyncState` gains that public field, so code that builds one, or takes one apart without
+    `..`, stops compiling; and what it serialises to gains `asks`. `Error` has no new variant,
+    so a match of every one compiles as before. Nothing stored changed.
+  - **A server's words that repeat git's `Authorization` header** no longer hold the token in
+    base64 in an error, and end there; nor do they hold a token cut short, from 12 characters on
+    (git-data-store#78). Nothing in the API or stored changed.
+  - **`refresh` no longer puts a repository with no commit in the place of a copy that can't be
+    read** (git-data-store#92), as one that lost its branch, which lists no files: it is refused,
+    and the copy kept, but for a copy that holds no ref of the server's branch either. Nothing
+    in the API or stored changed.
 
 ## Releasing
 
