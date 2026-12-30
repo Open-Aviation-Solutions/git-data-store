@@ -21,3 +21,4 @@ from it, so a later change can see what it would be undoing.
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-saves-read-at-a-commit.md) | A save records the commit it was read at, and is replayed through the application's use case as a three-way comparison whose base git keeps; the store replays apart and moves the branch once | Accepted |
+| [0002](0002-the-pages-side-written-once.md) | The page's side of the store (the sync icon, the reminder, signing in and connecting, a question's panel) is written once, as an npm package beside the crate, which asks its host through a small interface | Proposed |
