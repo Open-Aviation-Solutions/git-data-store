@@ -315,29 +315,30 @@ page's release was tested with, so that cargo has one choice for each crate
   only in its ids. What each answer goes by is in the
   [crate's instructions](crates/git-data-store/INSTRUCTIONS.md). Nothing stored changed, and
   nothing without the `sign-in` feature. None of it was tried against the real GitHub.
-- **Not released yet**, breaking (git-data-store#89): an older value of a person's no longer
-  replaces a newer one through a save in question, unless they were asked about it. **Breaking**,
-  with no public item changed, as it changes which commits a save makes. A save in question, or to
-  be tried, is asked about where it would change what an ordinary save (`put`) made since wrote, as
-  0.11.0 has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it
-  was: the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
-  but for some of several noted together, once one of those is dropped or answered under them.
-- **Not released yet** (git-data-store#78): a server's words that repeat git's `Authorization`
-  header no longer hold the token in base64 in an error, and end there; nor do they hold a token cut
-  short, from 12 characters on. Nothing in the API or stored changed.
-- **Not released yet** (git-data-store#92): `refresh` no longer puts a repository with no commit
-  in the place of a copy that can't be read, as one that lost its branch, which lists no files:
-  it is refused, and the copy kept, but for a copy that holds no ref of the server's branch
-  either. Nothing in the API or stored changed.
-- **Not released yet**, breaking (git-data-store#96): two facts a host's page needs, for the
-  package of [ADR 0002](ADRs/0002-the-pages-side-written-once.md). **New**: `Error::kind`, a
-  failure's kind as a word (the variant's name in snake case), with `Error::url`, `Error::saves` and `Error::failed_save` for what
-  some carry; and
-  `SyncState::asks`, how many saves need the person's answer, which `in_question` counts with
-  those to be tried. **Breaking**: `SyncState` gains that public field, so code that builds one,
-  or takes one apart without `..`, stops compiling; and what it serialises to gains `asks`.
-  `Error` has no new variant, so a match of every one compiles as before. Nothing stored
-  changed.
+- **0.14.0**, breaking (git-data-store#89 and #96; #78 and #92 break nothing). None of it was
+  tried against the real GitHub.
+  - **An older value of a person's no longer replaces a newer one through a save in question**,
+    unless they were asked about it (git-data-store#89). **Breaking**, with no public item
+    changed, as it changes which commits a save makes. A save in question, or to be tried, is
+    asked about where it would change what an ordinary save (`put`) made since wrote, as 0.11.0
+    has it for an answer. **A consumer** has nothing to change. **`waiting.json`** is as it was:
+    the save is noted in `answers`, as an answer is, which 0.11.0 to 0.13.0 read, and keep to,
+    but for some of several noted together, once one of those is dropped or answered under them.
+  - **Two facts a host's page needs** (git-data-store#96), for the package of
+    [ADR 0002](ADRs/0002-the-pages-side-written-once.md). **New**: `Error::kind`, a failure's
+    kind as a word (the variant's name in snake case), with `Error::url`, `Error::saves` and
+    `Error::failed_save` for what some carry; and `SyncState::asks`, how many saves need the
+    person's answer, which `in_question` counts with those to be tried. **Breaking**:
+    `SyncState` gains that public field, so code that builds one, or takes one apart without
+    `..`, stops compiling; and what it serialises to gains `asks`. `Error` has no new variant,
+    so a match of every one compiles as before. Nothing stored changed.
+  - **A server's words that repeat git's `Authorization` header** no longer hold the token in
+    base64 in an error, and end there; nor do they hold a token cut short, from 12 characters on
+    (git-data-store#78). Nothing in the API or stored changed.
+  - **`refresh` no longer puts a repository with no commit in the place of a copy that can't be
+    read** (git-data-store#92), as one that lost its branch, which lists no files: it is refused,
+    and the copy kept, but for a copy that holds no ref of the server's branch either. Nothing
+    in the API or stored changed.
 
 ## Releasing
 

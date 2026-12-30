@@ -94,6 +94,11 @@ In `0.13.0`, which is breaking, each repository a sign-in finds says whether eve
 it (`sign_in::github::Repository`'s new field `visibility`): `Private`, `Internal`, `Public` or
 `NotSaid`. One that keeps something from the public goes on only with `Private`.
 
+In `0.14.0`, which is breaking, a save in question that would change what the person saved since
+with the ordinary form is asked about, where it could replace that unasked. `SyncState` gains the
+field `asks`, how many saves need the person's answer, and `Error::kind` says a failure's kind as
+a word.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's
