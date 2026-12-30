@@ -129,6 +129,64 @@ impl Error {
         }
     }
 
+    /// Which kind of failure it is, as a word a host keys its own words by
+    /// (git-data-store#96): the variant's name in snake case.
+    ///
+    /// `no_copy` and `other_repository` come of `disconnect` and `may_disconnect`
+    /// alone, and other calls that meet the same answer `other` (git-data-store#106):
+    /// a page that wants to know ahead of one asks `copy_here` or the sync state.
+    pub fn kind(&self) -> &'static str {
+        // Every variant by name, so that a new one is given its word here.
+        match self {
+            Error::MovedOn(_) => "moved_on",
+            Error::NotTaken(_) => "not_taken",
+            Error::TokenRefused(_) => "token_refused",
+            Error::Unreachable(_) => "unreachable",
+            Error::Certificate(_) => "certificate",
+            Error::Damaged(_) => "damaged",
+            Error::NoRepository(_) => "no_repository",
+            Error::HasOtherHistory(_) => "has_other_history",
+            Error::Connecting { .. } => "connecting",
+            Error::Disconnecting { .. } => "disconnecting",
+            Error::ReplayFailed { .. } => "replay_failed",
+            Error::SavesNotInHistory { .. } => "saves_not_in_history",
+            Error::OtherRepository(_) => "other_repository",
+            Error::NoCopy(_) => "no_copy",
+            Error::Disagreement(_) => "disagreement",
+            Error::InDoubt(_) => "in_doubt",
+            Error::NotOnServersBranch(_) => "not_on_servers_branch",
+            Error::CommitNotHere(_) => "commit_not_here",
+            Error::Disk(_) => "disk",
+            Error::Other(_) => "other",
+        }
+    }
+
+    /// The repository's address, of `connecting` and `disconnecting`: the one
+    /// to make the call again with.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Error::Connecting { url, .. } | Error::Disconnecting { url, .. } => Some(url),
+            _ => None,
+        }
+    }
+
+    /// How many saves are not in the history, of `saves_not_in_history`.
+    pub fn saves(&self) -> Option<usize> {
+        match self {
+            Error::SavesNotInHistory { saves, .. } => Some(*saves),
+            _ => None,
+        }
+    }
+
+    /// The id of the save waiting that stopped a replay (`ReplayFailed`'s
+    /// `save`), which `GitStore::drop_save` takes. None for a save not kept yet.
+    pub fn failed_save(&self) -> Option<&str> {
+        match self {
+            Error::ReplayFailed { save, .. } => save.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Of an `io::Error` met in the copy: damage, or the system's.
     pub(crate) fn over_the_copy(error: io::Error) -> Error {
         match is_the_systems(&error) {
@@ -304,4 +362,69 @@ fn is_the_systems(error: &(dyn std::error::Error + 'static)) -> bool {
         );
         !about_what_was_read && error.kind() != Other
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error::{self, *};
+
+    /// Every variant's word, with the address and the count that some carry.
+    #[test]
+    fn each_failure_has_its_word_and_what_it_carries() {
+        let why = || "why".to_string();
+        let words = [
+            (MovedOn(why()), "moved_on"),
+            (NotTaken(why()), "not_taken"),
+            (TokenRefused(why()), "token_refused"),
+            (Unreachable(why()), "unreachable"),
+            (Certificate(why()), "certificate"),
+            (Damaged(why()), "damaged"),
+            (NoRepository(why()), "no_repository"),
+            (HasOtherHistory(why()), "has_other_history"),
+            (OtherRepository(why()), "other_repository"),
+            (NoCopy(why()), "no_copy"),
+            (Disagreement(why()), "disagreement"),
+            (InDoubt(why()), "in_doubt"),
+            (NotOnServersBranch(why()), "not_on_servers_branch"),
+            (CommitNotHere(why()), "commit_not_here"),
+            (Disk(why()), "disk"),
+            (Other(why()), "other"),
+        ];
+        let told = |error: &Error| (error.kind(), error.url().map(str::to_string), error.saves());
+        for (error, word) in words {
+            assert_eq!(told(&error), (word, None, None));
+        }
+
+        let failed = ReplayFailed {
+            save: None,
+            why: why(),
+        };
+        assert_eq!(told(&failed), ("replay_failed", None, None));
+        assert_eq!(failed.failed_save(), None);
+        let kept = ReplayFailed {
+            save: Some("an-id".to_string()),
+            why: why(),
+        };
+        assert_eq!(kept.failed_save(), Some("an-id"));
+        assert_eq!(MovedOn(why()).failed_save(), None);
+        let (url, why) = ("https://example.com/data".to_string(), why());
+        let not_in_history = SavesNotInHistory {
+            saves: 2,
+            why: why.clone(),
+        };
+        assert_eq!(
+            told(&not_in_history),
+            ("saves_not_in_history", None, Some(2))
+        );
+        let connecting = Connecting {
+            url: url.clone(),
+            why: why.clone(),
+        };
+        assert_eq!(told(&connecting), ("connecting", Some(url.clone()), None));
+        let disconnecting = Disconnecting {
+            url: url.clone(),
+            why,
+        };
+        assert_eq!(told(&disconnecting), ("disconnecting", Some(url), None));
+    }
 }

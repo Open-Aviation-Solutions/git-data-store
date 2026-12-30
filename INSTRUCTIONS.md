@@ -329,6 +329,15 @@ page's release was tested with, so that cargo has one choice for each crate
   in the place of a copy that can't be read, as one that lost its branch, which lists no files:
   it is refused, and the copy kept, but for a copy that holds no ref of the server's branch
   either. Nothing in the API or stored changed.
+- **Not released yet**, breaking (git-data-store#96): two facts a host's page needs, for the
+  package of [ADR 0002](ADRs/0002-the-pages-side-written-once.md). **New**: `Error::kind`, a
+  failure's kind as a word (the variant's name in snake case), with `Error::url`, `Error::saves` and `Error::failed_save` for what
+  some carry; and
+  `SyncState::asks`, how many saves need the person's answer, which `in_question` counts with
+  those to be tried. **Breaking**: `SyncState` gains that public field, so code that builds one,
+  or takes one apart without `..`, stops compiling; and what it serialises to gains `asks`.
+  `Error` has no new variant, so a match of every one compiles as before. Nothing stored
+  changed.
 
 ## Releasing
 

@@ -166,8 +166,11 @@ git-data-store#3:
   `on_this_device` (`copy_here`'s `Damaged`, `None` and `Started`, whatever the settings
   name), then, for a repository's copy, `disagreement` (with `why`), `in_doubt`,
   `in_question` (a save in question, or to be tried), `waiting` (saves that are commits here)
-  and `synced`. Beside it, whichever it is: `waiting` and `in_question`, the counts of each,
-  and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
+  and `synced`. Beside it, whichever it is: `waiting` and `in_question`, the counts of each;
+  `asks`, how many of those `in_question` need the person's answer (git-data-store#96), which
+  can be given only once the state allows it (not under a disagreement, nor with no copy), and
+  which leaves out a save to be tried that can't be replayed: a host learns of that only from
+  `Error::ReplayFailed`; and `fetched` and `backed_up`, `Waiting`'s, null where there are none. A copy that is
   damaged or started here has no `waiting.json` (with one it would be a repository's), so
   nothing waits there and its branch is not read for it; with no copy or a repository's,
   what waits is `waiting`'s, **refusals included**: with no copy it is `none` where nothing
@@ -198,7 +201,7 @@ git-data-store#3:
   (`Files` asks `try_exists`) (`a_copy_the_disk_wont_say_is_there_is_an_error`). Not in it, as the store holds none of them between calls: that a send or fetch is
   under way, why the last send failed, and that the server's branch has moved since the last
   fetch. Spelled for a host as `{"state": "disagreement", "why": "…", "waiting": 2,
-  "in_question": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
+  "in_question": 0, "asks": 0, "fetched": 1765800000, "backed_up": null}`, `why` beside a disagreement
   alone (`the_answer_is_spelled_for_a_host`).
 
   **Asked from within another call over the copy**, on that call's thread (a refresh's
@@ -766,7 +769,14 @@ are the crate's.
   `{"kept": {"save", "commit"}}`, `{"held": {"save"}}`, `"nothing"` or `{"asked": <question>}`), what a drop came
   to (`Dropped`: `{"in_question": [<id>, …], "to_be_tried": [<id>, …]}`), and the saves waiting (`Waiting` and each `WaitingSave`, by their fields' names, null where there are
   none), through serde (`a_save_put_and_the_saves_waiting_are_spelled_one_way_for_a_host`).
-  `Put` and `ReplayedApart` are not: their `not_sent` is an `Error`, which a host words.
+  `Put` and `ReplayedApart` are not: their `not_sent` is an `Error`, which a host words by
+  its kind.
+- **A failure's kind is a word of the store's** (`Error::kind`, git-data-store#96, ADR 0002), so
+  that every application, and the page's package, keys its words by one spelling: the variant's
+  name in snake case. `no_copy` and `other_repository` come of a disconnect alone: other calls
+  that meet the same answer `other` (git-data-store#106). `Error::url`, `Error::saves` and
+  `Error::failed_save` answer what some carry. A word once released is changed only as a
+  breaking change (`each_failure_has_its_word_and_what_it_carries`).
 - **Why a save is in question is not kept**: `ReplayedApart` answers each question of that
   replay, and a later one asks the application again.
 - Stopped before its write, what is shown is what was before it; after, the next use finishes
