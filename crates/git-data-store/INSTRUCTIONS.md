@@ -593,12 +593,15 @@ does: nothing stored changed (git-data-store#84).
 **0.14.0** writes the same shape, still version 3, and it and 0.11.0 to 0.13.0 read each other's.
 It notes an ordinary save in `answers` too (git-data-store#89), in the shape an answer has, so
 0.11.0 to 0.13.0 keep to that one. Those that arrive one after another are one note, their commits
-in `wrote`, newest first, so that the file grows by about 45 bytes for each while a save is in
-question (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the whole
-note out where one of its saves is dropped or answered, so under them the others in it no longer
-stand, and a save in question may then replace what they wrote. They note no ordinary save
-themselves, so one made and sent under them may still be replaced unasked, under 0.14.0 too, by a
-save in question then. A save is a
+in `wrote`, newest first, so that the file grows by about 56 bytes for each, on each save waiting
+with no commit (`saves_that_arrive_are_noted_together_and_dropped_alone`). Those versions take the
+whole note out where one of its saves is dropped or answered, so under them the others in it no
+longer stand, and a save in question may then replace what they wrote. They note no ordinary save
+themselves, so one made under them may still be replaced unasked, under 0.14.0 too, by a save in
+question then. One still unsent at the upgrade is noted only where a `replay_apart` under 0.14.0
+builds it (`note_later`) before anything else sends it (`send`, or a `put` or an answer with a
+token), and before any answer; where a push is in doubt, `replay_apart` sends first, and notes
+nothing of what that sent. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
