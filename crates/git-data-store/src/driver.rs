@@ -857,7 +857,10 @@ impl GitStore {
     /// is a push of the commits waiting.
     ///
     /// A push in doubt (`Waiting::in_doubt`) is settled first, by sending
-    /// again: if that is `MovedOn`, the replay goes on. An error is a replay
+    /// again: if that is `MovedOn`, the replay goes on. Where one is in doubt,
+    /// call `refresh` first: that sending is refused while the saves and the
+    /// copy disagree, before anything is fetched, so by itself this call never
+    /// gets past a disagreement that a refresh would. An error is a replay
     /// that stopped: the server could not be asked, the disk failed, or the
     /// saves and the copy disagree (`Waiting::disagreement`), which is the
     /// person's to decide, or the application could not replay a save
