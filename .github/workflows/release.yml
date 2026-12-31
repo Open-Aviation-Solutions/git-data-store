@@ -14,8 +14,8 @@ name: Release
 # its own version: with the crate's minor release, after the crate, or alone
 # for a patch of its own. None of the crate's jobs waits for one of them in the
 # same run. The next push's run waits for them all: an hour at most, by their time limits.
-# Its first version is published by hand (`web/INSTRUCTIONS.md`, "Publishing"),
-# and until npm has that, they publish nothing.
+# npm has to have the package first, by a placeholder published by hand
+# (`web/INSTRUCTIONS.md`, "The first version"): until then they publish nothing.
 #
 # crates.io's trusted publisher and npm's both name this file: it keeps its name.
 on:

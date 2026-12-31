@@ -502,9 +502,8 @@ its end and refused by gitoxide (`loose/find.rs`, and a pack's own checks), not 
 2026: it is renamed into `kept-damaged`, beside the copy, byte for byte, but for objects that a fetch had
 added to its storage before it met the damage. It holds nothing that it didn't as the copy, so no token.
 Nothing reads it, and nothing here gets anything out of it. **One is kept at a time, and that is always
-the latest**, which takes the place of any kept before it ([decided 31 December
-2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/59), by the architect in the
-owner's absence). What that can lose: something that only the earlier kept copy held; and on a failing
+the latest**, which takes the place of any kept before it ([the owner's
+decision, 31 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/pull/118#issuecomment-8265236116)). What that can lose: something that only the earlier kept copy held; and on a failing
 disk the later copy may hold less than the earlier.
 
 | What replaces a copy (`GitStore::replace`, `Place::replace`) | Keeps the old one |

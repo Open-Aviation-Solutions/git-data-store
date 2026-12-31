@@ -66,7 +66,7 @@ Keep it that way.
 
 **`@open-aviation-solutions/git-data-store-ui`** (`web/`), in TypeScript: the
 page's side of the store, written once for every application
-([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). It is not published yet.
+([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). It is on npm from 0.15.0 on.
 Its own [`INSTRUCTIONS.md`](web/INSTRUCTIONS.md) says how it is built, tested and
 published. It shares its major and minor version with the crate, and each has
 its own patch: a test in `web/` holds them together. A change to how the crate
@@ -400,8 +400,7 @@ page's release was tested with, so that cargo has one choice for each crate
     that may fetch whether it replaced one, with `Replaced`; and `GitStore::keeps_damaged_copy`. An
     application that asks neither still keeps it. **The latest is always kept, and takes the place of
     any kept before it.** What that can lose: something that only the earlier kept copy held; and on a
-    failing disk the later copy may hold less than the earlier. The architect decided this in the
-    owner's absence, and the owner can change it.
+    failing disk the later copy may hold less than the earlier.
     - **An application should leave `kept-damaged` and `replaced-damaged`, both beside the copy, out
       of its backups**, as in Android's `backup_rules.xml` and `data_extraction_rules.xml`: they take
       up to the room of a whole copy, for months, and Android backs up nothing at all of an app over
@@ -425,9 +424,9 @@ page's release was tested with, so that cargo has one choice for each crate
     - **Known, and left**: three states that a sync doesn't get out of by itself, all older than this
       ([#116](https://github.com/Open-Aviation-Solutions/git-data-store/pull/116)). For one of them, an
       application calls `refresh` before `replay_apart` where a push is in doubt.
-  - **The page's package** (`web/`, git-data-store#97 and #98) is at 0.15.0 too, and is not published
-    by this release: its first version is by hand
-    ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)).
+  - **The page's package** (`web/`, git-data-store#97 and #98) is at 0.15.0 too, its first version, and
+    is published to npm by this release, after the crate. The steps that come before that are in
+    [its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#the-first-version).
 
 ## Releasing
 
@@ -437,9 +436,9 @@ where the two differ in major or minor, so CI refuses that pull request. **Befor
 `make web-browser-test-all` on it**, where `web/`'s version changes: CI leaves out the browser tests for a
 release, and the package isn't published where one fails, though the crate is. Merging it is the
 crate's release, and then the page's package's, by jobs of its own after the
-crate's, once the owner has published the package's first version by hand
-([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then nothing of it
-is published, and an application that takes the new crate finds no package to match it.
+crate's ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). **The first of them, 0.15.0, has
+steps of the owner's before the merge** ([there](web/INSTRUCTIONS.md#the-first-version)): without them
+the crate is published, and the package is not.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds

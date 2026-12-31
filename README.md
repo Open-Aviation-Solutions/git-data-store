@@ -37,7 +37,7 @@ on (`sign_in::github`).
 
 ## The page's package
 
-`web/` is to be published as `@open-aviation-solutions/git-data-store-ui`: what a person is shown
+`web/` is `@open-aviation-solutions/git-data-store-ui`, on npm from 0.15.0 on: what a person is shown
 of the store, written once for every application that uses the crate
 ([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). So far it holds the sync icon and its
 popover. [Its README](web/README.md) says how it is used.
