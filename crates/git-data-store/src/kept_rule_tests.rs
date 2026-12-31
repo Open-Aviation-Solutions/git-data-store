@@ -4,7 +4,8 @@
 
 //! The rule for what is kept of a copy that is replaced (`copies.rs`), held to a
 //! second statement of it, over every short run of calls, with each rename and
-//! removal failing, or the app killed at it, and with one directory held for good:
+//! removal failing, or the app killed at it, with one directory held for good, and
+//! with `kept-damaged` of no use:
 //!
 //! - **Two copies are never lost, but to a sign-out: the one in use, and of all
 //!   the damaged ones that another took the place of, the last.** Each is whole.
@@ -12,12 +13,16 @@
 //! - A replacing is told as made just where it was, and one directory that is
 //!   held refuses it only where it is in the way today: the copy, the one fetched,
 //!   or one still being replaced. Never one that is kept.
+//!   Nor is it refused for a `kept-damaged` that can't be made, listed or written
+//!   into. Only there may the last damaged one go before the next is set aside.
 //! - The saves waiting are never dropped while the copy they wait in is here.
+//! - A sign-out that is killed leaves the copy in use, or no copy at all.
 //!
 //! The copies are made up: each is a number.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 use tempfile::{tempdir, TempDir};
 
@@ -57,6 +62,17 @@ const HELD: [&str; 6] = [
     "kept-damaged/2",
 ];
 
+/// Why `kept-damaged` is of no use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spoilt {
+    /// It can't be made: a link that leads nowhere is there.
+    LeadsNowhere,
+    /// It can't be listed: a file is there.
+    IsAFile,
+    /// It can't be written into (but by root).
+    ReadOnly,
+}
+
 struct World {
     root: TempDir,
     place: Place,
@@ -68,6 +84,7 @@ struct World {
     /// Those that a sign-out didn't get to the end of removing.
     in_part: BTreeSet<u32>,
     held: Option<&'static str>,
+    spoilt: Option<Spoilt>,
 }
 
 /// A copy found on the disk.
@@ -90,6 +107,7 @@ impl World {
             last: None,
             in_part: BTreeSet::new(),
             held: None,
+            spoilt: None,
         };
         for call in [WHOLE].iter().chain(calls) {
             let came = world.make(*call);
@@ -102,6 +120,31 @@ impl World {
     fn holds(&mut self, held: Option<&'static str>) {
         self.held = held;
         hold(held.map(|held| self.root.path().join(held)));
+    }
+
+    /// Have `kept-damaged`, which is not there yet, be of no use for this reason.
+    fn spoil(&mut self, spoilt: Spoilt) {
+        self.spoilt = Some(spoilt);
+        let kept = self.root.path().join("kept-damaged");
+        match spoilt {
+            Spoilt::LeadsNowhere => symlink(self.root.path().join("nowhere"), kept).unwrap(),
+            Spoilt::IsAFile => fs::write(kept, "").unwrap(),
+            Spoilt::ReadOnly => {
+                fs::create_dir(&kept).unwrap();
+                fs::set_permissions(kept, Permissions::from_mode(0o555)).unwrap();
+            }
+        }
+    }
+
+    /// And of use again, if a sign-out has not removed what was in the way.
+    fn mend(&mut self) {
+        let kept = self.root.path().join("kept-damaged");
+        if self.spoilt.take().is_some() && kept.symlink_metadata().is_ok() {
+            match kept.is_dir() {
+                true => fs::set_permissions(kept, Permissions::from_mode(0o755)).unwrap(),
+                false => fs::remove_file(kept).unwrap(),
+            }
+        }
     }
 
     fn make(&mut self, call: Call) -> Came {
@@ -203,6 +246,9 @@ impl World {
             let kept = found.iter().filter(|one| Some(one.number) != copy);
             let kept = kept.filter(|one| one.at.contains("damaged"));
             let kept: Vec<u32> = kept.map(|one| one.number).collect();
+            if came == Came::Killed && undone.0.is_some() && self.spoilt.is_none() {
+                assert!(copy.is_some() || found.is_empty(), "{named}");
+            }
             if came == Came::Done {
                 assert!(found.is_empty() && !is_waiting, "{named}");
                 assert!(!self.place.keeps_one().unwrap(), "{named}");
@@ -212,7 +258,7 @@ impl World {
             return;
         }
 
-        let is = match came {
+        let mut is = match came {
             Came::Done => done,
             Came::Failed => undone,
             // One or the other: done, if the copy in use is another.
@@ -221,6 +267,9 @@ impl World {
                 _ => undone,
             },
         };
+        if self.spoilt.is_some() && call == DAMAGED && came != Came::Done && !is_here(is.1) {
+            is.1 = None;
+        }
         assert!(is_here(is.0) && is_here(is.1), "{named}");
         match in_its_place {
             Some(one) => assert_eq!(Some(one.number), is.0, "{named}"),
@@ -228,12 +277,17 @@ impl World {
             None => assert_eq!(self.place.set_aside().unwrap(), is.0.is_some(), "{named}"),
         }
         assert!(is.0.is_none() || is_waiting, "{named}");
-        assert!(is.1.is_none() || self.place.keeps_one().unwrap(), "{named}");
+        // One that can't be listed is an error.
+        let keeps_one = match self.spoilt {
+            Some(_) => self.place.keeps_one().unwrap_or(is.1.is_some()),
+            None => self.place.keeps_one().unwrap(),
+        };
+        assert!(is.1.is_none() || keeps_one, "{named}");
         if self.held.is_none() {
             let here = found.iter().map(|one| one.number).collect::<Vec<_>>();
             let both = [is.0, is.1].into_iter().flatten();
             assert_eq!(BTreeSet::from_iter(here), both.collect(), "{named}");
-            assert_eq!(self.place.keeps_one().unwrap(), is.1.is_some(), "{named}");
+            assert_eq!(keeps_one, is.1.is_some(), "{named}");
         }
         if let (Call::Replace { .. }, Some(held), Came::Failed) = (call, self.held, came) {
             assert!(!held.starts_with("kept-damaged"), "{named}");
@@ -245,6 +299,7 @@ impl World {
     /// with nothing in the way.
     fn goes_on(&mut self, named: &str) {
         self.holds(None);
+        self.mend();
         for call in [Call::Use, DAMAGED, Call::Forget] {
             let came = self.make(call);
             assert_eq!(came, Came::Done, "{named}, then {call:?}");
@@ -359,6 +414,40 @@ fn nor_where_one_directory_is_held_for_good() {
                     world.check(*call, came, &named);
                 }
                 world.goes_on(&format!("{run:?}, {held} held from {from}, let go"));
+            }
+        }
+    }
+}
+
+/// And with `kept-damaged` of no use: each copy is replaced all the same, unless
+/// something else fails too.
+#[test]
+fn nor_where_kept_damaged_is_of_no_use() {
+    for spoilt in [Spoilt::LeadsNowhere, Spoilt::IsAFile, Spoilt::ReadOnly] {
+        let after = |run: &[Call]| {
+            let mut world = World::after(&[]);
+            world.spoil(spoilt);
+            for call in run {
+                let named = format!("{spoilt:?}, {run:?}, {call:?}");
+                let came = world.make(*call);
+                assert!(came == Came::Done || *call == Call::Forget, "{named}");
+                world.check(*call, came, &named);
+            }
+            world
+        };
+        for run in runs(3) {
+            after(&run).goes_on(&format!("{spoilt:?}, {run:?}, of use again"));
+        }
+        for run in runs(2) {
+            for call in CALLS {
+                at_each_fault(|does, point| {
+                    let named = format!("{spoilt:?}, {run:?}, {call:?}, {does:?} after {point}");
+                    let mut world = after(&run);
+                    let (came, reached) = world.make_on(call, does, point);
+                    world.check(call, came, &named);
+                    world.goes_on(&named);
+                    reached
+                });
             }
         }
     }

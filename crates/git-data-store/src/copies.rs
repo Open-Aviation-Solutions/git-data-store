@@ -27,6 +27,8 @@
 //!   place, renamed into `kept-damaged` under a number, one more than the highest
 //!   there. The highest is the one kept, and each use removes the others. So one
 //!   that can't be moved or removed is in the way of nothing: it stays until it can.
+//!   Where `kept-damaged` itself can't be used, the latest stays as
+//!   `replaced-damaged`, until it can or another is set aside.
 //! - `forget` removes all of them. Nothing else does.
 //!
 //! `kept_rule_tests.rs` holds this to a second statement of it.
@@ -182,7 +184,7 @@ impl Place {
         if had {
             remove(&self.aside)?;
             if damaged {
-                self.put_by()?;
+                self.make_way()?;
             }
             rename(&self.copy, aside)?;
             step("replace: set aside");
@@ -199,6 +201,20 @@ impl Place {
             log::warn!("could not clear up after a copy was replaced; the next use will: {error}");
         }
         Ok(damaged)
+    }
+
+    /// Before the damaged copy in place is set aside, have none be where it goes.
+    /// An earlier one there is put by, or, where it can't be, removed: with a copy in
+    /// place, it is neither the copy nor to be put back as it, and the one in place is
+    /// to be kept instead of it. An error where it can't be removed either.
+    fn make_way(&self) -> io::Result<()> {
+        let Err(error) = self.put_by() else {
+            return Ok(());
+        };
+        log::warn!("a damaged copy can't be put by, and is to go for a later one: {error}");
+        // Renamed first, so that one that is held stays whole.
+        rename(&self.damaged_aside, &self.aside)?;
+        remove(&self.aside)
     }
 
     /// With a copy in place, remove the one that it took the place of, or keep
@@ -251,9 +267,10 @@ impl Place {
 
     /// Remove the copy, with the saves waiting in it, and every damaged one.
     /// Where one set aside can't be removed, nothing else is, as with no copy in
-    /// place it would be put back as the copy. One that is kept is in the way of
-    /// nothing. Stopped part-way, it is to be called again: what is kept may be
-    /// left, and in part.
+    /// place it would be put back as the copy. What is kept goes before the copy, so
+    /// that a kill leaves none of it with no copy there to say that signing out is to
+    /// be done again. One that can't be removed is in the way of nothing: the copy goes
+    /// all the same, and the error is answered.
     pub fn forget(&self) -> io::Result<()> {
         remove(&self.apart)?;
         let at = self.whereabouts()?;
@@ -262,8 +279,8 @@ impl Place {
                 remove(aside)?;
             }
         }
-        let copy = self.forget_the_copy(at);
-        copy.and(remove(&self.kept))
+        let kept = remove(&self.kept);
+        self.forget_the_copy(at).and(kept)
     }
 
     /// The copy, which is `at` this, and the saves waiting in it go together, or

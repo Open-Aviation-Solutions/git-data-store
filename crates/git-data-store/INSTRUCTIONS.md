@@ -531,7 +531,8 @@ behind the last commit is not read for damage.
   it a second time and holds the code to it over every short run of calls, with each rename and removal failing,
   the app killed at it, or one directory held for good (some seconds).
 - **It goes** then, or with `forget_copy`; never with time, a sync or `disconnect`, which keeps the records here
-  too. `forget_copy` takes the copy though one kept can't be removed, and answers why. `waiting.json` goes only
+  too. `forget_copy` removes it before the copy, so that a kill leaves none of it with no copy there to show that
+  signing out is to be done again; and it takes the copy though one kept can't be removed, and answers why. `waiting.json` goes only
   with the copy: where one set aside, to be replaced, can't be removed, nothing of the copy is. Stopped
   part-way, it is to be called again: `keeps_damaged_copy` counts what is left of one kept.
 - **An application should leave `kept-damaged` and `replaced-damaged` out of its backups.** Together they take
@@ -545,7 +546,9 @@ behind the last commit is not read for damage.
   be removed. With no copy in place either is put back, and with one the next use does what the name says.
 - **One kept is in the way of nothing**, though another program holds it so that it can't be moved or removed: each
   goes into `kept-damaged` under a number of its own, the highest is the latest, and each use removes the
-  others, once it can. Until then more than one is there.
+  others, once it can. Until then more than one is there. Where `kept-damaged` itself can't be made, listed or
+  written into, the latest stays in `replaced-damaged`, and is removed just before the next damaged one is set aside
+  there: a refresh is refused only where that fails too, and one that then fails or is killed has lost the earlier.
 - **Known, and left**: a copy replaced as another repository's, with damage only in its history, is
   removed; one brought here by an app killed before `waiting.json` was written, and replaced at once by
   another repository's, is kept for nothing; one of which every ref and object is gone reads as an
