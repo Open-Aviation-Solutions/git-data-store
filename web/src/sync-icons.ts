@@ -69,8 +69,7 @@ export class SyncIcons {
     });
     this.popup.addEventListener("ionPopoverWillDismiss", () => {
       this.hasLostFocus = false;
-      this.said.closes();
-      this.watch.popoverClosed(this.said.icon);
+      this.watch.popoverClosed(this.said.closes());
     });
     this.popup.addEventListener("ionPopoverDidDismiss", () => {
       this.says.replaceChildren();

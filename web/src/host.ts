@@ -41,7 +41,8 @@ export type Unsent = { not_sent: Failure | null; failed: string | null };
  * `replaced` is the crate's `take_replaced`, asked of the store that synced once
  * it has, whatever that came to: that this very sync put a new copy in a damaged
  * one's place, which the person is then told, as they may not have been asked.
- * Left out, or null, nothing is said.
+ * Left out, or null, nothing is said. A call that failed once it had fetched
+ * answers it with why, as one that rejects can't.
  */
 export type Sent = Unsent & { fetched: boolean; replaced?: Replaced | null };
 

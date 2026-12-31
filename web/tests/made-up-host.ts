@@ -44,6 +44,10 @@ class MadeUpCrate {
   fails: Failure | null = null;
   /** Why neither the state nor what waits can be read. */
   unread: Failure | null = null;
+  /** The copy is damaged as only a fetch comes upon. */
+  metByFetch = false;
+  /** Why `start_again` fails, whatever the copy is, once where the server's branch is is known. */
+  startAgainFails = "";
   /** How often a new copy was put in the place of the one here. */
   replaced = 0;
   /** Whether an earlier damaged copy is kept, so that a later one isn't. */
@@ -86,10 +90,10 @@ class MadeUpCrate {
   protected refresh(): void {
     if (this.here === "started") throw refusal("no_repository");
     if (this.fails) throw Object.assign(new Error("made up"), { failure: this.fails });
-    const isUnusable = this.unread || this.damaged || this.disagreement.startsWith(CANT_BE_READ) || this.row?.replaced_by.includes("refresh");
+    const isUnusable = this.unread || this.metByFetch || this.damaged || this.disagreement.startsWith(CANT_BE_READ) || this.row?.replaced_by.includes("refresh");
     if (this.here === "none" || isUnusable) {
       if (isUnusable) [this.replaced, this.taken] = [this.replaced + 1, { kept: !this.keepsEarlier }];
-      Object.assign(this, { here: "repository", at: "made-up-commit", unread: null, damaged: false, saveDamaged: false, disagreement: "", row: null });
+      Object.assign(this, { here: "repository", at: "made-up-commit", unread: null, damaged: false, metByFetch: false, saveDamaged: false, disagreement: "", row: null });
     }
     // It notes where the server's branch is, and nothing else of a disagreement.
     if (this.disagreement === LAST_FETCHED_NOT_KNOWN) this.disagreement = "";
@@ -118,6 +122,7 @@ class MadeUpCrate {
   protected start_again(): void {
     if (this.inDoubt) throw refusal("in_doubt");
     if (this.disagreement === LAST_FETCHED_NOT_KNOWN) throw refusal("other");
+    if (this.startAgainFails) throw refusal(this.startAgainFails);
     this.disagreement = "";
   }
 }
@@ -167,10 +172,20 @@ export class MadeUpHost extends MadeUpCrate implements SyncHost {
     const refused = failureOf(() => this.start_again());
     if (refused && refused.kind !== "other") throw refusal(refused.kind);
     if (refused) {
-      this.refresh();
-      this.start_again();
+      // Once it may have fetched, nothing rejects: a copy that was replaced is to be told of.
+      const unfetched = failureOf(() => this.refresh());
+      const again = unfetched ?? failureOf(() => this.start_again());
+      if (again) return { not_sent: again, failed: null, fetched: !unfetched, replaced: this.take_replaced() };
     }
     return this.fetchedAndSent();
+  }
+
+  /** A save of the application's own, which refreshes first, and is kept here whatever became of that: to be made by `during`. */
+  async save(id: string): Promise<Sent> {
+    this.calls.push("save");
+    const not_sent = this.leftFor() ?? failureOf(() => this.refresh());
+    this.saves.push(id);
+    return { not_sent, failed: null, fetched: !not_sent, replaced: this.take_replaced() };
   }
 
   /** `sync`, from its step 1. */

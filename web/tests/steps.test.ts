@@ -129,3 +129,27 @@ test("damage only in a file of a change waiting is left by the first Refresh agr
   }
   assert.equal(now().name, "Synced");
 });
+
+test("where Start again fetched, and then failed all the same, a copy that the fetch replaced is told of, with why", async () => {
+  const lastFetchedNotKnown = crate.disagreements[2];
+  for (const kind of ["disk", "in_doubt"]) {
+    const host = hostWith({ disagreement: lastFetchedNotKnown, saves: ["1"], metByFetch: true, startAgainFails: kind });
+    const { press, tells } = await over(host);
+    const sent = await host.startAgain({ saves: ["1"], at: "made-up-commit" });
+    assert.deepEqual(sent, { not_sent: { kind, why: "made up" }, failed: null, fetched: true, replaced: { kept: true } });
+    Object.assign(host, { disagreement: lastFetchedNotKnown, metByFetch: true });
+    await press();
+    assert.deepEqual([host.calls, host.replaced, tells(), host.saves], [["startAgain", "startAgain"], 2, true, ["1"]]);
+  }
+});
+
+test("where a save’s own refresh comes upon damage, the person is told that the copy was replaced", async () => {
+  const host = hostWith({ metByFetch: true });
+  const { watch, now, tells } = await over(host);
+  await watch.during(() => host.save("1"), HERE);
+  assert.deepEqual([host.replaced, now().name, tells()], [1, "1 change not synced yet", true]);
+  // Known to be damaged, it is left as it is, as by a sync.
+  const known = hostWith({ damaged: true });
+  await (await over(known)).watch.during(() => known.save("1"), HERE);
+  assert.deepEqual([known.replaced, known.saves], [0, ["1"]]);
+});

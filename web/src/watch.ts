@@ -10,7 +10,7 @@
 // application (`during`).
 
 import { failureNeedsYou, needsSignIn } from "./failures.ts";
-import { readSync, type Failure, type Sent, type SyncHost, type SyncRead } from "./host.ts";
+import { readSync, type Failure, type Replaced, type Sent, type SyncHost, type SyncRead } from "./host.ts";
 import { syncIcon, type SyncIcon } from "./icon.ts";
 import { Learnt } from "./learnt.ts";
 
@@ -133,9 +133,9 @@ export class SyncWatch {
     this.drawn();
   }
 
-  /** The popover has closed over this icon: what it told of a copy that was replaced is over with the next sync. */
-  popoverClosed(icon: SyncIcon | null): void {
-    if (icon?.tells) this.learnt().toldOf(icon.tells.of);
+  /** A popover that told of a copy that was replaced has closed: that is over with the next sync of its records, shown still or not. */
+  popoverClosed(told: Replaced | null): void {
+    if (told) for (const learnt of this.learntOf.values()) learnt.toldOf(told);
   }
 
   /** Whether the copy was read to be whole, as where it was mended by a sync that a press waited for: a read that failed doesn't show it, and the host looks again. */

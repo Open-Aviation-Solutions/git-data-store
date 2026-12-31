@@ -12,7 +12,8 @@
 //   asked for. What comes while the popover is open is said inside it, as
 //   nothing outside a modal dialog is heard.
 // - **That a damaged copy was replaced is said once too, whoever asked for the
-//   sync**, as the person may not have been asked; after what a press came to.
+//   sync**, as the person may not have been asked; after what a press came to, or
+//   as that is over, where it did nothing or its question was closed.
 // - **Start again is only ever pressed after its warning, and is for what that
 //   was of alone.** Where the button comes to be Start again while the popover
 //   is open, or the warning comes to be of something else, a press meant for
@@ -62,6 +63,8 @@ export class SyncSaid {
   private why = "";
   /** Each damaged copy that was replaced and is said to have been (`SyncIcon.tells`). */
   private readonly told = new WeakSet<Replaced>();
+  /** Of which of these the popover has told since it opened, though the icon has turned since, or is gone. */
+  private toldHere: Replaced | null = null;
   /** The popover is open, from as it begins to open until it begins to close. */
   private open = false;
   /** What its button does is under way: what it came to is said as that is over. */
@@ -92,8 +95,11 @@ export class SyncSaid {
     this.drawPopover();
   }
 
-  closes(): void {
-    [this.open, this.withheld, this.warned] = [false, false, null];
+  /** Answers what it told of a copy that was replaced (`SyncIcon.tells`), if it did. */
+  closes(): Replaced | null {
+    const told = this.toldHere;
+    [this.open, this.withheld, this.warned, this.toldHere] = [false, false, null, null];
+    return told;
   }
 
   show(icon: SyncIcon | null, isSaid = false): void {
@@ -114,10 +120,7 @@ export class SyncSaid {
     if (withhold) {
       this.withheld = true;
       this.sayInside([icon.outcome, tells, lineText(icon.says[0]), START_AGAIN_REOPEN].filter(Boolean).join(" "), icon);
-    } else if (tells) {
-      if (this.open) this.sayInside(withTold(inFull(icon), tells), icon);
-      else this.face.say(withTold(this.isSaid ? icon.name : inFull(icon), tells));
-    }
+    } else this.sayTells(icon, tells);
     if (this.open) this.drawPopover();
     if (withhold) this.face.focusPopover();
   }
@@ -129,12 +132,12 @@ export class SyncSaid {
     this.acting = true;
     // Emptied first, so that the same words are said again.
     this.face.sayInside("");
-    let [isDeclined, isDone] = [false, true];
+    let [isClosed, isDeclined, isDone] = [false, false, true];
     try {
       const isAgreed = pressed.replaces ? await this.face.ask(pressed.replaces) : false;
-      if (isAgreed === null) return;
-      isDeclined = !!pressed.replaces && !isAgreed;
-      if (!isDeclined) isDone = await act(pressed, isAgreed);
+      isClosed = isAgreed === null;
+      isDeclined = !!pressed.replaces && !isClosed && !isAgreed;
+      if (!isDeclined) isDone = !isClosed && (await act(pressed, !!isAgreed));
     } finally {
       this.acting = false;
     }
@@ -152,8 +155,9 @@ export class SyncSaid {
         const words = tells ? withTold(why || icon.name, tells) : why;
         if (words) this.face.say(words);
       }
-    }
-    if (!this.open) return;
+      // What it held back is said all the same.
+    } else this.sayTells(icon, this.tellsOnce(icon));
+    if (!this.open || isClosed) return;
     this.face.refocus();
   }
 
@@ -162,6 +166,13 @@ export class SyncSaid {
     if (!tells || this.told.has(tells.of)) return "";
     this.told.add(tells.of);
     return tells.words;
+  }
+
+  /** Say `tells`, if anything, with the icon's name. */
+  private sayTells(icon: SyncIcon, tells: string): void {
+    if (!tells) return;
+    if (this.open) this.sayInside(withTold(inFull(icon), tells), icon);
+    else this.face.say(withTold(this.isSaid ? icon.name : inFull(icon), tells));
   }
 
   private sayChange(icon: SyncIcon): void {
@@ -182,6 +193,7 @@ export class SyncSaid {
   private drawPopover(): void {
     const icon = this.shown;
     if (!icon) return;
+    this.toldHere = icon.tells?.of ?? this.toldHere;
     const isHeld = this.withheld && icon.action === "again";
     // Why it was refused first, as the warning may fill a small screen.
     const isWhy = (line: SaysLine) => lineText(line) === icon.outcome;

@@ -26,7 +26,7 @@ class World implements SyncHost {
   readonly called: Called = { ...NOTES, kinds: { no_author: { says: "Say who you are.", needsYou: true } } };
   readonly facts: Fact[] = [];
   shown = "one";
-  readonly copies: Record<string, { fetched: number; damaged: boolean }> = { one: { fetched: 1, damaged: false }, two: { fetched: 1, damaged: false } };
+  readonly copies: Record<string, { fetched: number; damaged: boolean; isGone?: boolean }> = { one: { fetched: 1, damaged: false }, two: { fetched: 1, damaged: false } };
   /** What a sync that the button asks for comes to; and a new time, each time. */
   next = came(null, true);
   private count = 1;
@@ -48,7 +48,7 @@ class World implements SyncHost {
   /** The server is asked, and it came to `sent`; then, before that is told, `meanwhile`. */
   async asked(of: string, sent: Sent, meanwhile = () => {}, pressed = false): Promise<Sent> {
     const copy = this.copies[of];
-    if (sent.fetched) [copy.fetched, copy.damaged] = [(this.count += 1), false];
+    if (sent.fetched) [copy.fetched, copy.damaged, copy.isGone] = [(this.count += 1), false, false];
     if (sent.not_sent?.kind === "damaged") copy.damaged = true;
     this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed, kept: sent.replaced?.kept });
     meanwhile();
@@ -57,7 +57,7 @@ class World implements SyncHost {
 
   /** Another window fetches the records shown, or puts a new copy in the place of theirs. */
   elsewhere(what: "fetched elsewhere" | "replaced"): void {
-    this.here.fetched = this.count += 1;
+    [this.here.fetched, this.here.isGone] = [(this.count += 1), false];
     if (what === "replaced") this.here.damaged = false;
     this.facts.push({ of: this.shown, what });
   }
@@ -69,7 +69,7 @@ class World implements SyncHost {
   }
 
   private drawn(): void {
-    this.facts.push({ of: this.shown, what: "drawn" });
+    if (!this.here.isGone) this.facts.push({ of: this.shown, what: "drawn" });
   }
 
   during(sent: Sent, meanwhile?: () => void, of = this.shown): Promise<void> {
@@ -88,7 +88,7 @@ class World implements SyncHost {
   changedElsewhere = async () => false;
   startAgain = async () => came(null, true);
   sync = () => this.asked(this.shown, this.next, undefined, true);
-  syncState = async (): Promise<SyncState> => (this.drawn(), { state: "synced", waiting: 0, in_question: 0, asks: 0, fetched: this.here.fetched, backed_up: this.here.fetched });
+  syncState = async (): Promise<SyncState> => (this.drawn(), { state: this.here.isGone ? "none" : "synced", waiting: 0, in_question: 0, asks: 0, fetched: this.here.fetched, backed_up: this.here.fetched });
   waiting = async (): Promise<Waiting> => ({ saves: [], at: "x", asks: 0, in_doubt: false, repository: true, damaged: false });
 
   // As the README has it: damaged still, or nothing is replaced.
@@ -118,9 +118,10 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "a sync finds the copy damaged": (world) => world.during(came("damaged", false)),
   "a sync finds the copy damaged, and another window replaces it before that is told": (world) => world.during(came("damaged", false), () => world.elsewhere("replaced")),
   "a sync replaces a damaged copy": (world) => world.during({ ...came("not_taken", true), replaced: { kept: false } }),
-  "the popover is closed": (world) => (world.facts.push({ of: world.shown, what: "closed" }), world.watch.popoverClosed(world.icon)),
+  "the popover is closed": (world) => (world.facts.push({ of: world.shown, what: "closed" }), world.watch.popoverClosed(world.icon?.tells?.of ?? null)),
+  "the copy is removed from the device": (world) => ((world.here.isGone = true), world.facts.push({ of: world.shown, what: "gone" }), world.watch.look()),
   "a sync is offline": (world) => world.during(came("unreachable", false)),
-  "the button is pressed, offline": async (world) => ((world.next = came("unreachable", false)), await world.watch.pressed()(world.icon!), (world.next = came(null, true))),
+  "the button is pressed, offline": async (world) => world.icon && ((world.next = came("unreachable", false)), await world.watch.pressed()(world.icon), (world.next = came(null, true))),
   "another window fetches": (world) => world.elsewhere("fetched elsewhere"),
   "another window replaces the copy": (world) => world.elsewhere("replaced"),
   "somebody signs in": (world) => world.hears(null),
@@ -139,7 +140,7 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "a sync of the other logbook, not shown yet, finds its copy damaged": (world) => world.during(came("damaged", false), undefined, other(world)),
   "a sync of the other logbook, shown before that is told, finds the sign-in ended": (world) =>
     world.during(came("sign_in_ended", false), () => ((world.shown = other(world)), void world.watch.otherRecords()), other(world)),
-  "Refresh asks": (world) => (world.question = world.icon!.replaces ? { icon: world.icon!, of: world.shown, agree: world.watch.pressed() } : world.question),
+  "Refresh asks": (world) => (world.question = world.icon?.replaces ? { icon: world.icon, of: world.shown, agree: world.watch.pressed() } : world.question),
   "that question is agreed to": (world) => world.question?.agree(world.question.icon, true),
 };
 
@@ -154,9 +155,10 @@ function standing({ facts, shown }: Pick<World, "facts" | "shown">) {
   const last = what("unreachable", "not_taken", "unanswered");
   const replaced = at((fact) => fact.kept !== undefined);
   // Told by the first popover closed since, and over with a sync after that.
+  const isGone = at(what("gone")) > replaced;
   const told = facts.findIndex((fact, n) => n > replaced && fact.of === shown && fact.what === "closed");
   return {
-    kept: replaced < 0 || (told >= 0 && at(fetched) > told) ? null : facts[replaced].kept!,
+    kept: replaced < 0 || isGone || (told >= 0 && at(fetched) > told) ? null : facts[replaced].kept!,
     ended: stands(what("sign_in_ended"), (fact) => fetched(fact) || what("signed in", "changed")(fact)),
     theirs: stands(theirs, fetched) ? facts[at(theirs)].what : null,
     damaged: stands(what("damaged"), fetched) ? "asked" : null,
@@ -178,6 +180,8 @@ function isPressed({ facts, shown }: World): boolean {
 }
 
 function check(world: World, names: string[]): void {
+  // With no copy, and nothing waiting, there is no icon.
+  if (world.here.isGone) return assert.equal(world.icon, null, names.join("; "));
   const [icon, should] = [world.icon!, standing(world)];
   const says = icon.says.map(lineText);
   const all = says.join(" ");
@@ -218,8 +222,10 @@ test("over every short run of what can come, the icon says what stands, no less 
     [runs, replaced] = [runs + 1, replaced + world.replaced.length];
   };
   for (const one of names) for (const two of names) for (const three of names) await run([one, two, three]);
+  // And once a copy that was removed is taken again.
+  for (const one of names) for (const two of names) await run([one, two, "the copy is removed from the device", "a sync gets through"]);
   // And whatever comes between the question and its answer.
   for (const one of names) for (const two of names) await run(["a sync finds the copy damaged", "Refresh asks", one, two, "that question is agreed to"]);
-  assert.equal(runs, names.length ** 3 + names.length ** 2);
+  assert.equal(runs, names.length ** 3 + 2 * names.length ** 2);
   assert.ok(replaced > 0 && replaced < names.length ** 2);
 });

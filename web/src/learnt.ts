@@ -30,7 +30,8 @@
 //   is of the copy that was here. It is for the person to be told of, asked or not,
 //   so nothing read or fetched shows it to be over by itself. Over once the popover
 //   that said it has closed, and a sync has fetched since; or another is replaced,
-//   which is then said in its place.
+//   which is then said in its place; or there is read to be no copy here, as once
+//   it was removed from the device, and the one kept with it.
 // - **Start again was refused**, as an earlier sync may still arrive. Over once a
 //   sync fetched.
 //
@@ -120,9 +121,9 @@ export class Learnt {
     else this.last = why;
   }
 
-  /** The popover that said this of a copy that was replaced has closed. */
+  /** The popover that said this of a copy that was replaced, if it was one of these, has closed. */
   toldOf(replaced: Replaced): void {
-    this.replacedTold = replaced;
+    if (replaced === this.replaced) this.replacedTold = replaced;
   }
 
   signInTaken(before: Known): void {
@@ -147,6 +148,7 @@ export class Learnt {
   /** The records were read, and are in the state `sync`, null where it can't be told. */
   noteRead(sync: SyncState | null): void {
     if (!sync) return;
+    if (sync.state === "none") this.replaced = null;
     if (this.changedAt && this.changedAt.fetched !== sync.fetched) this.changedAt = null;
     const at = JSON.stringify([sync.fetched, sync.backed_up]);
     this.lastAt ??= at;
