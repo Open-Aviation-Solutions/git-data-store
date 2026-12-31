@@ -512,28 +512,41 @@ copy, so no token. Nothing reads it, and nothing here gets anything out of it.
 Nothing else replaces one: `start_again`, `connect`, `disconnect`, `put`, `apply` and `send` move
 refs or files of the copy in place. **`is_whole` takes what it can't tell for damage**: another
 repository's copy is whole only where `waiting.json` names the address that it does, as an address cut
-short reads as another's. The history behind the last commit is not read for it.
+short reads as another's; and only where its branch is where the server's was last fetched, or behind
+(`shows_what_was_fetched`), as it may be all that holds a commit that no save waiting names. The history
+behind the last commit is not read for damage.
 
 - **The caller is told by `GitStore::take_replaced`**, once, by the `GitStore` that the call was made
   through: `Replaced { kept }`. It is no part of what a call answers, as no answer of theirs can gain it
   without breaking its callers, and a `replay_apart` that failed after it replaced the copy answers only
   an error. `keeps_damaged_copy` says whether one is kept, whoever replaced it, for an app closed before
   it told the person.
-- **One is kept at a time** (`Place::keep`). **The earlier stays while it holds a file or a directory that
-  the new copy doesn't, or may** (`repository::holds_more`), and the later is then removed, and told as not
-  kept. What only the earlier holds was lost to the copy with its first replacing, and the person was
-  told that it is kept; the later is of what was fetched since, whose saves are in `waiting.json` too.
-  Once the earlier has nothing more (its saves were sent, or it is a mere shell), the later takes its place.
-  Commits alone count for nothing: a save sent after a replace is another commit of the same files.
-- **It goes** then, or with `forget_copy`, which removes it before the copy; never with time, a sync or
-  `disconnect`, which keeps the records here too.
+- **The rule is at the top of `copies.rs`**: what counts as damaged, which one stays when there are two, and
+  what the caller is told. In a sentence: one damaged copy is kept, the first; it gives way to the next only
+  once the copy in use has each file in it too, or where it is another repository's. Change the rule there
+  first, and `kept_rule_tests.rs` with it, which says it a second time and holds the code to it over every
+  short run of what can happen, with each rename and removal failing or the app killed at it (about 8
+  seconds).
+- **Files alone count** (`repository::holds_more`). A save sent over another device's change leaves a commit
+  and directories here that no server gets, so counting those would have the earlier one stay for good. So a
+  save that only deletes or moves files counts for nothing; and one whose file was merged as it was replayed
+  counts still, as the file as it was here is nowhere else: the earlier one then stays until `forget_copy`.
+- **One that names another repository gives way**, or it would outrank this one's for as long as it was kept. One
+  whose address can't be read, or that has none, is taken for this repository's: its configuration is
+  likely what was damaged, and it may be all that holds a save.
+- **It goes** then, or with `forget_copy`; never with time, a sync or `disconnect`, which keeps the records here
+  too. `forget_copy` tries each removal, whatever became of the one before, and answers the first error; and
+  `waiting.json` goes only once the copy has.
+- **An application should leave `kept-damaged` and `replaced-damaged` out of its backups.** Together they take
+  as much room as the copy, for months, and Android backs up nothing at all of an app over 25 MB: the saves in
+  `waiting.json`, which its backup is for, would not be in it either.
 - **It is only renamed, so keeping it needs no room**, and no refresh fails for that. A new copy needs its
   own, as before: with none for it, the fetch fails (`Error::Disk`), and the damaged copy stays in place,
   as does one kept earlier. That one is not given up for the room.
-- **Stopped anywhere, neither is lost.** The damaged copy is set aside as `replaced-damaged`, a name that says
-  what to do with it, as nothing is written in it: with no copy in place it is put back, and with one it
-  is kept by the next use. The one to go is renamed to `replaced` before it is removed, so that one part
-  removed is never taken for the one kept (`a_kill_as_a_damaged_copy_is_replaced_loses_neither`).
+- **Stopped anywhere, neither is lost.** Which is kept is decided once, before anything is moved, and the name
+  that the damaged copy is set aside by says it, as nothing is written in it: `replaced-damaged` is to be kept,
+  and `replaced` to be removed. With no copy in place either is put back, and with one the next use does what the
+  name says, and decides nothing. So what was told stands, though a rename or a removal failed.
 - **Known, and left**: a copy replaced as another repository's, with damage only in its history, is
   removed; one brought here by an app killed before `waiting.json` was written, and replaced at once by
   another repository's, is kept for nothing; one of which every ref and object is gone reads as an

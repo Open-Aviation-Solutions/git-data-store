@@ -14,7 +14,7 @@ use std::{env, fs};
 use serde_json::{json, Value};
 
 use crate::testing::{fetched, git, keep, refresh, writes, Server, MAY_WRITE};
-use crate::{Error, Files, GitStore, Replay, Replayed, SyncState, SyncStateKind};
+use crate::{Error, Files, GitStore, Replaced, Replay, Replayed, SyncState, SyncStateKind};
 
 /// One of each variant. A new one stops this compiling until it is listed,
 /// and each listed is to be of the variant it is listed for.
@@ -266,15 +266,17 @@ fn the_page_package_reads_what_this_crate_spells() {
         })
         .map(|state| json!(state))
         .collect();
+    let replaced = [true, false].map(|kept| json!(Replaced { kept }));
     let kinds: Vec<&str> = every_error().iter().map(Error::kind).collect();
     let lines = |rows: Vec<Value>| {
         let rows: Vec<String> = rows.iter().map(Value::to_string).collect();
         rows.join(",\n    ")
     };
     let spelled = format!(
-        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"disagreements\": {},\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
+        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"replaced\": {},\n  \"disagreements\": {},\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
         json!(kinds),
         lines(states),
+        json!(replaced),
         json!(disagreements()),
         lines(over_a_damaged_copy())
     );

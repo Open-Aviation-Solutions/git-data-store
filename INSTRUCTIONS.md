@@ -396,10 +396,15 @@ page's release was tested with, so that cargo has one choice for each crate
   - **A damaged copy that is replaced is kept** (git-data-store#59), whole, in `kept-damaged` beside
     the new one, where it was removed. **New**: `GitStore::take_replaced`, which says after a call
     whether it replaced one, with `Replaced`; and `GitStore::keeps_damaged_copy`. One is kept at a
-    time, until `forget_copy`, or until another is replaced and it holds nothing more than the new
-    copy. It takes up to the room of a whole copy. No call answers otherwise than it did, and an
-    application that asks nothing still keeps it. An earlier version leaves it where it is, and its
-    `forget_copy` does not remove it.
+    time, until `forget_copy`, or until another is replaced and it holds no file that the new copy
+    doesn't, or is another repository's. **An application should leave `kept-damaged` and
+    `replaced-damaged`, both beside the copy, out of its backups**, as in Android's
+    `backup_rules.xml` and `data_extraction_rules.xml`: they take up to the room of a whole copy,
+    for months, and Android backs up nothing at all of an app over 25 MB, so that the saves in
+    `waiting.json` would not be backed up either. `forget_copy` now tries each removal, whatever
+    became of the one before, and drops the saves waiting only once the copy is gone. No call
+    answers otherwise than it did, and an application that asks nothing still keeps it. An earlier
+    version leaves it where it is, and its `forget_copy` does not remove it.
 
 ## Releasing
 

@@ -9,9 +9,36 @@
 //! that was whole when it was put there. These moves are not synced to the
 //! disk: a copy that a power cut damaged is fetched again (`GitStore::refresh`),
 //! and what was saved here and not sent is in the synced file beside it
-//! (`waiting.rs`) before a copy is replaced. A damaged one that is replaced is
-//! kept beside the new one (`Place::replace`, git-data-store#59). A copy started
-//! on the device, which has no server, is synced by `GitStore::start` itself.
+//! (`waiting.rs`) before a copy is replaced. A copy started on the device, which
+//! has no server, is synced by `GitStore::start` itself.
+//!
+//! # The rule for what is kept of a copy that is replaced (git-data-store#59)
+//!
+//! **One damaged copy is kept, the first; it gives way to the next only once the
+//! copy in use has each file in it too, or where it is another repository's.**
+//!
+//! - **What counts as damaged**: a copy that a fetch into it failed at, and any
+//!   other that is not known to be whole (`GitStore::is_whole`). What can't be
+//!   told is taken for damage. A whole copy that is replaced is removed: what it
+//!   held is on its server, or the person chose to have it replaced.
+//! - **Which stays, when there are two** (`earlier_stays`): the earlier, while it
+//!   holds a file, of any commit, that the new copy doesn't, or may; the later is
+//!   then removed. Otherwise the later, and the earlier is removed. An earlier
+//!   one whose address is another repository's than the new copy's is always the
+//!   one removed, or it would outrank every one of this repository's for good.
+//!   One with no address, or none that can be read, is taken for this
+//!   repository's: that is mostly what was damaged in it, and it may be all that
+//!   holds a save, or records that were only ever on this device.
+//! - Files count, and neither commits nor directories: a save sent over another
+//!   device's change is another commit, of other directories, with the same
+//!   files. So one that only deletes or moves files counts for nothing here.
+//! - **What the caller is told** (`replace`): whether the damaged one is kept, as
+//!   was decided once, before anything was moved. From then on its name says it,
+//!   and nothing decides again: `replaced-damaged` is to be kept (`put_by`), and
+//!   `replaced` to be removed.
+//! - `forget` removes it. Nothing else does.
+//!
+//! `kept_rule_tests.rs` holds this to a second statement of it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -19,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{fs, io};
 
-use crate::{repository, step};
+use crate::{disk_fails, repository, step};
 
 thread_local! {
     /// The places this thread holds (`Place::enter`), by their lock's
@@ -54,12 +81,13 @@ impl Drop for Held<'_> {
 pub(crate) struct Place {
     pub copy: PathBuf,
     pub apart: PathBuf,
-    /// Being replaced, and removed once the new one is in place.
+    /// Being replaced, and removed once the new one is in place: a whole one, or
+    /// a damaged one that gives way to the one kept.
     aside: PathBuf,
     /// Being replaced as it is damaged, and kept once the new one is in place.
     /// The name is all that says so, as nothing is written in the copy.
     damaged_aside: PathBuf,
-    /// The damaged copy that was replaced and is kept, one at a time (`keep`).
+    /// The damaged copy that was replaced and is kept, one at a time.
     kept: PathBuf,
     /// A pack being written, before it is put in the copy (`packing.rs`).
     pub packing: PathBuf,
@@ -130,112 +158,138 @@ impl Place {
     /// Every step is tried, whatever became of the one before. Where the disk
     /// won't say whether a copy is there, nothing is moved or removed.
     fn tidy(&self) -> io::Result<()> {
-        // First, as `keep` leaves one to be removed in `aside`.
+        // First, as `put_by` leaves one to be removed in `aside`.
         let damaged = (|| match (self.damaged_aside.try_exists()?, self.copy.try_exists()?) {
-            (true, true) => self.keep().map(drop),
-            (true, false) => fs::rename(&self.damaged_aside, &self.copy),
+            (true, true) => self.put_by(),
+            // With both here, the copy is the one in `aside`, set aside later:
+            // this one was told as kept, and is still to be put by.
+            (true, false) if self.aside.try_exists()? => Ok(()),
+            (true, false) => rename(&self.damaged_aside, &self.copy),
             (false, _) => Ok(()),
         })();
         let aside = (|| match (self.aside.try_exists()?, self.copy.try_exists()?) {
             (true, true) => remove(&self.aside),
-            (true, false) => fs::rename(&self.aside, &self.copy),
+            (true, false) => rename(&self.aside, &self.copy),
             (false, _) => Ok(()),
         })();
         let apart = remove(&self.apart).and(remove(&self.packing));
         let locks = clear_locks(&self.copy);
-        let waiting = match fs::remove_file(crate::waiting::beside(&self.waiting)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        let waiting = remove_file(&crate::waiting::beside(&self.waiting));
         damaged.and(aside).and(apart).and(locks).and(waiting)
     }
 
     /// Put the copy fetched apart in the place of the one here, if any. That
-    /// one is removed, or, where it is `damaged`, kept: answers whether it was,
-    /// and None where nothing damaged was replaced. Only renames keep it, which
-    /// need no room.
+    /// one is removed, or, where it is `damaged`, kept by the rule above: answers
+    /// whether it is, and None where nothing damaged was replaced. Only renames
+    /// keep it, which need no room.
     pub fn replace(&self, damaged: bool) -> io::Result<Option<bool>> {
         let had = self.copy.exists();
-        let aside = match damaged {
+        let damaged = had && damaged;
+        let keeps = damaged && !self.earlier_stays()?;
+        let aside = match keeps {
             true => &self.damaged_aside,
             false => &self.aside,
         };
         if had {
             remove(&self.aside)?;
-            // Never over a damaged one still there: a rename over it fails.
-            fs::rename(&self.copy, aside)?;
+            // Never over one told as kept and not yet put by: that fails.
+            rename(&self.copy, aside)?;
             step("replace: set aside");
         }
-        if let Err(error) = fs::rename(&self.apart, &self.copy) {
+        if let Err(error) = rename(&self.apart, &self.copy) {
             if had {
-                fs::rename(aside, &self.copy)?;
+                rename(aside, &self.copy)?;
             }
             return Err(error);
         }
         step("replace: renamed");
         // The new one is in place, whatever becomes of the old.
-        if had && damaged {
-            return Ok(Some(self.keep().unwrap_or_else(|error| {
-                log::warn!("could not put the damaged copy by; the next use will: {error}");
-                true
-            })));
+        let old = match keeps {
+            true => self.put_by(),
+            false => remove(&self.aside),
+        };
+        if let Err(error) = old {
+            log::warn!("could not clear up after a copy was replaced; the next use will: {error}");
         }
-        if let Err(error) = remove(&self.aside) {
-            log::warn!("could not remove the copy that was replaced: {error}");
-        }
-        Ok(None)
+        Ok(damaged.then_some(keeps))
     }
 
-    /// Keep the damaged copy that the new one, in place, was put in the place
-    /// of, and answer whether it is. One is kept at a time: an earlier one stays
-    /// while it holds anything that the new copy doesn't, or may
-    /// (`holds_more`), and the later one is then removed. The earlier is what
-    /// the person was told is kept, and what only the later held is mostly the
-    /// saves waiting, which are kept apart from both.
-    ///
-    /// The one to go is renamed before it is removed, so that one part removed
-    /// is never taken for the one kept.
-    fn keep(&self) -> io::Result<bool> {
+    /// Whether the damaged copy kept earlier stays, and the one about to be
+    /// replaced by the copy fetched apart is not kept: the rule above.
+    fn earlier_stays(&self) -> io::Result<bool> {
+        Ok(self.kept.try_exists()?
+            && !repository::is_of_another(&self.kept, &self.apart)
+            && repository::holds_more(&self.kept, &self.apart))
+    }
+
+    /// Put the damaged copy that is to be kept where it is kept, in the place of
+    /// an earlier one. That is renamed before it is removed, so that one part
+    /// removed is never taken for the one kept.
+    fn put_by(&self) -> io::Result<()> {
         remove(&self.aside)?;
-        let earlier_stays =
-            self.kept.try_exists()? && repository::holds_more(&self.kept, &self.copy);
-        if earlier_stays {
-            fs::rename(&self.damaged_aside, &self.aside)?;
-        } else {
-            if self.kept.try_exists()? {
-                fs::rename(&self.kept, &self.aside)?;
-                step("keep: earlier one set aside");
-            }
-            fs::rename(&self.damaged_aside, &self.kept)?;
+        if self.kept.try_exists()? {
+            rename(&self.kept, &self.aside)?;
+            step("keep: earlier one set aside");
         }
+        rename(&self.damaged_aside, &self.kept)?;
         step("keep: one to go");
-        if let Err(error) = remove(&self.aside) {
-            log::warn!("could not remove a damaged copy; the next use will: {error}");
-        }
-        Ok(!earlier_stays)
+        remove(&self.aside)
     }
 
-    /// Remove the copy, and the saves waiting in it first, so that none is
-    /// ever taken for one of the next copy's. The copy is renamed first, so
-    /// that one only part removed is never taken for the copy. The damaged one
-    /// kept goes before it, so that none is left once there is no copy.
+    /// Remove the copy, with the saves waiting in it, and the damaged one kept.
+    /// Each is tried, whatever became of the one before, and the first error is
+    /// answered. Stopped part-way, it is to be made again: the one kept may be
+    /// left in part.
     pub fn forget(&self) -> io::Result<()> {
-        match fs::remove_file(&self.waiting) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let kept = remove(&self.kept);
+        let [aside, damaged_aside] = [&self.aside, &self.damaged_aside].map(|one| {
+            remove(one).inspect_err(|_| {
+                // Left there with no copy, it would be put back as the copy.
+                let _ = rename(one, &self.kept);
+            })
+        });
+        let copy = remove(&self.apart).and_then(|()| self.forget_the_copy());
+        kept.and(aside).and(damaged_aside).and(copy)
+    }
+
+    /// The copy and the saves waiting in it go together, or neither does: they
+    /// are not dropped where the copy can't be, nor left to be taken for the
+    /// next copy's. (Killed between the two, or where the copy can't be put back
+    /// either, they are left, and the next `forget` drops them.) The copy is
+    /// renamed first, so that one only part removed is never taken for the copy.
+    fn forget_the_copy(&self) -> io::Result<()> {
+        let had = self.copy.try_exists()?;
+        if had {
+            rename(&self.copy, &self.apart)?;
         }
-        for other in [&self.aside, &self.damaged_aside, &self.kept, &self.apart] {
-            remove(other)?;
-        }
-        if self.copy.exists() {
-            fs::rename(&self.copy, &self.apart)?;
+        if let Err(error) = remove_file(&self.waiting) {
+            if had {
+                rename(&self.apart, &self.copy)?;
+            }
+            return Err(error);
         }
         remove(&self.apart)
     }
 }
 
+/// Rename a directory, whole or not at all.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    disk_fails(None)?;
+    fs::rename(from, to)
+}
+
+/// Remove a file, if it is there.
+fn remove_file(file: &Path) -> io::Result<()> {
+    disk_fails(None)?;
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Remove a directory and all under it, if it is there.
 pub(crate) fn remove(directory: &Path) -> io::Result<()> {
+    disk_fails(Some(directory))?;
     match fs::remove_dir_all(directory) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),

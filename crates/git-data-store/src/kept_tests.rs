@@ -13,8 +13,8 @@ use tempfile::{tempdir, TempDir};
 
 use crate::connect_tests::{empty, started};
 use crate::testing::{
-    feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, when_at, writes, Server,
-    MAY_WRITE,
+    disk_fails_next, feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, when_at,
+    writes, Server, MAY_WRITE,
 };
 use crate::{
     forget_copy, CopyHere, Error, Files, GitStore, Replaced, Replay, Replayed, SyncStateKind,
@@ -507,6 +507,138 @@ fn a_kill_as_a_damaged_copy_is_replaced_loses_neither() {
     }
 }
 
+/// A save sent over another device's change is another commit, of other
+/// directories, with the same files: the copy it was kept in then holds nothing
+/// more, and gives way to one that alone holds a save.
+#[test]
+fn one_whose_save_was_sent_over_another_devices_change_gives_way() {
+    let server = Server::start();
+    let (store, root) = prepared(&server, true);
+    let root = root.path();
+    Server::move_on(&server.repo());
+    assert_eq!(replaced_again(&store, root).1, KEPT);
+    store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
+    assert_eq!(store.waiting().unwrap().saves.len(), 0);
+
+    let only_here = writes(&[("only.json", "only here")]);
+    keep(&store, None, &only_here, "Only here", "only", None).unwrap();
+    remove(root, "waiting.json");
+    let (second, came) = replaced_again(&store, root);
+    assert_eq!(came, KEPT);
+    let kept = root.join("kept-damaged");
+    assert!(held(&kept) == second);
+    let file = git(&kept, &["show", "main:only.json"]);
+    assert_eq!(file, "only here");
+}
+
+/// One kept of another repository never outranks this one's, though its files
+/// are on no server of this one's. One whose address can't be read is taken for
+/// this one's.
+#[test]
+fn one_of_another_repository_gives_way_to_the_next() {
+    for unread in [false, true] {
+        let (server, other) = (Server::start(), Server::start());
+        let (store, root) = prepared(&server, true);
+        let root = root.path();
+        if unread {
+            fs::write(root.join("copy/config"), "[core").unwrap();
+        }
+        let (first, came) = replaced_again(&store, root);
+        assert_eq!(came, KEPT);
+        store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
+        // So that a file of it is on neither server.
+        fs::write(root.join("kept-damaged/objects/pack/pack-1.pack"), "").unwrap();
+
+        let there = self::store(root, &other.url());
+        refresh(&there).unwrap();
+        assert_eq!(there.take_replaced(), None);
+        let (second, came) = replaced_again(&there, root);
+        let kept = held(&root.join("kept-damaged"));
+        if unread {
+            assert_eq!(came, NOT_KEPT);
+            assert!(first.keys().all(|file| kept.contains_key(file)));
+        } else {
+            assert_eq!(came, KEPT);
+            assert!(kept == second);
+        }
+    }
+}
+
+/// Another repository's copy that is ahead of where that was last fetched, with
+/// nothing waiting that says so, may be all that holds those saves: it is kept.
+#[test]
+fn another_repositorys_copy_with_commits_that_no_save_names_is_kept() {
+    let (server, other) = (Server::start(), Server::start());
+    let (_, root) = prepared(&server, true);
+    let waiting = root.path().join("waiting.json");
+    // As it was before the save, from a backup.
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&waiting).unwrap()).unwrap();
+    record["saves"] = serde_json::json!([]);
+    fs::write(&waiting, record.to_string()).unwrap();
+    let before = held(&root.path().join("copy"));
+    let there = store(root.path(), &other.url());
+    refresh(&there).unwrap();
+    assert_eq!(there.take_replaced(), KEPT);
+    assert!(held(&root.path().join("kept-damaged")) == before);
+}
+
+/// Where the disk won't say whether the copy is noted as damaged, it is taken
+/// to be.
+#[test]
+fn a_note_that_cant_be_looked_up_is_damage() {
+    let (server, other) = (Server::start(), Server::start());
+    let (_, root) = prepared(&server, false);
+    // A link that leads to itself, which root can't look up either.
+    let note = root.path().join("copy").join(crate::DAMAGED);
+    std::os::unix::fs::symlink(&note, &note).unwrap();
+    let there = store(root.path(), &other.url());
+    refresh(&there).unwrap();
+    assert_eq!(there.take_replaced(), KEPT);
+}
+
+/// Told once, and so: whether the later one is kept is decided before anything
+/// is moved, and a removal that fails changes nothing of it.
+#[test]
+fn a_removal_that_fails_changes_nothing_of_what_is_told() {
+    let server = Server::start();
+    let (store, root) = prepared(&server, true);
+    let root = root.path();
+    let (first, _) = replaced_again(&store, root);
+    note(root);
+    when_at("replace: renamed", disk_fails_next);
+    refresh(&store).unwrap();
+    assert_eq!(store.take_replaced(), NOT_KEPT);
+    assert!(store.keeps_damaged_copy().unwrap());
+    assert!(held(&root.join("kept-damaged")) == first);
+    assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
+}
+
+/// With one kept that can't be removed, signing out takes the rest all the same,
+/// and answers why; and where the copy can't go, what waits in it stays too.
+#[test]
+fn forgetting_tries_each_and_never_parts_the_copy_from_what_waits() {
+    let server = Server::start();
+    // What is in the way of removing a directory is a file.
+    for (in_the_way, left) in [
+        ("kept-damaged", vec!["kept-damaged"]),
+        // Not put back as the copy, once there is none.
+        ("replaced", vec!["kept-damaged"]),
+        ("candidate", vec!["candidate", "copy", "waiting.json"]),
+    ] {
+        let (store, root) = prepared(&server, true);
+        fs::write(root.path().join(in_the_way), "").unwrap();
+        forget_copy(root.path()).unwrap_err();
+        assert_eq!(beside(root.path()), left);
+        if store.exists() {
+            assert_eq!(store.waiting().unwrap().saves.len(), 1);
+        }
+        fs::remove_file(root.path().join(left[0])).unwrap();
+        forget_copy(root.path()).unwrap();
+        assert!(beside(root.path()).is_empty());
+    }
+}
+
 /// Killed as the later one is removed, the earlier one is still what is kept.
 #[test]
 fn a_kill_as_a_later_one_is_removed_leaves_the_earlier() {
@@ -515,7 +647,7 @@ fn a_kill_as_a_later_one_is_removed_leaves_the_earlier() {
     let root = root.path();
     let (first, _) = replaced_again(&store, root);
     note(root);
-    stopped_at("keep: one to go", || refresh(&store));
+    stopped_at("replace: renamed", || refresh(&store));
     // Part removed, as a kill can leave it.
     fs::remove_file(root.join("replaced/HEAD")).unwrap();
     let store = self::store(root, &server.url());

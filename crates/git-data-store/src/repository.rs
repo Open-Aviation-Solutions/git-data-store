@@ -433,9 +433,10 @@ pub(crate) fn holds_nothing(directory: &Path) -> bool {
     stored(directory).is_ok_and(|ids| ids.is_empty())
 }
 
-/// Whether a copy holds a file or a directory of files, of any commit, that
-/// `other` doesn't, or it can't be told: what one that is removed would lose. A
-/// commit alone is none, as a save that waited is sent as another.
+/// Whether a copy holds a file, of any commit, that `other` doesn't, or it can't
+/// be told: what one that is removed would lose. Commits and directories alone
+/// are none, as a save sent over another's change is another commit, of other
+/// directories, with the same files.
 pub(crate) fn holds_more(directory: &Path, other: &Path) -> bool {
     let holds = || -> Result<bool> {
         let mut only_here = stored(directory)?;
@@ -445,10 +446,25 @@ pub(crate) fn holds_more(directory: &Path, other: &Path) -> bool {
             return Ok(false);
         }
         let here = Repository::open(directory)?;
-        let is_commit = |id: &ObjectId| matches!(here.has_commit(*id), Ok(true));
-        Ok(!only_here.iter().all(is_commit))
+        let mut data = Vec::new();
+        for id in only_here {
+            let found = here.objects.try_find(&id, &mut data)?;
+            if found.is_none_or(|found| found.kind == Kind::Blob) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
     holds().unwrap_or(true)
+}
+
+/// Whether a copy's address is known to be another repository's than `other`'s.
+pub(crate) fn is_of_another(directory: &Path, other: &Path) -> bool {
+    let address = |copy: &Path| Repository::open(copy).ok()?.address();
+    match (address(directory), address(other)) {
+        (Some(here), Some(there)) => !same_repository(&here, &there),
+        _ => false,
+    }
 }
 
 /// Whether a directory, or one in it, shows a file: an entry that can't be
