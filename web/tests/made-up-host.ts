@@ -7,6 +7,7 @@
 // crate answers as the crate does, for what the tests ask of it, and the host does
 // just what the README's steps say.
 
+import { LAST_FETCHED_NOT_KNOWN } from "../src/failures.ts";
 import type { Called, Failure, Replaced, Sent, SyncHost, SyncState, Waiting, Warned } from "../src/index.ts";
 
 export const NOTES: Called = { yours: "your notes", many: true };
@@ -18,9 +19,8 @@ export const DAY = 1765800000;
 /** What the crate does over a damaged copy, and what can be known of it beforehand: a row of `from-the-crate.json`, by the crate's own test. */
 export type Damage = { damage: string; state: SyncState["state"] | null; unread: string | null; waiting_unread: string | null; saves: number; commit_read: boolean; may_disconnect: string | null; replaced_by: string[] };
 
-/** The crate's reasons for a disagreement that a call of it goes by (`from-the-crate.json` has each whole). */
+/** How the crate's reason begins for a disagreement over a copy that can't be read (`from-the-crate.json` has it whole). */
 const CANT_BE_READ = "the copy here can't be read";
-const LAST_FETCHED_NOT_KNOWN = "where the server's branch was last fetched is not known";
 
 /** The crate, its calls by their names there: each answers, or throws, as the crate's own code does over a copy with these facts. */
 class MadeUpCrate {
@@ -32,6 +32,8 @@ class MadeUpCrate {
   /** What the copy here is. */
   here: "repository" | "none" | "started" = "repository";
   disagreement = "";
+  /** The disagreement there is still once a refresh has found where the server's branch is. */
+  behind = "";
   inDoubt = false;
   changed = false;
   /** The copy is damaged, as a save or a sync noted, though its state doesn't say so. */
@@ -46,7 +48,7 @@ class MadeUpCrate {
   unread: Failure | null = null;
   /** The copy is damaged as only a fetch comes upon. */
   metByFetch = false;
-  /** Why `start_again` fails, whatever the copy is, once where the server's branch is is known. */
+  /** Why `start_again_as_warned` fails, whatever the copy is. */
   startAgainFails = "";
   /** How often a new copy was put in the place of the one here. */
   replaced = 0;
@@ -94,7 +96,7 @@ class MadeUpCrate {
       Object.assign(this, { here: "repository", at: "made-up-commit", unread: null, damaged: false, metByFetch: false, saveDamaged: false, disagreement: "", row: null });
     }
     // It notes where the server's branch is, and nothing else of a disagreement.
-    if (this.disagreement === LAST_FETCHED_NOT_KNOWN) this.disagreement = "";
+    if (this.disagreement === LAST_FETCHED_NOT_KNOWN) this.disagreement = this.behind;
     if (!this.saves.length) this.backedUp = DAY + 86_400;
     this.changed = false;
   }
@@ -117,11 +119,16 @@ class MadeUpCrate {
     if (!this.saves.length) this.backedUp = DAY + 86_400;
   }
 
-  protected start_again(): void {
+  /** Whether it started again; false, with nothing changed, where that is not what was warned of. */
+  protected start_again_as_warned(saves: string[], at: string | null): boolean {
+    if (this.here !== "repository") return false;
+    if (this.damaged || this.row || this.disagreement.startsWith(CANT_BE_READ)) throw refusal("damaged");
+    if (!this.disagreement || JSON.stringify([saves, at]) !== JSON.stringify([this.saves_waiting(), this.at])) return false;
     if (this.inDoubt) throw refusal("in_doubt");
-    if (this.disagreement === LAST_FETCHED_NOT_KNOWN) throw refusal("other");
+    if (this.disagreement === LAST_FETCHED_NOT_KNOWN) throw refusal("disagreement");
     if (this.startAgainFails) throw refusal(this.startAgainFails);
     this.disagreement = "";
+    return true;
   }
 }
 
@@ -165,16 +172,7 @@ export class MadeUpHost extends MadeUpCrate implements SyncHost {
     this.calls.push("startAgain");
     const why = this.leftFor();
     if (why) return { not_sent: why, failed: null, fetched: false };
-    const isAsWarned = JSON.stringify([warned.saves, warned.at]) === JSON.stringify([this.saves_waiting(), this.commitOrNull()]);
-    if (this.sync_state().state !== "disagreement" || !isAsWarned) throw refusal("records_changed");
-    const refused = failureOf(() => this.start_again());
-    if (refused && refused.kind !== "other") throw refusal(refused.kind);
-    if (refused) {
-      // Once it may have fetched, nothing rejects: a copy that was replaced is to be told of.
-      const unfetched = failureOf(() => this.refresh());
-      const again = unfetched ?? failureOf(() => this.start_again());
-      if (again) return { not_sent: again, failed: null, fetched: !unfetched, replaced: this.take_replaced() };
-    }
+    if (!this.start_again_as_warned(warned.saves, warned.at)) throw refusal("records_changed");
     return this.fetchedAndSent();
   }
 

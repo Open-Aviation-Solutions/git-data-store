@@ -56,13 +56,16 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
 /** The crate's reason for a disagreement where the copy can't be read: Refresh is its way out, as for any copy that can't be. */
 export const COPY_UNREAD = "the copy here can't be read, so the saves waiting here can't be checked against it";
 
+/** The crate's reason where the server's branch is lost: only a sync finds it again, and the crate refuses to start again until one has. */
+export const LAST_FETCHED_NOT_KNOWN = "where the server's branch was last fetched is not known";
+
 /** Why the changes and the copy disagree, by the crate's reason (`SyncState`'s `why`), which is never shown itself; "" for one not known here. */
 export function disagreementWords(why: string, called: Called): string {
   const { yours, they, were } = calledIn(called);
   switch (why) {
     case "the copy does not show the saves waiting here as they were kept":
       return `Found on this device: its copy of ${yours} doesn’t show the changes waiting here as they were saved.`;
-    case "where the server's branch was last fetched is not known":
+    case LAST_FETCHED_NOT_KNOWN:
       return `Found on this device: it isn’t known how ${yours} ${were} when ${they} last synced.`;
     case "the copy shows commits that no save waiting here names":
       return `Found on this device: its copy of ${yours} has changes that are not among those waiting here.`;

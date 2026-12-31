@@ -1190,6 +1190,21 @@ what is shown since the server's ref, and hands back the saves the file names, b
 whose commits the server's ref has: they were sent, and are dropped. The intents of commits no
 save names are in no record, so they are not handed back.
 
+**An application calls `start_again_as_warned`** (git-data-store#114), with the ids of the saves and the
+commit that it warned the person of. Only the store holds its lock from the reading to the reset, so
+only it can tell that no other window saved in between. That they are not those is an answer,
+`StartedAgain::NotAsWarned`, and no `Error`: `MovedOn` would be read as "refresh and try again", which is
+just what may not be done unasked. Two of its refusals differ from `start_again`'s:
+
+- **Where the server's ref is lost**, it is `Error::Disagreement`, not `Other`, and it doesn't refresh by
+  itself: the person wasn't warned of what that would bring
+  ([decided 31 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/114), by
+  the architect in the owner's absence). A refresh notes the ref, and ends that disagreement: there is
+  then none, or the one behind it. So that reason is said before any other that holds too, or a page would
+  offer Start again where only a refresh helps.
+- **Over a copy noted as damaged** it is `Damaged`, where `start_again` goes ahead: the next refresh
+  replaces that copy, which the person is asked about first, and keeps it, so it is left whole.
+
 **A copy that can't be read** (a broken `HEAD`, or the commit its branch is at gone: damage,
 and not the system failing to read it, which is an error) still has
 the saves the file names: `waiting` answers them, with that the copy can't be read as the
