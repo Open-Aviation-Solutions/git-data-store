@@ -5,9 +5,11 @@
 // What is published, and at what version. Run once the package is built (`npm run check`).
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -58,8 +60,10 @@ const publishing = (workflow: string) => {
 };
 
 test("a job that can publish runs no code of an npm package", () => {
-  const [crate, ...others] = publishing("release.yml");
+  const [crate, ui, ...others] = publishing("release.yml");
   assert.equal(others.length, 0);
+  // Nor can either publish what the other does: each registry accepts only its own environment.
+  assert.deepEqual([crate, ui].map((job) => /^    environment: (.*)$/m.exec(job)?.[1]), ["release", "npm"]);
   assert.deepEqual(crate.match(/\bmake [\w-]+/g), ["make check-crate"]);
   assert.doesNotMatch(crate, /\bnpm\b|\bnpx\b|setup-node/);
   const run = execFileSync("make", ["--dry-run", "check-crate"], { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8" });
@@ -69,8 +73,31 @@ test("a job that can publish runs no code of an npm package", () => {
   assert.match(run, /git ls-files -z -- ':!web'/);
   for (const [line] of run.matchAll(/.*cargo test.*/g)) assert.match(line, /^CRATE_ALONE=1 /);
   // The package's takes what another job built, and nothing of the repository.
-  const ui = publishing("publish-ui.yml");
-  assert.equal(ui.length, 1);
-  assert.doesNotMatch(ui[0], /checkout|\bmake\b|npm (ci|install|run|test)|\bnpx\b/);
-  assert.match(ui[0], /npm publish [^\n]*\.tgz/);
+  assert.doesNotMatch(ui, /checkout|\bmake\b|npm (ci|install|run|test)|\bnpx\b/);
+  assert.match(ui, /npm publish [^\n]*\.tgz/);
+});
+
+test("a release publishes the package only where npm has it, and not at this version", () => {
+  const job = read("../.github/workflows/release.yml").split("\n  ui-version:\n")[1];
+  const step = /^        run: \|\n((?: {10}.*\n)+)/m.exec(job)![1].replace(/^ {10}/gm, "");
+  // npm, answering with a status and a body, or not at all.
+  const curl = 'curl() { echo asked >&2; [ -n "$STATUS" ] || return 6; while [ "$1" != -o ]; do shift; done; printf %s "$BODY" > "$2"; printf %s "$STATUS"; }\n';
+  const ran = (isPrivate: boolean, STATUS: string, BODY = "") => {
+    const at = mkdtempSync(join(tmpdir(), "release-"));
+    try {
+      mkdirSync(join(at, "web"));
+      writeFileSync(join(at, "web/package.json"), JSON.stringify({ name, version: "1.2.3", ...(isPrivate && { private: true }) }));
+      writeFileSync(join(at, "output"), "");
+      const { status, stderr } = spawnSync("bash", ["-e", "-c", curl + step], { cwd: at, encoding: "utf8", env: { PATH: process.env.PATH, RUNNER_TEMP: at, GITHUB_OUTPUT: join(at, "output"), STATUS, BODY } });
+      return [status === 0, readFileSync(join(at, "output"), "utf8"), stderr.includes("asked")];
+    } finally {
+      rmSync(at, { recursive: true });
+    }
+  };
+  const has = (version: string) => JSON.stringify({ versions: { [version]: {} } });
+  assert.deepEqual(ran(true, ""), [true, "", false], "private: npm is not even asked");
+  assert.deepEqual(ran(false, "404", '{"error":"Not found"}'), [true, "", true], "not on npm at all: the first is by hand");
+  assert.deepEqual(ran(false, "200", has("1.2.2")), [true, "missing=1.2.3\n", true], "there at an older version");
+  assert.deepEqual(ran(false, "200", has("1.2.3")), [true, "", true], "there at this version");
+  for (const [status, body] of [["503", ""], ["", ""], ["200", "<html>"]]) assert.deepEqual(ran(false, status, body), [false, "", true], `no answer: ${status} ${body}`);
 });

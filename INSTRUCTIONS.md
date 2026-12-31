@@ -419,11 +419,12 @@ page's release was tested with, so that cargo has one choice for each crate
 ## Releasing
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
-`Cargo.lock`, and, for a new minor version, in `web/` too. Merging it is the
-crate's release. It does not release the page's package: once that is published
-at all, start its workflow by hand after the crate is out, for each new minor
-version ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then an
-application that takes the new crate finds no package to match it.
+`Cargo.lock`, and, for a new minor version, in `web/` too: `make check` fails
+where the two differ in major or minor, so CI refuses that pull request. Merging it is the
+crate's release, and then the page's package's, by jobs of its own after the
+crate's, once the owner has published the package's first version by hand
+([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then nothing of it
+is published, and an application that takes the new crate finds no package to match it.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds
@@ -435,9 +436,10 @@ A run that failed part-way is finished by re-running its failed jobs: the
 publishing job asks crates.io again before publishing and skips a version
 already there, and the tagging job leaves a tag that already names the commit.
 
-Only `main` can release. The publishing job runs in the `release` environment,
+Only `main` can release. The crate's publishing job runs in the `release` environment,
 which GitHub allows only on `main`, and crates.io's trusted publisher accepts
-only that environment; `main` changes only through a pull request with CI
+only that environment, so the package's publishing job, which runs in the
+environment `npm`, can't publish the crate; `main` changes only through a pull request with CI
 passing.
 
 ### Setting it up
@@ -468,8 +470,8 @@ done, GitHub creates the `release` environment with no rule on it.
 `make help` lists the targets; `make check-crate` (lint with `cargo clippy
 --workspace --all-targets -- -D warnings`, format check, licence headers,
 tests; the lint and the tests once without the crate's features and once with
-them all) is what the Release workflow runs, as no code of an npm package is to
-run in a job that can publish. It leaves out what reads `web/` too (that the
+them all) is what the Release workflow runs before it publishes the crate, as no code of an npm package is to
+run in a job that can publish it. It leaves out what reads `web/` too (that the
 package's tests have what the crate spells, and its files' licence headers), so
 that no file there can hold up the crate's release. `make check`, which adds the page's package, is
 everything, and what CI runs, on a pull request that is not a draft: `make web-check`, then

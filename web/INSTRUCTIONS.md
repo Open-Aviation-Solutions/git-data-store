@@ -82,20 +82,59 @@ the two together, so a minor release of the crate raises `version` here too (`np
 <version> --no-git-tag-version`, in `web/`). A change to anything that one reads of the other is
 a minor release of both.
 
-**Nothing is published yet, and no merge publishes it.** The workflow
-(`.github/workflows/publish-ui.yml`) runs only when started by hand on `main`, and `"private":
-true` in `package.json` makes npm refuse even then. One job builds and checks the package, with
-no token to publish with; another publishes what that one built, and runs no other code. The first publication is the owner's, as
-npm takes a trusted publisher only for a package that exists:
+**The crate's release publishes it** (`.github/workflows/release.yml`, its `ui-` jobs): each push to
+`main` whose `version` here is not on npm yet, with the crate's minor release or for a patch of this
+package alone. So raising `version` in a pull request is all that a release of it takes. The crate goes
+first, and waits for nothing of the package's. One job builds and checks the package, with no token to publish
+with; another, in the environment `npm`, publishes what that one built, and runs no other code; a third
+tags the commit `git-data-store-ui-v<version>`. **A minor release of the crate is not finished until all
+are green**, or npm has no package for that crate. Where one failed, re-run the failed jobs.
 
-1. Take out `"private": true`, in a pull request.
-2. From `main`, once `make check` has passed, which builds what is published:
-   `npm publish --access public` in `web/`, signed in to
-   npm as a member of the organisation who may publish; then tag that commit
-   `git-data-store-ui-v<version>`.
-3. On npm, the package's Settings, Trusted Publisher: GitHub Actions, organisation
-   `Open-Aviation-Solutions`, repository `git-data-store`, workflow `publish-ui.yml`,
-   environment `release`.
+**Until the first version is on npm, no merge publishes anything.** While `package.json` says `"private":
+true`, the workflow doesn't even ask npm; and where npm has no such package, it only warns.
 
-After that, each version is published by starting the workflow on `main`, which tags it. **A minor
-release of the crate is not finished until that is done**, or npm has no package for that crate.
+### The first version, by hand
+
+Once, by a person who may publish for the npm organisation, as npm takes a trusted publisher only in
+the settings of a package that exists. One thing to do at a time, in this order:
+
+1. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it. The package
+   reads what the crate gained after 0.14.0 (git-data-store#59 and #114), so it can't be 0.14.0. You
+   will see that version on crates.io. If not, finish that release first.
+2. **Take `"private": true` out of `package.json`**, in a pull request with nothing else in it, and merge
+   it. That merge is the commit to publish. The Release run is green, with a warning that the package is
+   not on npm. Merge nothing else until step 8: a later commit is not the one that you checked.
+3. **Check out that commit**, in a clone with nothing changed in it: `git switch main && git pull`. `git status
+   --short` prints nothing, and `git log -1` shows the merge.
+4. **Run `make check`.** If it fails, stop: nothing is published, and the mend is a pull request.
+5. **Run `make web-browser-test-all`.** The same if it fails. It leaves in `dist/` what is published.
+6. **Look at what will be published:** `npm pack --dry-run`, in `web/`. It lists `LICENSE`, `README.md`,
+   `package.json` and `dist/`, and the version of step 1. If there is anything else, stop.
+7. **Publish it**, in `web/`: `npm login`, then `npm publish --access public`. npm asks for your second
+   factor, and ends with `+ @open-aviation-solutions/git-data-store-ui@<version>`. If it says:
+   - `EPRIVATE`: step 2 is not in this checkout.
+   - 403 or 404: that account may not publish for the organisation. An owner of it on npm can allow it.
+   - Anything else, or nothing: look with `npm view @open-aviation-solutions/git-data-store-ui version`
+     before trying again, as a version can be published only once.
+8. **Tag the commit:** `git tag git-data-store-ui-v<version>`, then `git push origin
+   git-data-store-ui-v<version>`. It starts no workflow. If the push is refused, that tag exists already: see what
+   it names before anything else.
+9. **Make the environment on GitHub:** the repository's Settings, Environments, New environment, named `npm`.
+   Under "Deployment branches" choose "Selected branches and tags", and add the branch `main` alone.
+   Before the next step, as without that rule a workflow on any branch could publish.
+   If `npm` is there already, GitHub made it with no rule: add the rule to it.
+10. **Have a patch ready to merge:** a pull request that raises only this package's patch (`npm version patch
+    --no-git-tag-version`, in `web/`), green and not merged. npm drops a trusted publisher that has published
+    nothing within 2 days, so the first release by the workflow follows at once, and shows that it works.
+11. **Add the trusted publisher on npm:** the package's Settings, Trusted Publisher, GitHub Actions.
+    Organisation `Open-Aviation-Solutions`, repository `git-data-store`, workflow `release.yml`,
+    environment `npm`, each spelt just so, as npm checks none of them. Tick that it may publish with `npm
+    publish`: without that it may only stage a version for approval.
+12. **Merge the pull request of step 10**, within those 2 days. The Release run's `ui-publish` and
+    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-publish` says that it can't
+    authenticate (`ENEEDAUTH`, 403 or 404), a field of step 11 is wrong or the 2 days are over: delete that trusted
+    publisher, add it again, and re-run the failed jobs.
+13. **Shut the other way in:** the package's Settings, Publishing access, "Require two-factor authentication and
+    disallow tokens". The workflow uses no token, and goes on working.
+
+Then say in this file that the first version is out, and take these steps away but for 9, 11 and 13.
