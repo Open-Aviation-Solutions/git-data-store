@@ -75,7 +75,10 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - run: make check
+      # The crate's checks alone: no code of an npm package runs in a job that
+      # can publish, and no file of `web/` can fail it. The page's package was
+      # checked on the pull request (CI).
+      - run: make check-crate
 
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth

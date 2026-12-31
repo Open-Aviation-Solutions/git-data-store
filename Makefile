@@ -18,7 +18,7 @@ ADDLICENSE_SHA256_macOS_arm64 := 0597305c619f7349748e830e38322dbe7d13cf86cf415b2
 ADDLICENSE_SHA256 := $(ADDLICENSE_SHA256_$(ADDLICENSE_PLATFORM))
 SHA256SUM := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
-.PHONY: help build test lint fmt fmt-check license-check check
+.PHONY: help build test lint fmt fmt-check license-check check-crate web-check web-spelling check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -33,8 +33,8 @@ build: ## Compile the crate, without its features and with them
 	cargo build --workspace --all-features
 
 test: ## Run the tests, without the features and with them
-	cargo test --workspace
-	cargo test --workspace --all-features
+	$(if $(CRATE_ALONE),CRATE_ALONE=1 )cargo test --workspace
+	$(if $(CRATE_ALONE),CRATE_ALONE=1 )cargo test --workspace --all-features
 
 lint: ## Lint with clippy, treating warnings as errors
 	cargo clippy --workspace --all-targets -- -D warnings
@@ -56,10 +56,30 @@ $(ADDLICENSE):
 	tar -xzf $(dir $(ADDLICENSE))$(ADDLICENSE_ARCHIVE) -C $(dir $(ADDLICENSE)) addlicense
 	rm $(dir $(ADDLICENSE))$(ADDLICENSE_ARCHIVE)
 
-# addlicense checks the tracked files of the types it knows (Rust, TOML, YAML)
+# addlicense checks the tracked files of the types it knows (Rust, TypeScript, TOML, YAML)
 # for a licence header, and passes over the rest (Cargo.lock, Markdown, LICENSE).
 # It does not recognise a Makefile, so it does not check this one.
 license-check: $(ADDLICENSE) ## Check that each source file carries a licence header
-	git ls-files -z | xargs -0 $(ADDLICENSE) -check -l mpl
+	git ls-files -z$(if $(CRATE_ALONE), -- ':!web') | xargs -0 $(ADDLICENSE) -check -l mpl
 
-check: lint fmt-check license-check test ## Run all checks: lint, format check, licence headers, tests
+# The page's package (`web/`), which needs Node 24. No script of a package it
+# installs is run. The stamp is written once all are there, so that an install
+# stopped part-way is made again.
+WEB_INSTALLED := web/node_modules/.installed
+
+$(WEB_INSTALLED): web/package.json web/package-lock.json
+	npm --prefix web ci --ignore-scripts --no-audit --no-fund
+	touch $@
+
+web-check: $(WEB_INSTALLED) ## Check the page's package: its types, its build, its tests
+	npm --prefix web run check
+
+web-spelling: ## Write how the crate spells what the page's package reads, for its tests
+	WRITE_FROM_THE_CRATE=1 cargo test -p git-data-store --lib page_tests
+
+# All that the job that can publish the crate runs (`release.yml`), so nothing of
+# npm's, and nothing that a file in `web/` can fail: `make check` holds the two together.
+check-crate: CRATE_ALONE := 1
+check-crate: lint fmt-check license-check test ## Check the crate alone: lint, format check, licence headers, tests
+
+check: lint fmt-check license-check test web-check ## Run all checks: the crate's, and the page's package's

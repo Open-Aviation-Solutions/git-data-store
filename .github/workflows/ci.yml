@@ -7,7 +7,7 @@ name: CI
 # Runs on a pull request only, and not while it is a draft, as pilot-logbook's
 # does: it runs when the pull request is opened, pushed to, reopened or marked
 # ready. Not on a push to `main`, which would repeat the pull request's run;
-# the Release workflow runs `make check` again before it publishes. The draft
+# the Release workflow runs the crate's checks again before it publishes. The draft
 # test is on the job, not the trigger, so that a skipped job reads as passed
 # for the required `check` status. A skipped draft run means no check ran.
 on:
@@ -33,5 +33,11 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - run: make check

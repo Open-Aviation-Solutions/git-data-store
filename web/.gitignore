@@ -1,0 +1,5 @@
+/node_modules
+/dist
+/test-results
+# Copied from the repository as the package is built, as npm packs no link.
+/LICENSE
