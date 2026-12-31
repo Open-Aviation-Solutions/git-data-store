@@ -398,73 +398,9 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
     addressed || packed || shows_a_file(&directory.join(SERVER_REFS))
 }
 
-/// The ids of all that a copy's storage holds, by its files' names and its
-/// packs' indexes, whether each can be read or not. An error where some can't
-/// be told, as of a pack whose index is gone.
-fn stored(directory: &Path) -> Result<Vec<ObjectId>> {
-    let untold = |error: &dyn std::fmt::Display| Error::Damaged(error.to_string());
-    let objects = directory.join("objects");
-    let mut ids = Vec::new();
-    if !objects.try_exists()? {
-        return Ok(ids);
-    }
-    for id in gix_odb::loose::Store::at(&objects, SHA1).iter() {
-        ids.push(id.map_err(|error| untold(&error))?);
-    }
-    let packs = objects.join("pack");
-    if packs.try_exists()? {
-        for file in fs::read_dir(packs)? {
-            let path = file?.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "pack")
-            {
-                let index = gix_pack::index::File::at(path.with_extension("idx"), SHA1)
-                    .map_err(|error| untold(&error))?;
-                ids.extend(index.iter().map(|entry| entry.oid));
-            }
-        }
-    }
-    Ok(ids)
-}
-
 /// Whether a copy's storage is known to hold nothing at all.
 pub(crate) fn holds_nothing(directory: &Path) -> bool {
-    stored(directory).is_ok_and(|ids| ids.is_empty())
-}
-
-/// Whether a copy holds a file, of any commit, that `other` doesn't, or it can't
-/// be told: what one that is removed would lose. Commits and directories alone
-/// are none, as a save sent over another's change is another commit, of other
-/// directories, with the same files.
-pub(crate) fn holds_more(directory: &Path, other: &Path) -> bool {
-    let holds = || -> Result<bool> {
-        let mut only_here = stored(directory)?;
-        let other = Repository::open(other)?;
-        only_here.retain(|id| !other.has(*id));
-        if only_here.is_empty() {
-            return Ok(false);
-        }
-        let here = Repository::open(directory)?;
-        let mut data = Vec::new();
-        for id in only_here {
-            let found = here.objects.try_find(&id, &mut data)?;
-            if found.is_none_or(|found| found.kind == Kind::Blob) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    holds().unwrap_or(true)
-}
-
-/// Whether a copy's address is known to be another repository's than `other`'s.
-pub(crate) fn is_of_another(directory: &Path, other: &Path) -> bool {
-    let address = |copy: &Path| Repository::open(copy).ok()?.address();
-    match (address(directory), address(other)) {
-        (Some(here), Some(there)) => !same_repository(&here, &there),
-        _ => false,
-    }
+    matches!(holds_a_file(&directory.join("objects")), Ok(false))
 }
 
 /// Whether a directory, or one in it, shows a file: an entry that can't be

@@ -65,7 +65,11 @@ export class SyncWatch {
     const mine: Promise<void> = (this.reading = readSync(this.host, last).then((read) => {
       if (this.reading !== mine) return;
       this.read = read;
-      if (records === this.records() && this.isShown(read)) this.learnt(records).noteRead(read.sync);
+      if (records === this.records() && this.isShown(read)) {
+        this.learnt(records).noteRead(read.sync);
+        // Of whichever were removed, as the page names none by then.
+        if (records === null && read.sync?.state === "none") for (const learnt of this.learntOf.values()) learnt.replaced = null;
+      }
       this.drawn();
     }));
     let seen;

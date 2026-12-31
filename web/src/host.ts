@@ -46,7 +46,7 @@ export type Unsent = { not_sent: Failure | null; failed: string | null };
  */
 export type Sent = Unsent & { fetched: boolean; replaced?: Replaced | null };
 
-/** The crate's `Replaced`: whether the damaged copy that was replaced is kept on this device, which it isn't where an earlier one is. */
+/** The crate's `Replaced`: whether the damaged copy that was replaced is kept on this device, as each is by the crate as it is now. */
 export type Replaced = { kept: boolean };
 
 /** What a person was told of before they start again: the ids of the saves waiting, and the commit the records are at, null where the copy can't say. */

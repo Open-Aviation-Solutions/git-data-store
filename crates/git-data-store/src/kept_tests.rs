@@ -13,8 +13,8 @@ use tempfile::{tempdir, TempDir};
 
 use crate::connect_tests::{empty, started};
 use crate::testing::{
-    disk_fails_next, feed_git, fetched, git, keep, refresh, snapshot, stopped_at, store, when_at,
-    writes, Server, MAY_WRITE,
+    feed_git, fetched, git, hold, keep, refresh, snapshot, stopped_at, store, when_at, writes,
+    Server, MAY_WRITE,
 };
 use crate::{
     forget_copy, CopyHere, Error, Files, GitStore, Replaced, Replay, Replayed, SyncStateKind,
@@ -201,7 +201,14 @@ fn beside(root: &Path) -> Vec<String> {
 }
 
 const KEPT: Option<Replaced> = Some(Replaced { kept: true });
-const NOT_KEPT: Option<Replaced> = Some(Replaced { kept: false });
+
+/// Where the damaged copy that is kept is: there is one.
+fn the_kept(root: &Path) -> PathBuf {
+    let kept = root.join("kept-damaged");
+    let names = beside(&kept);
+    assert_eq!(names.len(), 1, "{names:?}");
+    kept.join(&names[0])
+}
 
 fn accepted(store: &GitStore, over_started: bool) -> Result<(), Error> {
     let accept = |_: &Files| Ok::<_, Error>(());
@@ -262,7 +269,7 @@ fn a_damaged_copy_that_is_replaced_is_kept_whole() {
                     ["copy", "kept-damaged", "waiting.json"],
                     "{named}"
                 );
-                let mut after = held(&root.join("kept-damaged"));
+                let mut after = held(&the_kept(root));
                 if by_a_fetch {
                     after.retain(|path, _| before.contains_key(path));
                 }
@@ -340,7 +347,7 @@ fn a_damaged_copy_is_kept_whatever_it_is_replaced_for() {
         refresh(&there).unwrap();
         assert_eq!(there.commit().unwrap(), other.head());
         assert_eq!(there.take_replaced(), KEPT);
-        assert_eq!(held(&root.path().join("kept-damaged")), before);
+        assert_eq!(held(&the_kept(root.path())), before);
         git(&server.repo(), &["update-ref", "refs/heads/main", "main~2"]);
     }
     let root = tempdir().unwrap();
@@ -351,7 +358,7 @@ fn a_damaged_copy_is_kept_whatever_it_is_replaced_for() {
     assert_eq!(there.copy_here().unwrap(), CopyHere::Started);
     accepted(&there, true).unwrap();
     assert_eq!(there.take_replaced(), KEPT);
-    assert_eq!(held(&root.path().join("kept-damaged")), before);
+    assert_eq!(held(&the_kept(root.path())), before);
 }
 
 /// One that lost its branch is left while its repository has no commit, and the
@@ -372,7 +379,7 @@ fn a_copy_that_lost_its_branch_is_kept_once_its_repository_has_a_first_commit() 
     Server::move_on(&server.repo());
     refresh(&store).unwrap();
     assert_eq!(store.take_replaced(), KEPT);
-    assert_eq!(held(&root.path().join("kept-damaged")), copy);
+    assert_eq!(held(&the_kept(root.path())), copy);
     assert_eq!(store.waiting().unwrap().saves.len(), 1);
 }
 
@@ -410,7 +417,7 @@ fn a_replay_that_replaces_the_copy_in_a_fetch_of_its_own_says_so() {
         }
         assert_eq!(store.take_replaced(), KEPT);
         // It holds what the first round built.
-        let kept = root.path().join("kept-damaged");
+        let kept = the_kept(root.path());
         assert_eq!(git(&kept, &["log", "-1", "--format=%s", "main"]), "Kept");
         assert_eq!(store.waiting().unwrap().saves.len(), usize::from(fails));
     }
@@ -424,34 +431,77 @@ fn replaced_again(store: &GitStore, root: &Path) -> (BTreeMap<PathBuf, Vec<u8>>,
     (before, store.take_replaced())
 }
 
-/// The earlier one stays for as long as it holds something that the new copy
-/// doesn't, or may; and where it holds nothing more, the later one is kept.
+/// The latest takes the place of the one kept before it, whatever only that one
+/// held, and whichever repository's it was; and is told as kept.
 #[test]
-fn the_earlier_one_stays_while_only_it_holds_something() {
+fn the_latest_damaged_copy_takes_the_place_of_the_one_kept() {
+    let (server, other) = (Server::start(), Server::start());
+    let (store, root) = prepared(&server, true);
+    let root = root.path();
+    let (first, came) = replaced_again(&store, root);
+    assert_eq!((came, held(&the_kept(root)) == first), (KEPT, true));
+    // The first alone holds the save as it was made, and this one another.
+    let only_here = writes(&[("only.json", "only here")]);
+    keep(&store, None, &only_here, "Only here", "only", None).unwrap();
+    let (second, came) = replaced_again(&store, root);
+    assert_eq!((came, held(&the_kept(root)) == second), (KEPT, true));
+    let file = git(&the_kept(root), &["show", "main:only.json"]);
+    assert_eq!(file, "only here");
+    assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
+    assert_eq!(store.waiting().unwrap().saves.len(), 2);
+
+    // One that is whole takes no place.
+    let there = self::store(root, &other.url());
+    let whole = fetched(&server.url()).1;
+    fs::remove_dir_all(root.join("copy")).unwrap();
+    fs::rename(whole.path().join("copy"), root.join("copy")).unwrap();
+    fs::copy(whole.path().join("waiting.json"), root.join("waiting.json")).unwrap();
+    refresh(&there).unwrap();
+    assert_eq!(there.take_replaced(), None);
+    assert!(held(&the_kept(root)) == second);
+    let (third, came) = replaced_again(&there, root);
+    assert_eq!((came, held(&the_kept(root)) == third), (KEPT, true));
+}
+
+/// One kept that can't be moved or removed, as another program has a file of it
+/// open, refuses no refresh, and each later one is kept; it goes once it can.
+#[test]
+fn one_kept_that_cant_be_removed_is_in_the_way_of_nothing() {
     let server = Server::start();
     let (store, root) = prepared(&server, true);
     let root = root.path();
-    let kept = root.join("kept-damaged");
-    // Its save's file is on no server.
-    let (first, came) = replaced_again(&store, root);
-    assert_eq!((came, held(&kept) == first), (KEPT, true));
-    let (_, came) = replaced_again(&store, root);
-    assert_eq!((came, held(&kept) == first), (NOT_KEPT, true));
-    assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
-    // Sent, by a commit of its own, the server has all that the first holds.
-    store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
-    let last = held(&kept);
-    let (second, came) = replaced_again(&store, root);
-    assert_eq!((came, held(&kept) == second), (KEPT, true));
-    assert_ne!(second, last);
-    // A mere shell gives way too; one with a pack that nothing says the
-    // contents of may hold anything, and stays.
-    fs::remove_dir_all(kept.join("objects")).unwrap();
-    let (third, came) = replaced_again(&store, root);
-    assert_eq!((came, held(&kept) == third), (KEPT, true));
-    fs::write(kept.join("objects/pack/pack-1.pack"), "").unwrap();
-    assert_eq!(replaced_again(&store, root).1, NOT_KEPT);
-    assert!(kept.join("objects/pack/pack-1.pack").exists());
+    replaced_again(&store, root);
+    hold(Some(root.join("kept-damaged/1")));
+    for number in ["2", "3"] {
+        let (damaged, came) = replaced_again(&store, root);
+        assert_eq!(came, KEPT);
+        assert_eq!(beside(&root.join("kept-damaged")), ["1", number]);
+        assert!(held(&root.join("kept-damaged").join(number)) == damaged);
+        assert_eq!(store.waiting().unwrap().saves.len(), 1);
+    }
+    hold(None);
+    assert!(store.keeps_damaged_copy().unwrap());
+    assert_eq!(beside(&root.join("kept-damaged")), ["3"]);
+}
+
+/// Where the copy was set aside, and can be neither put back nor removed, signing
+/// out drops none of the saves waiting in it.
+#[test]
+fn forgetting_a_copy_set_aside_that_cant_be_removed_keeps_what_waits() {
+    let server = Server::start();
+    let (store, root) = prepared(&server, true);
+    for name in ["replaced", "replaced-damaged"] {
+        let aside = root.path().join(name);
+        fs::rename(root.path().join("copy"), &aside).unwrap();
+        hold(Some(aside));
+        forget_copy(root.path()).unwrap_err();
+        assert_eq!(beside(root.path()), [name, "waiting.json"]);
+        hold(None);
+        assert_eq!(store.waiting().unwrap().saves.len(), 1);
+        assert_eq!(beside(root.path()), ["copy", "waiting.json"]);
+    }
+    forget_copy(root.path()).unwrap();
+    assert!(beside(root.path()).is_empty());
 }
 
 /// Killed at each point between the renames, with a save waiting or none, and
@@ -463,15 +513,11 @@ fn a_kill_as_a_damaged_copy_is_replaced_loses_neither() {
     for point in [
         "replace: set aside",
         "replace: renamed",
-        "keep: earlier one set aside",
-        "keep: one to go",
+        "replace: put by",
         "replace: copy replaced",
     ] {
         for saves in [false, true] {
             for earlier in [false, true] {
-                if point.starts_with("keep: earlier") && !earlier {
-                    continue;
-                }
                 let named = format!("{point}, {saves}, {earlier}");
                 let server = Server::start();
                 let (store, root) = prepared(&server, false);
@@ -498,68 +544,11 @@ fn a_kill_as_a_damaged_copy_is_replaced_loses_neither() {
                 assert_eq!(store.waiting().unwrap().saves.len(), usize::from(saves));
                 refresh(&store).unwrap();
                 assert_eq!(store.take_replaced().is_some(), is_back, "{named}");
-                assert!(held(&root.join("kept-damaged")) == damaged, "{named}");
+                assert!(held(&the_kept(root)) == damaged, "{named}");
                 assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
                 store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
                 assert_eq!(store.commit().unwrap(), server.head(), "{named}");
             }
-        }
-    }
-}
-
-/// A save sent over another device's change is another commit, of other
-/// directories, with the same files: the copy it was kept in then holds nothing
-/// more, and gives way to one that alone holds a save.
-#[test]
-fn one_whose_save_was_sent_over_another_devices_change_gives_way() {
-    let server = Server::start();
-    let (store, root) = prepared(&server, true);
-    let root = root.path();
-    Server::move_on(&server.repo());
-    assert_eq!(replaced_again(&store, root).1, KEPT);
-    store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
-    assert_eq!(store.waiting().unwrap().saves.len(), 0);
-
-    let only_here = writes(&[("only.json", "only here")]);
-    keep(&store, None, &only_here, "Only here", "only", None).unwrap();
-    remove(root, "waiting.json");
-    let (second, came) = replaced_again(&store, root);
-    assert_eq!(came, KEPT);
-    let kept = root.join("kept-damaged");
-    assert!(held(&kept) == second);
-    let file = git(&kept, &["show", "main:only.json"]);
-    assert_eq!(file, "only here");
-}
-
-/// One kept of another repository never outranks this one's, though its files
-/// are on no server of this one's. One whose address can't be read is taken for
-/// this one's.
-#[test]
-fn one_of_another_repository_gives_way_to_the_next() {
-    for unread in [false, true] {
-        let (server, other) = (Server::start(), Server::start());
-        let (store, root) = prepared(&server, true);
-        let root = root.path();
-        if unread {
-            fs::write(root.join("copy/config"), "[core").unwrap();
-        }
-        let (first, came) = replaced_again(&store, root);
-        assert_eq!(came, KEPT);
-        store.replay_apart(MAY_WRITE, 1, &Kept).unwrap();
-        // So that a file of it is on neither server.
-        fs::write(root.join("kept-damaged/objects/pack/pack-1.pack"), "").unwrap();
-
-        let there = self::store(root, &other.url());
-        refresh(&there).unwrap();
-        assert_eq!(there.take_replaced(), None);
-        let (second, came) = replaced_again(&there, root);
-        let kept = held(&root.join("kept-damaged"));
-        if unread {
-            assert_eq!(came, NOT_KEPT);
-            assert!(first.keys().all(|file| kept.contains_key(file)));
-        } else {
-            assert_eq!(came, KEPT);
-            assert!(kept == second);
         }
     }
 }
@@ -580,7 +569,7 @@ fn another_repositorys_copy_with_commits_that_no_save_names_is_kept() {
     let there = store(root.path(), &other.url());
     refresh(&there).unwrap();
     assert_eq!(there.take_replaced(), KEPT);
-    assert!(held(&root.path().join("kept-damaged")) == before);
+    assert!(held(&the_kept(root.path())) == before);
 }
 
 /// Where the disk won't say whether the copy is noted as damaged, it is taken
@@ -597,23 +586,6 @@ fn a_note_that_cant_be_looked_up_is_damage() {
     assert_eq!(there.take_replaced(), KEPT);
 }
 
-/// Told once, and so: whether the later one is kept is decided before anything
-/// is moved, and a removal that fails changes nothing of it.
-#[test]
-fn a_removal_that_fails_changes_nothing_of_what_is_told() {
-    let server = Server::start();
-    let (store, root) = prepared(&server, true);
-    let root = root.path();
-    let (first, _) = replaced_again(&store, root);
-    note(root);
-    when_at("replace: renamed", disk_fails_next);
-    refresh(&store).unwrap();
-    assert_eq!(store.take_replaced(), NOT_KEPT);
-    assert!(store.keeps_damaged_copy().unwrap());
-    assert!(held(&root.join("kept-damaged")) == first);
-    assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
-}
-
 /// With one kept that can't be removed, signing out takes the rest all the same,
 /// and answers why; and where the copy can't go, what waits in it stays too.
 #[test]
@@ -622,8 +594,8 @@ fn forgetting_tries_each_and_never_parts_the_copy_from_what_waits() {
     // What is in the way of removing a directory is a file.
     for (in_the_way, left) in [
         ("kept-damaged", vec!["kept-damaged"]),
-        // Not put back as the copy, once there is none.
-        ("replaced", vec!["kept-damaged"]),
+        // Left with no copy, it would be put back as that.
+        ("replaced", vec!["copy", "replaced", "waiting.json"]),
         ("candidate", vec!["candidate", "copy", "waiting.json"]),
     ] {
         let (store, root) = prepared(&server, true);
@@ -633,27 +605,10 @@ fn forgetting_tries_each_and_never_parts_the_copy_from_what_waits() {
         if store.exists() {
             assert_eq!(store.waiting().unwrap().saves.len(), 1);
         }
-        fs::remove_file(root.path().join(left[0])).unwrap();
+        fs::remove_file(root.path().join(in_the_way)).unwrap();
         forget_copy(root.path()).unwrap();
         assert!(beside(root.path()).is_empty());
     }
-}
-
-/// Killed as the later one is removed, the earlier one is still what is kept.
-#[test]
-fn a_kill_as_a_later_one_is_removed_leaves_the_earlier() {
-    let server = Server::start();
-    let (store, root) = prepared(&server, true);
-    let root = root.path();
-    let (first, _) = replaced_again(&store, root);
-    note(root);
-    stopped_at("replace: renamed", || refresh(&store));
-    // Part removed, as a kill can leave it.
-    fs::remove_file(root.join("replaced/HEAD")).unwrap();
-    let store = self::store(root, &server.url());
-    assert_eq!(store.commit().unwrap(), server.head());
-    assert!(held(&root.join("kept-damaged")) == first);
-    assert_eq!(beside(root), ["copy", "kept-damaged", "waiting.json"]);
 }
 
 /// Where the new copy can't be put in place, or the damaged one can't be put
@@ -673,14 +628,13 @@ fn a_replace_that_fails_loses_neither() {
     refresh(&store).unwrap_err();
     assert_eq!(held(&root.join("copy")), before);
     assert_eq!(store.take_replaced(), None);
-    // What is in the way of removing one is a file.
-    let aside = root.join("replaced");
-    when_at("replace: renamed", move || fs::write(aside, "").unwrap());
+    let aside = root.join("replaced-damaged");
+    when_at("replace: renamed", move || hold(Some(aside)));
     refresh(&store).unwrap();
     assert_eq!(store.take_replaced(), KEPT);
     assert_eq!(held(&root.join("replaced-damaged")), before);
     assert!(store.keeps_damaged_copy().unwrap());
-    fs::remove_file(root.join("replaced")).unwrap();
+    hold(None);
     assert!(store.exists());
-    assert_eq!(held(&root.join("kept-damaged")), before);
+    assert_eq!(held(&the_kept(root)), before);
 }

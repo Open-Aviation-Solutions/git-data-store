@@ -3,392 +3,265 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The rule for what is kept of a copy that is replaced (`copies.rs`), held to a
-//! second statement of it: over every short run of what can happen, with each
-//! rename and removal failing, or the app killed at it, nothing that only one
-//! copy held is gone but as the rule says, and what was told is so.
+//! second statement of it, over every short run of calls, with each rename and
+//! removal failing, or the app killed at it, and with one directory held for good:
 //!
-//! The copies are made up, of a few objects each, and there is no server: what
-//! it holds is a set of files.
+//! - **Two copies are never lost, but to a sign-out: the one in use, and of all
+//!   the damaged ones that another took the place of, the last.** Each is whole.
+//! - Any other goes, and is only ever here while something is in the way of that.
+//! - A replacing is told as made just where it was, and one directory that is
+//!   held refuses it only where it is in the way today: the copy, the one fetched,
+//!   or one still being replaced. Never one that is kept.
+//! - The saves waiting are never dropped while the copy they wait in is here.
+//!
+//! The copies are made up: each is a number.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
-use gix_object::Kind;
 use tempfile::{tempdir, TempDir};
 
 use crate::copies::Place;
-use crate::repository::Repository;
-use crate::testing::{on_a_disk, Disk};
-
-type Files = BTreeSet<u32>;
-
-/// A copy that was made, by its number, which is in it (`number`).
-#[derive(Clone, Debug)]
-struct Made {
-    of: usize,
-    /// Its configuration says whose it is.
-    has_address: bool,
-    files: Files,
-}
-
-struct World {
-    root: TempDir,
-    place: Rc<Place>,
-    /// Each copy ever made, and how many files.
-    made: Vec<Made>,
-    count: u32,
-    /// The files on each of two repositories' servers.
-    servers: [Files; 2],
-    /// What is to be here, as the calls told it: the copy, and the one kept.
-    copy: Option<usize>,
-    kept: Option<usize>,
-}
-
-/// What a call came to.
-#[derive(Debug)]
-enum Came {
-    Told(Option<bool>),
-    Failed,
-    /// On a disk on which each rename and removal went on failing.
-    FailedForGood,
-    Killed,
-}
+use crate::testing::{hold, on_a_disk, Disk};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Call {
-    /// A new copy takes the place of the one here: damaged, or not; of the same
-    /// repository, or of the other.
-    Replace {
-        damaged: bool,
-        other: bool,
-    },
+    /// Another copy takes the place of the one here, which is damaged or not; or
+    /// is the first.
+    Replace { damaged: bool },
     /// The next use, which clears up.
     Use,
+    /// Signing out.
     Forget,
 }
 
-const CALLS: [Call; 5] = [
-    Call::Replace {
-        damaged: true,
-        other: false,
-    },
-    Call::Replace {
-        damaged: true,
-        other: true,
-    },
-    Call::Replace {
-        damaged: false,
-        other: true,
-    },
-    Call::Use,
-    Call::Forget,
-];
+const DAMAGED: Call = Call::Replace { damaged: true };
+const WHOLE: Call = Call::Replace { damaged: false };
+const CALLS: [Call; 4] = [DAMAGED, WHOLE, Call::Use, Call::Forget];
 
-const DAMAGED: Call = CALLS[0];
-
-#[derive(Clone, Copy, Debug)]
-enum Event {
-    Saved,
-    /// By commits of its own, as over another device's change.
-    Sent,
-    AddressLost,
-    Called(Call),
+/// What a call came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Came {
+    Done,
+    Failed,
+    Killed,
 }
 
-const EVENTS: [Event; 6] = [
-    Event::Saved,
-    Event::Sent,
-    Event::AddressLost,
-    Event::Called(CALLS[0]),
-    Event::Called(CALLS[1]),
-    Event::Called(CALLS[2]),
+/// Every directory that one can hold, but `packing`.
+const HELD: [&str; 6] = [
+    "copy",
+    "candidate",
+    "replaced",
+    "replaced-damaged",
+    "kept-damaged/1",
+    "kept-damaged/2",
 ];
 
-type Stored = (PathBuf, Vec<u8>);
-
-thread_local! {
-    /// What each object written is in git's storage: its path there, and bytes.
-    static STORED: RefCell<BTreeMap<(Kind, u32), Stored>> = RefCell::default();
+struct World {
+    root: TempDir,
+    place: Place,
+    /// How many copies were made: each has the next number.
+    made: u32,
+    /// The copy in use, and the last damaged one that another took the place of.
+    in_use: Option<u32>,
+    last: Option<u32>,
+    /// Those that a sign-out didn't get to the end of removing.
+    in_part: BTreeSet<u32>,
+    held: Option<&'static str>,
 }
 
-/// Put an object of one number in a copy's storage: written once, as that is
-/// most of what this takes, and copied after that.
-fn write(copy: &Path, kind: Kind, number: u32) {
-    STORED.with(|stored| {
-        let mut stored = stored.borrow_mut();
-        let (path, bytes) = stored.entry((kind, number)).or_insert_with(|| {
-            let repo = Repository::open(copy).unwrap();
-            let id = repo.write(kind, &number.to_le_bytes()).unwrap();
-            let path = repo.loose().object_path(&id);
-            let bytes = fs::read(&path).unwrap();
-            (path.strip_prefix(copy).unwrap().to_path_buf(), bytes)
-        });
-        let path = copy.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if !path.exists() {
-            fs::write(path, bytes).unwrap();
-        }
-    });
+/// A copy found on the disk.
+#[derive(Debug)]
+struct Found {
+    at: String,
+    number: u32,
+    is_whole: bool,
 }
 
 impl World {
-    fn new() -> World {
+    /// With a copy in use, after these calls.
+    fn after(calls: &[Call]) -> World {
         let root = tempdir().unwrap();
         let mut world = World {
-            place: Rc::new(Place::new(root.path())),
+            place: Place::new(root.path()),
             root,
-            made: Vec::new(),
-            count: 1,
-            servers: [Files::from([0]), Files::from([1])],
-            copy: None,
-            kept: None,
+            made: 0,
+            in_use: None,
+            last: None,
+            in_part: BTreeSet::new(),
+            held: None,
         };
-        world.fetch(0);
-        world.place.replace(false).unwrap();
-        fs::write(&world.place.waiting, "").unwrap();
-        world.copy = Some(0);
+        for call in [WHOLE].iter().chain(calls) {
+            let came = world.make(*call);
+            assert_eq!(came, Came::Done);
+            world.check(*call, came, &format!("{calls:?}"));
+        }
         world
     }
 
-    /// Fetch a repository's copy apart: its files, and a commit and a directory
-    /// that no other copy has.
-    fn fetch(&mut self, of: usize) {
-        let url = format!("https://made-up.invalid/{of}.git");
-        let apart = &self.place.apart;
-        Repository::init(apart, Some(&url)).unwrap();
-        let files = self.servers[of].clone();
-        for file in &files {
-            write(apart, Kind::Blob, *file);
-        }
-        let number = self.made.len();
-        for kind in [Kind::Commit, Kind::Tree] {
-            write(apart, kind, number as u32);
-        }
-        fs::write(apart.join("number"), number.to_string()).unwrap();
-        self.made.push(Made {
-            of,
-            has_address: true,
-            files,
-        });
-    }
-
-    fn here(&self) -> &Made {
-        &self.made[self.copy.unwrap()]
-    }
-
-    /// All that the rule can go by: of the copy here and the one kept, whether it
-    /// says whose it is, and whether that is the same; and which of these two, and
-    /// of the servers, hold some file together that the others don't.
-    fn state(&self) -> (Vec<(bool, bool)>, BTreeSet<Vec<bool>>) {
-        let of = self.here().of;
-        let copies = || [self.copy, self.kept].into_iter().flatten();
-        let whose = copies().map(|copy| &self.made[copy]);
-        let whose = whose.map(|made| (made.has_address, made.of == of));
-        let files = 0..=self.count;
-        let held = files.map(|file| {
-            let copies = copies().map(|copy| &self.made[copy].files);
-            let servers = [&self.servers[of], &self.servers[1 - of]];
-            let held = copies.chain(servers).map(|held| held.contains(&file));
-            held.collect()
-        });
-        (whose.collect(), held.collect())
-    }
-
-    fn happens(&mut self, event: Event) {
-        let copy = self.copy.unwrap();
-        match event {
-            Event::Saved => {
-                self.count += 1;
-                write(&self.place.copy, Kind::Blob, self.count);
-                self.made[copy].files.insert(self.count);
-            }
-            Event::Sent => {
-                let Made { of, files, .. } = self.here().clone();
-                self.servers[of].extend(files);
-            }
-            Event::AddressLost => {
-                fs::write(self.place.copy.join("config"), "").unwrap();
-                self.made[copy].has_address = false;
-            }
-            Event::Called(call) => {
-                let came = self.make(call);
-                self.check(call, came, &format!("{event:?}"));
-            }
-        }
+    fn holds(&mut self, held: Option<&'static str>) {
+        self.held = held;
+        hold(held.map(|held| self.root.path().join(held)));
     }
 
     fn make(&mut self, call: Call) -> Came {
-        let place = self.place.clone();
-        let answer = match call {
-            Call::Replace { damaged, other } => {
-                let of = self.here().of;
-                let _held = place.enter();
+        let _held = self.place.enter();
+        let done = match call {
+            Call::Replace { damaged } => {
                 // As each call that fetches does first (`what_is_here`).
-                if place.set_aside().unwrap() {
+                if self.place.set_aside().unwrap() {
                     return Came::Failed;
                 }
-                self.fetch(if other { 1 - of } else { of });
-                self.place.replace(damaged)
+                self.made += 1;
+                fs::create_dir_all(&self.place.apart).unwrap();
+                for file in ["HEAD", "number"] {
+                    fs::write(self.place.apart.join(file), self.made.to_string()).unwrap();
+                }
+                fs::write(&self.place.waiting, "").unwrap();
+                let told = self.place.replace(damaged);
+                if let Ok(told) = told {
+                    assert_eq!(told, damaged && self.in_use.is_some());
+                }
+                told.is_ok()
             }
-            Call::Use => {
-                drop(self.place.enter());
-                Ok(None)
-            }
-            Call::Forget => {
-                let _held = place.enter();
-                self.place.forget().map(|()| None)
-            }
+            Call::Use => true,
+            Call::Forget => self.place.forget().is_ok(),
         };
-        answer.map_or(Came::Failed, Came::Told)
+        match done {
+            true => Came::Done,
+            false => Came::Failed,
+        }
     }
 
     /// The same, on a disk that does this after so many renames and removals:
     /// and whether it came to that.
     fn make_on(&mut self, call: Call, does: Disk, after: usize) -> (Came, bool) {
         let (came, reached) = on_a_disk(does, after, || self.make(call));
-        let came = match came {
-            Some(Came::Failed) if does == Disk::FailsFromThen => Came::FailedForGood,
-            came => came.unwrap_or(Came::Killed),
-        };
-        (came, reached)
+        (came.unwrap_or(Came::Killed), reached)
     }
 
-    /// The rule, said again: whether the copy here is kept, once the last one
-    /// made takes its place.
-    fn is_kept(&self) -> bool {
-        let new = self.made.last().unwrap();
-        self.kept.is_none_or(|earlier| {
-            let earlier = &self.made[earlier];
-            let is_anothers = earlier.has_address && earlier.of != new.of;
-            is_anothers || earlier.files.is_subset(&new.files)
-        })
-    }
-
-    /// That what is here is what the call told, or where it failed or was
-    /// killed, what may be; and so that nothing is lost but by the rule.
-    fn check(&mut self, call: Call, came: Came, named: &str) {
-        let (before, kept_before) = (self.copy, self.kept);
-        // What is told is told before anything is cleared up.
-        if let (Call::Replace { damaged, .. }, Came::Told(told)) = (call, &came) {
-            assert_eq!(*told, damaged.then(|| self.is_kept()), "{named}");
-        }
-        drop(self.place.enter());
-        let there = self.there(call == Call::Forget, named);
-        let is_waiting = self.place.waiting.exists();
-        let [copy, kept] = ["copy", "kept-damaged"].map(|name| there.get(name).copied());
-        assert_eq!(there.len(), copy.iter().len() + kept.iter().len());
-
+    /// The copy in use and the last damaged one, once this call is done.
+    fn once_done(&self, call: Call) -> (Option<u32>, Option<u32>) {
         match call {
-            Call::Forget => {
-                assert!(copy.is_none() || copy == before, "{named}");
-                match came {
-                    Came::Told(_) => assert!(there.is_empty() && !is_waiting, "{named}"),
-                    Came::Failed => assert_eq!(copy.is_some(), is_waiting, "{named}"),
-                    // What waits is never dropped while the copy is here.
-                    _ => assert!(copy.is_none() || is_waiting, "{named}"),
-                }
-                self.copy = copy;
-                self.kept = kept;
-                return;
+            Call::Replace { damaged } => {
+                let last = self.in_use.filter(|_| damaged).or(self.last);
+                (Some(self.made), last)
             }
-            Call::Use => assert_eq!((copy, kept), (before, kept_before), "{named}"),
-            Call::Replace { damaged, .. } => {
-                let new = Some(self.made.len() - 1);
-                let done = match damaged && self.is_kept() {
-                    true => (new, before),
-                    false => (new, kept_before),
+            Call::Use => (self.in_use, self.last),
+            Call::Forget => (None, None),
+        }
+    }
+
+    fn found(&self) -> Vec<Found> {
+        let mut found = Vec::new();
+        let mut look = vec![self.root.path().to_path_buf()];
+        while let Some(directory) = look.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.join("number").exists() {
+                    let number = fs::read_to_string(path.join("number")).unwrap();
+                    let at = path.strip_prefix(self.root.path()).unwrap();
+                    found.push(Found {
+                        at: at.to_str().unwrap().to_string(),
+                        number: number.parse().unwrap(),
+                        is_whole: path.join("HEAD").exists(),
+                    });
+                } else if path.is_dir() {
+                    look.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// That what is here is by the rule, whatever the call came to, once the next
+    /// use has cleared up; and note what is here.
+    fn check(&mut self, call: Call, came: Came, named: &str) {
+        drop(self.place.enter());
+        let found = self.found();
+        let named = format!("{named}: {came:?}, {found:?}");
+        let (undone, done) = ((self.in_use, self.last), self.once_done(call));
+        let is_here = |number: Option<u32>| {
+            number.is_none_or(|number| {
+                let is_it = |one: &Found| {
+                    let is_whole = one.is_whole || self.in_part.contains(&number);
+                    one.number == number && is_whole && one.at != "candidate"
                 };
-                let undone = (before, kept_before);
-                let is = (copy, kept);
-                match came {
-                    Came::Told(_) => assert_eq!(is, done, "{named}"),
-                    Came::Failed | Came::FailedForGood => assert_eq!(is, undone, "{named}"),
-                    Came::Killed => assert!(is == done || is == undone, "{named}: {is:?}"),
-                }
-                self.loses_nothing_else(damaged, is, undone, named);
+                found.iter().any(is_it)
+            })
+        };
+        let in_its_place = found.iter().find(|one| one.at == "copy");
+        let is_waiting = self.place.waiting.exists();
+
+        if call == Call::Forget {
+            // Each is gone, or was here before.
+            let copy = in_its_place.map(|one| one.number);
+            let copy = copy.or(undone.0.filter(|_| self.place.set_aside().unwrap()));
+            assert!(copy.is_none() || copy == undone.0, "{named}");
+            assert!(is_here(copy), "{named}");
+            assert!(copy.is_none() || is_waiting, "{named}");
+            let kept = found.iter().filter(|one| Some(one.number) != copy);
+            let kept = kept.filter(|one| one.at.contains("damaged"));
+            let kept: Vec<u32> = kept.map(|one| one.number).collect();
+            if came == Came::Done {
+                assert!(found.is_empty() && !is_waiting, "{named}");
+                assert!(!self.place.keeps_one().unwrap(), "{named}");
             }
+            (self.in_use, self.last) = (copy, kept.iter().max().copied());
+            self.in_part.extend(kept);
+            return;
         }
-        assert!(is_waiting, "{named}");
-        (self.copy, self.kept) = (copy, kept);
+
+        let is = match came {
+            Came::Done => done,
+            Came::Failed => undone,
+            // One or the other: done, if the copy in use is another.
+            Came::Killed => match in_its_place.map(|one| one.number) {
+                now if now != undone.0 && now == done.0 => done,
+                _ => undone,
+            },
+        };
+        assert!(is_here(is.0) && is_here(is.1), "{named}");
+        match in_its_place {
+            Some(one) => assert_eq!(Some(one.number), is.0, "{named}"),
+            // Said not to be there, where it can't be put back.
+            None => assert_eq!(self.place.set_aside().unwrap(), is.0.is_some(), "{named}"),
+        }
+        assert!(is.0.is_none() || is_waiting, "{named}");
+        assert!(is.1.is_none() || self.place.keeps_one().unwrap(), "{named}");
+        if self.held.is_none() {
+            let here = found.iter().map(|one| one.number).collect::<Vec<_>>();
+            let both = [is.0, is.1].into_iter().flatten();
+            assert_eq!(BTreeSet::from_iter(here), both.collect(), "{named}");
+            assert_eq!(self.place.keeps_one().unwrap(), is.1.is_some(), "{named}");
+        }
+        if let (Call::Replace { .. }, Some(held), Came::Failed) = (call, self.held, came) {
+            assert!(!held.starts_with("kept-damaged"), "{named}");
+        }
+        (self.in_use, self.last) = is;
     }
 
-    /// Of the files that were here and are nowhere now, each was in a whole copy
-    /// that was replaced; in the later of two damaged ones, where the earlier is
-    /// of this repository, or doesn't say, and is here with a file that the new
-    /// copy lacks; or in the earlier, where that was another repository's.
-    fn loses_nothing_else(
-        &self,
-        damaged: bool,
-        (copy, kept): (Option<usize>, Option<usize>),
-        (was, earlier): (Option<usize>, Option<usize>),
-        named: &str,
-    ) {
-        let holds = |copy: Option<usize>| copy.map(|copy| &self.made[copy].files);
-        let new = &self.made[copy.unwrap()];
-        for gone in [was, earlier].into_iter().flatten() {
-            if [copy, kept].contains(&Some(gone)) {
-                continue;
-            }
-            let lost = self.made[gone].files.iter().any(|file| {
-                let is_here = [holds(copy), holds(kept)];
-                !is_here
-                    .into_iter()
-                    .flatten()
-                    .any(|held| held.contains(file))
-            });
-            if !lost || (Some(gone) == was && !damaged) {
-                continue;
-            }
-            if Some(gone) == was {
-                let earlier = &self.made[earlier.unwrap()];
-                assert!(!earlier.has_address || earlier.of == new.of, "{named}");
-                assert!(!earlier.files.is_subset(&new.files), "{named}");
-                assert_eq!(holds(kept), Some(&earlier.files), "{named}");
-            } else {
-                let gone = &self.made[gone];
-                assert!(gone.has_address && gone.of != new.of, "{named}");
-            }
+    /// And that a use, a damaged copy replaced and a sign-out are then by the rule,
+    /// with nothing in the way.
+    fn goes_on(&mut self, named: &str) {
+        self.holds(None);
+        for call in [Call::Use, DAMAGED, Call::Forget] {
+            let came = self.make(call);
+            assert_eq!(came, Came::Done, "{named}, then {call:?}");
+            self.check(call, came, &format!("{named}, then {call:?}"));
         }
-    }
-
-    /// The copy in each directory, each whole; but one kept that was being
-    /// `forgotten` may be there in part.
-    fn there(&self, forgotten: bool, named: &str) -> BTreeMap<String, usize> {
-        let mut there = BTreeMap::new();
-        for entry in fs::read_dir(self.root.path()).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_file() {
-                continue;
-            }
-            let name = entry.file_name().into_string().unwrap();
-            let is_whole = entry.path().join("HEAD").exists();
-            let may_be_part = forgotten && name == "kept-damaged";
-            assert!(is_whole || may_be_part, "{named}: {name}");
-            let number = fs::read_to_string(entry.path().join("number")).unwrap();
-            there.insert(name, number.parse().unwrap());
-        }
-        there
     }
 }
 
-/// Every run of up to so many events, but those after which things are as they
-/// are after an earlier one.
-fn runs(length: usize) -> Vec<Vec<Event>> {
+/// Every run of up to so many calls.
+fn runs(length: usize) -> Vec<Vec<Call>> {
     let mut runs = vec![Vec::new()];
-    let mut seen = BTreeSet::from([World::new().state()]);
     let mut from = 0;
     for _ in 0..length {
         let to = runs.len();
         for run in from..to {
-            for event in EVENTS {
-                let mut longer: Vec<Event> = runs[run].clone();
-                longer.push(event);
-                if seen.insert(after(&longer).state()) {
-                    runs.push(longer);
-                }
+            for call in CALLS {
+                runs.push([runs[run].clone(), vec![call]].concat());
             }
         }
         from = to;
@@ -396,17 +269,9 @@ fn runs(length: usize) -> Vec<Vec<Event>> {
     runs
 }
 
-fn after(run: &[Event]) -> World {
-    let mut world = World::new();
-    run.iter().for_each(|event| world.happens(*event));
-    world
-}
-
-const FAULTS: [Disk; 3] = [Disk::Killed, Disk::Fails, Disk::FailsFromThen];
-
 /// Have `then` done for each point that the call comes to a fault at.
 fn at_each_fault(mut then: impl FnMut(Disk, usize) -> bool) {
-    for does in FAULTS {
+    for does in [Disk::Killed, Disk::Fails, Disk::FailsFromThen] {
         let mut after = 0;
         while then(does, after) {
             after += 1;
@@ -414,92 +279,110 @@ fn at_each_fault(mut then: impl FnMut(Disk, usize) -> bool) {
     }
 }
 
-/// And that one more copy that is damaged is then replaced by the rule.
-fn goes_on(world: &mut World, call: Call, named: &str) {
-    if world.copy.is_some() && call != Call::Forget {
-        let came = world.make(DAMAGED);
-        assert!(matches!(came, Came::Told(Some(_))), "{named}: {came:?}");
-        world.check(DAMAGED, came, &format!("{named}, then replaced"));
-    }
-}
-
 #[test]
-fn over_every_short_run_only_what_the_rule_says_is_lost_and_what_is_told_is_so() {
+fn over_every_short_run_the_copy_in_use_and_the_last_damaged_one_are_never_lost() {
     let mut count = 0;
-    for run in runs(3) {
+    for run in runs(2) {
         for call in CALLS {
             at_each_fault(|does, point| {
                 let named = format!("{run:?}, {call:?}, {does:?} after {point}");
-                let mut world = after(&run);
+                let mut world = World::after(&run);
                 let (came, reached) = world.make_on(call, does, point);
                 world.check(call, came, &named);
-                goes_on(&mut world, call, &named);
+                world.goes_on(&named);
                 count += 1;
                 reached
             });
         }
     }
-    assert!(count > 1000);
+    assert!(count > 1000, "{count}");
 }
 
-/// And where the disk went on failing from some point of one replacing, so that
-/// what is left of it is not cleared up, and then fails in the call after it.
+/// And where the disk went on failing from some point of a replacing, so that
+/// what is left of it is not cleared up, and then fails in the call after it, or
+/// has one directory held in it.
 #[test]
-fn nor_is_more_lost_where_the_disk_fails_in_one_call_after_another() {
+fn nor_where_the_disk_fails_in_one_call_after_another() {
     let mut count = 0;
-    let runs = [
-        vec![],
-        vec![Event::Called(DAMAGED)],
-        vec![Event::Saved, Event::Called(DAMAGED)],
-    ];
-    for run in runs {
-        let mut first = 0;
-        while on_a_failing_disk(&mut after(&run), first) {
-            for call in [DAMAGED, Call::Forget] {
-                at_each_fault(|does, point| {
-                    let named = format!("{run:?}, {first}, {call:?}, {does:?} after {point}");
-                    let mut world = after(&run);
-                    on_a_failing_disk(&mut world, first);
-                    // A copy that could not be put back, and then is only part
-                    // forgotten, is put back in part: known, and left.
-                    if call == Call::Forget && world.place.set_aside().unwrap() {
-                        return false;
+    for run in runs(1) {
+        for first in [DAMAGED, WHOLE] {
+            let mut point = 0;
+            // What came of the first is noted, and nothing cleared up.
+            let begun = |point| {
+                let mut world = World::after(&run);
+                let (came, reached) = world.make_on(first, Disk::FailsFromThen, point);
+                if came == Came::Done {
+                    (world.in_use, world.last) = world.once_done(first);
+                }
+                (world, reached)
+            };
+            while begun(point).1 {
+                for call in CALLS {
+                    at_each_fault(|does, after| {
+                        let named =
+                            format!("{run:?}, {first:?} {point}, {call:?}, {does:?} after {after}");
+                        let mut world = begun(point).0;
+                        let (came, reached) = world.make_on(call, does, after);
+                        world.check(call, came, &named);
+                        world.goes_on(&named);
+                        count += 1;
+                        reached
+                    });
+                    for held in HELD {
+                        let named = format!("{run:?}, {first:?} {point}, {held} held, {call:?}");
+                        let mut world = begun(point).0;
+                        world.holds(Some(held));
+                        let came = world.make(call);
+                        world.check(call, came, &named);
+                        world.goes_on(&named);
+                        count += 1;
                     }
-                    let (came, reached) = world.make_on(call, does, point);
-                    world.check(call, came, &named);
-                    goes_on(&mut world, call, &named);
-                    count += 1;
-                    reached
-                });
+                }
+                point += 1;
             }
-            first += 1;
         }
     }
-    assert!(count > 500);
+    assert!(count > 1000, "{count}");
 }
 
-/// One told as kept that could not be put by yet, and the copy set aside after it
-/// and not put back: the copy comes back, and the other is kept.
+/// And with one directory held for good, from any point of a run.
 #[test]
-fn a_copy_set_aside_beside_one_still_to_be_put_by_is_put_back() {
-    let mut world = after(&[Event::Saved, Event::Called(DAMAGED)]);
-    for (from, to) in [("kept-damaged", "replaced-damaged"), ("copy", "replaced")] {
-        fs::rename(world.root.path().join(from), world.root.path().join(to)).unwrap();
-    }
-    drop(world.place.enter());
-    world.check(Call::Use, Came::Told(None), "both set aside");
-}
-
-/// A damaged copy is replaced, on a disk that fails from some point on, and
-/// what was told is noted, with nothing cleared up: whether it came to that.
-fn on_a_failing_disk(world: &mut World, point: usize) -> bool {
-    let (came, reached) = world.make_on(DAMAGED, Disk::FailsFromThen, point);
-    if let Came::Told(Some(is_kept)) = came {
-        let new = Some(world.made.len() - 1);
-        let old = std::mem::replace(&mut world.copy, new);
-        if is_kept {
-            world.kept = old;
+fn nor_where_one_directory_is_held_for_good() {
+    for held in HELD {
+        for run in runs(3) {
+            for from in 0..run.len() {
+                let mut world = World::after(&run[..from]);
+                world.holds(Some(held));
+                for call in &run[from..] {
+                    let came = world.make(*call);
+                    let named = format!("{run:?}, {held} held from {from}, {call:?}");
+                    world.check(*call, came, &named);
+                }
+                world.goes_on(&format!("{run:?}, {held} held from {from}, let go"));
+            }
         }
     }
-    reached
+}
+
+/// One told as kept that is still to be put where it is kept, as that failed:
+/// it stays the last though the copy was set aside after it, which is put back;
+/// and that it fails once more refuses no later one.
+#[test]
+fn one_still_to_be_put_by_is_neither_taken_for_the_copy_nor_in_the_way() {
+    let still_to_be = |in_use_at: &str| {
+        let world = World::after(&[DAMAGED]);
+        let at = |name: &str| world.root.path().join(name);
+        fs::rename(at("kept-damaged/1"), at("replaced-damaged")).unwrap();
+        fs::rename(at("copy"), at(in_use_at)).unwrap();
+        world
+    };
+    let mut world = still_to_be("replaced");
+    let came = world.make(Call::Use);
+    world.check(Call::Use, came, "both set aside");
+    for after in 0..2 {
+        let mut world = still_to_be("copy");
+        let (came, reached) = world.make_on(DAMAGED, Disk::Fails, after);
+        assert_eq!((came, reached), (Came::Done, true), "{after}");
+        world.check(DAMAGED, came, "fails once more");
+    }
 }

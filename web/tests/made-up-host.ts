@@ -50,8 +50,6 @@ class MadeUpCrate {
   startAgainFails = "";
   /** How often a new copy was put in the place of the one here. */
   replaced = 0;
-  /** Whether an earlier damaged copy is kept, so that a later one isn't. */
-  keepsEarlier = false;
   private taken: Replaced | null = null;
   private backedUp = DAY;
 
@@ -92,7 +90,7 @@ class MadeUpCrate {
     if (this.fails) throw Object.assign(new Error("made up"), { failure: this.fails });
     const isUnusable = this.unread || this.metByFetch || this.damaged || this.disagreement.startsWith(CANT_BE_READ) || this.row?.replaced_by.includes("refresh");
     if (this.here === "none" || isUnusable) {
-      if (isUnusable) [this.replaced, this.taken] = [this.replaced + 1, { kept: !this.keepsEarlier }];
+      if (isUnusable) [this.replaced, this.taken] = [this.replaced + 1, { kept: true }];
       Object.assign(this, { here: "repository", at: "made-up-commit", unread: null, damaged: false, metByFetch: false, saveDamaged: false, disagreement: "", row: null });
     }
     // It notes where the server's branch is, and nothing else of a disagreement.

@@ -26,12 +26,13 @@
 //   waits and the records were seen to sync since, as by another window.
 // - **The records changed elsewhere** is of when they were last fetched. Over once
 //   they are fetched again, by any window.
-// - **A damaged copy was replaced**, by a sync of this page, and whether it is kept,
+// - **A damaged copy was replaced**, by a sync of this page, and that it is kept,
 //   is of the copy that was here. It is for the person to be told of, asked or not,
 //   so nothing read or fetched shows it to be over by itself. Over once the popover
 //   that said it has closed, and a sync has fetched since; or another is replaced,
 //   which is then said in its place; or there is read to be no copy here, as once
-//   it was removed from the device, and the one kept with it.
+//   it was removed from the device, and the one kept with it. Read while the page
+//   shows no records, that is of all of them (`SyncWatch.look`).
 // - **Start again was refused**, as an earlier sync may still arrive. Over once a
 //   sync fetched.
 //

@@ -695,6 +695,15 @@ thread_local! {
     static DISK: std::cell::Cell<Option<(Disk, usize)>> = const { std::cell::Cell::new(None) };
     /// Whether it came to that.
     static CAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The directory that is held (`hold`).
+    static HELD: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Have this directory held on this thread until None is, as by another program
+/// with a file of it open: what is or comes there can't be renamed or removed.
+pub fn hold(directory: Option<PathBuf>) {
+    HELD.with(|held| held.replace(directory));
 }
 
 /// Run `run` with the disk doing this after so many renames and removals: what
@@ -711,14 +720,20 @@ pub fn on_a_disk<T>(does: Disk, after: usize, run: impl FnOnce() -> T) -> (Optio
     (ran, came)
 }
 
-/// Have the next rename or removal of what is beside the copy fail.
-pub fn disk_fails_next() {
-    DISK.with(|disk| disk.set(Some((Disk::Fails, 0))));
-}
-
-/// Fail, or be killed, if this is where `on_a_disk` said: with a removal of
-/// `part` begun, and its `HEAD` gone.
-pub fn disk_fails(part: Option<&Path>) -> io::Result<()> {
+/// Fail, or be killed, if this is where `on_a_disk` said, or what is renamed or
+/// removed `at` this is held: with a removal of a directory begun, and its `HEAD`
+/// gone.
+pub fn disk_fails(at: &Path, removes: bool) -> io::Result<()> {
+    let begin = || {
+        if removes {
+            let _ = std::fs::remove_file(at.join("HEAD"));
+        }
+        Err(io::Error::other("made up: the disk fails"))
+    };
+    let is_held = |held: &PathBuf| held.starts_with(at) && held.exists();
+    if HELD.with(|held| held.borrow().as_ref().is_some_and(is_held)) {
+        return begin();
+    }
     let Some((does, after)) = DISK.with(|disk| disk.take()) else {
         return Ok(());
     };
@@ -729,11 +744,9 @@ pub fn disk_fails(part: Option<&Path>) -> io::Result<()> {
         return Ok(());
     }
     CAME.with(|came| came.set(true));
-    if let Some(part) = part {
-        let _ = std::fs::remove_file(part.join("HEAD"));
-    }
+    let failed = begin();
     match does {
         Disk::Killed => std::panic::resume_unwind(Box::new(does)),
-        _ => Err(io::Error::other("made up: the disk fails")),
+        _ => failed,
     }
 }

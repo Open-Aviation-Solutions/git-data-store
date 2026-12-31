@@ -36,8 +36,8 @@ test("the sync state is the crate's, in its states, its fields and what each hol
 });
 
 test("what became of a copy that was replaced is the crate's, whole", () => {
-  const both: Required<Replaced>[] = [{ kept: true }, { kept: false }];
-  assert.deepEqual(crate.replaced, both);
+  const all: Required<Replaced>[] = [{ kept: true }];
+  assert.deepEqual(crate.replaced, all);
 });
 
 test("each state the crate answers has an icon, where changes wait", () => {

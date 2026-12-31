@@ -118,16 +118,16 @@ function replacing(waiting: number | null, called: Called): Replaces {
   const [tries, only] = waiting !== 0 ? [`, and try ${waiting ? "each" : "any"} change waiting here over it. ${FITS_NO_LONGER}`, "anything else"] : [".", "anything"];
   return {
     heading: `Replace the damaged copy of ${yours}?`,
-    words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${only} on this device that isn’t on GitHub will no longer be in ${yours}. The damaged copy is kept on this device, unless an earlier one is, but can’t be opened here.`,
+    words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${only} on this device that isn’t on GitHub will no longer be in ${yours}. The damaged copy is kept on this device, but can’t be opened here.`,
     declined: `Not refreshed: the copy of ${yours} on this device was left as it is.`,
   };
 }
 
-/** That a damaged copy was replaced, and whether it is kept: never that anything can be got out of it, as there is no way here. */
+/** That a damaged copy was replaced, and that it is kept, where it is: never that anything can be got out of it, as there is no way here. */
 function replacedWords({ kept }: Replaced, called: Called): string {
   const { yours } = calledIn(called);
-  const it = kept ? "The damaged one is kept on this device, but can’t be opened here." : "The damaged one was not kept, as an earlier one is.";
-  return `The copy of ${yours} on this device was damaged, and a new one from GitHub was put in its place. ${it}`;
+  const it = kept ? " The damaged one is kept on this device, but can’t be opened here." : "";
+  return `The copy of ${yours} on this device was damaged, and a new one from GitHub was put in its place.${it}`;
 }
 
 /** Words as a line, with a link to Profile where they name it; and where they are to have one (`isSignIn`), whatever a host says in them. */

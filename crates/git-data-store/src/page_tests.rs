@@ -231,7 +231,7 @@ fn over_a_damaged_copy() -> Vec<Value> {
                 let _ = make(&store);
                 // Kept wherever it was replaced, and the call can be asked.
                 let replaced = !copy.join("the old one").exists();
-                let kept = root.path().join("kept-damaged/the old one").exists();
+                let kept = root.path().join("kept-damaged/1/the old one").exists();
                 let told = store.take_replaced().map(|replaced| json!(replaced));
                 assert_eq!(kept, replaced, "{damage}, {call}");
                 assert_eq!(
@@ -266,7 +266,8 @@ fn the_page_package_reads_what_this_crate_spells() {
         })
         .map(|state| json!(state))
         .collect();
-    let replaced = [true, false].map(|kept| json!(Replaced { kept }));
+    // Never false, by this version.
+    let replaced = [Replaced { kept: true }];
     let kinds: Vec<&str> = every_error().iter().map(Error::kind).collect();
     let lines = |rows: Vec<Value>| {
         let rows: Vec<String> = rows.iter().map(Value::to_string).collect();

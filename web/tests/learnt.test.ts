@@ -19,13 +19,15 @@ const ENDED = { kind: "sign_in_ended", why: "x" };
 const came = (kind: string | null, fetched: boolean, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed, fetched });
 
 /** What came to be known: of which records, null for all; of a sync of this page, whether it fetched them, and whether the button asked for it. "drawn" is only that the icon was, of these. */
-type Fact = { of: string | null; what: string; fetched?: boolean; pressed?: boolean; kept?: boolean };
+type Fact = { of: string | null; what: string; fetched?: boolean; pressed?: boolean; replaced?: boolean };
 
 /** Two lots of records, each with a copy whose damage only a sync comes upon, and all that came to be known. */
 class World implements SyncHost {
   readonly called: Called = { ...NOTES, kinds: { no_author: { says: "Say who you are.", needsYou: true } } };
   readonly facts: Fact[] = [];
   shown = "one";
+  /** Once their copy is gone, the page shows no records, and says so. */
+  namesNone = false;
   readonly copies: Record<string, { fetched: number; damaged: boolean; isGone?: boolean }> = { one: { fetched: 1, damaged: false }, two: { fetched: 1, damaged: false } };
   /** What a sync that the button asks for comes to; and a new time, each time. */
   next = came(null, true);
@@ -50,7 +52,7 @@ class World implements SyncHost {
     const copy = this.copies[of];
     if (sent.fetched) [copy.fetched, copy.damaged, copy.isGone] = [(this.count += 1), false, false];
     if (sent.not_sent?.kind === "damaged") copy.damaged = true;
-    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed, kept: sent.replaced?.kept });
+    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed, replaced: !!sent.replaced });
     meanwhile();
     return sent;
   }
@@ -81,7 +83,7 @@ class World implements SyncHost {
     await this.watch.askElsewhere();
   }
 
-  whichRecords = () => this.shown;
+  whichRecords = () => (this.here.isGone && this.namesNone ? null : this.shown);
   isShown = () => true;
   toProfile = () => {};
   toAnswers = () => {};
@@ -117,7 +119,7 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "a sync finds no author": (world) => world.during(came("no_author", false)),
   "a sync finds the copy damaged": (world) => world.during(came("damaged", false)),
   "a sync finds the copy damaged, and another window replaces it before that is told": (world) => world.during(came("damaged", false), () => world.elsewhere("replaced")),
-  "a sync replaces a damaged copy": (world) => world.during({ ...came("not_taken", true), replaced: { kept: false } }),
+  "a sync replaces a damaged copy": (world) => world.during({ ...came("not_taken", true), replaced: { kept: true } }),
   "the popover is closed": (world) => (world.facts.push({ of: world.shown, what: "closed" }), world.watch.popoverClosed(world.icon?.tells?.of ?? null)),
   "the copy is removed from the device": (world) => ((world.here.isGone = true), world.facts.push({ of: world.shown, what: "gone" }), world.watch.look()),
   "a sync is offline": (world) => world.during(came("unreachable", false)),
@@ -144,6 +146,9 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "that question is agreed to": (world) => world.question?.agree(world.question.icon, true),
 };
 
+/** Signed out: the copy is removed, and the page shows no records, so that this is known of all of them. */
+const signsOut = (world: World) => ((world.namesNone = world.here.isGone = true), world.facts.push({ of: null, what: "gone" }), world.watch.look());
+
 /** What the icon should say of the records shown, by what came to be known. */
 function standing({ facts, shown }: Pick<World, "facts" | "shown">) {
   const at = (is: (fact: Fact) => boolean) => facts.reduce((last, fact, n) => ((fact.of ?? shown) === shown && is(fact) ? n : last), -1);
@@ -153,12 +158,12 @@ function standing({ facts, shown }: Pick<World, "facts" | "shown">) {
   const theirs = what("repository_public", "no_author");
   const synced = (fact: Fact) => fact.fetched !== undefined;
   const last = what("unreachable", "not_taken", "unanswered");
-  const replaced = at((fact) => fact.kept !== undefined);
+  const replaced = at((fact) => !!fact.replaced);
   // Told by the first popover closed since, and over with a sync after that.
   const isGone = at(what("gone")) > replaced;
   const told = facts.findIndex((fact, n) => n > replaced && fact.of === shown && fact.what === "closed");
   return {
-    kept: replaced < 0 || isGone || (told >= 0 && at(fetched) > told) ? null : facts[replaced].kept!,
+    replaced: replaced >= 0 && !isGone && !(told >= 0 && at(fetched) > told),
     ended: stands(what("sign_in_ended"), (fact) => fetched(fact) || what("signed in", "changed")(fact)),
     theirs: stands(theirs, fetched) ? facts[at(theirs)].what : null,
     damaged: stands(what("damaged"), fetched) ? "asked" : null,
@@ -192,7 +197,7 @@ function check(world: World, names: string[]): void {
     damaged: /is damaged/.test(all) ? (icon.replaces ? "asked" : "not asked") : null,
     unreadable: /can’t be read by this version/.test(all),
     changed: /have changed elsewhere/.test(all),
-    kept: /was damaged, and a new one/.test(all) ? /is kept on this device/.test(icon.tells!.words) : null,
+    replaced: /was damaged, and a new one.* The damaged one is kept on this device/.test(all),
     offline: /^You are offline/.test(icon.outcome),
   };
   const { last, ...stands } = should;
@@ -215,7 +220,7 @@ test("over every short run of what can come, the icon says what stands, no less 
   const run = async (run: string[]): Promise<void> => {
     const world = new World();
     await world.watch.look();
-    for (const name of run) await EVENTS[name](world);
+    for (const name of run) await (EVENTS[name] ?? signsOut)(world);
     // As when it is come back to: what is said is as of what was last read.
     await world.watch.look();
     check(world, run);
@@ -223,9 +228,10 @@ test("over every short run of what can come, the icon says what stands, no less 
   };
   for (const one of names) for (const two of names) for (const three of names) await run([one, two, three]);
   // And once a copy that was removed is taken again.
-  for (const one of names) for (const two of names) await run([one, two, "the copy is removed from the device", "a sync gets through"]);
+  for (const gone of ["the copy is removed from the device", "signed out"])
+    for (const after of [[], ["the other logbook"]]) for (const one of names) for (const two of names) await run([one, two, gone, "a sync gets through", ...after]);
   // And whatever comes between the question and its answer.
   for (const one of names) for (const two of names) await run(["a sync finds the copy damaged", "Refresh asks", one, two, "that question is agreed to"]);
-  assert.equal(runs, names.length ** 3 + 2 * names.length ** 2);
+  assert.equal(runs, names.length ** 3 + 5 * names.length ** 2);
   assert.ok(replaced > 0 && replaced < names.length ** 2);
 });

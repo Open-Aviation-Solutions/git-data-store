@@ -188,10 +188,9 @@ pub struct GitStore {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct Replaced {
-    /// Whether it is kept, whole, beside the new one. One is kept at a time, so
-    /// false where an earlier one stays, as it holds a file that the new copy
-    /// doesn't, or may: the later one was then removed. One told as kept stays
-    /// until another is told as kept in its place, or `forget_copy`.
+    /// Whether it is kept, whole, beside the new one: always true in this version,
+    /// and said so that a later one can answer otherwise. It is kept until another
+    /// damaged one is replaced, which takes its place, or `forget_copy`.
     pub kept: bool,
 }
 
@@ -233,10 +232,9 @@ impl GitStore {
     /// `GitStore` replaced it, and however long ago: as an app that was closed
     /// before it told the person can ask. It is in `kept-damaged`, beside the
     /// copy, and nothing of the store's reads it. It stays until `forget_copy`,
-    /// or until another damaged copy is replaced and this one is found to hold
-    /// no file that the new copy doesn't, or to be another repository's. An error
-    /// where the disk won't say, or from within another call over the copy, as
-    /// `copy_here` is.
+    /// or until another damaged copy is replaced, which takes its place, whatever
+    /// only this one held. An error where the disk won't say, or from within
+    /// another call over the copy, as `copy_here` is.
     ///
     /// **An application leaves both `kept-damaged` and `replaced-damaged`, which
     /// it may be in for a while, out of its backups** (a phone's, say). It can be
@@ -1634,9 +1632,9 @@ impl GitStore {
         })();
         let (mut record, original, settled) = noted.inspect_err(|_| self.drop_apart())?;
         match self.place.replace(damaged) {
-            Ok(None) => {}
-            Ok(Some(kept)) => {
-                log::warn!("a damaged copy was replaced, and kept: {kept}");
+            Ok(false) => {}
+            Ok(kept) => {
+                log::warn!("a damaged copy was replaced, and is kept");
                 let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
                 *replaced = Some(Replaced { kept });
             }
@@ -2086,14 +2084,14 @@ fn step(point: &str) {
 fn step(_: &str) {}
 
 /// A rename or a removal of what is beside the copy, which the tests can have
-/// fail, or be killed at: of a directory that is removed, `part` of it gone.
+/// fail, or be killed at.
 #[cfg(test)]
-fn disk_fails(part: Option<&Path>) -> std::io::Result<()> {
-    testing::disk_fails(part)
+fn disk_fails(at: &Path, removes: bool) -> std::io::Result<()> {
+    testing::disk_fails(at, removes)
 }
 
 #[cfg(not(test))]
-fn disk_fails(_: Option<&Path>) -> std::io::Result<()> {
+fn disk_fails(_: &Path, _: bool) -> std::io::Result<()> {
     Ok(())
 }
 

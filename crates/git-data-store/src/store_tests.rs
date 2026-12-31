@@ -56,8 +56,8 @@ fn is_the_servers(root: &Path, server: &Server) {
         .is_empty());
 }
 
-/// That the damaged copy that was replaced is kept beside the new one, and no
-/// other (git-data-store#59); and remove it, so that no more is beside the copy
+/// That a damaged copy that was replaced is kept beside the new one
+/// (git-data-store#59); and remove it, so that no more is beside the copy
 /// than where none was damaged.
 fn kept_beside(root: &Path) {
     fs::remove_dir_all(root.join("kept-damaged")).unwrap();

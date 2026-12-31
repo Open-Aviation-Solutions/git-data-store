@@ -36,7 +36,7 @@ Ionic's elements, and `sync-icons.css`.
 crate, and its syncs answer `replaced` from it.** Where only a sync's own fetch comes upon damage,
 the crate puts a new copy in the old one's place in that same fetch, with nobody asked. Up to 0.14.0 it
 removes the old one, with whatever only that held. With #59 the damaged copy is kept, and with
-`replaced` (below) the person is told afterwards that it was replaced, and whether it is kept.
+`replaced` (below) the person is told afterwards that it was replaced, and is kept.
 
 **Nor before its `sync` and `startAgain` leave a copy that is known to be damaged, or whose state
 can't be read, as it is, and answer why.** So must each sync of its own, on a timer or as the page
@@ -156,7 +156,8 @@ The package syncs nothing by itself: only the popover's button does.
 
 - `addTo(toolbar)`: one more toolbar, as of a page just made, whether it is on the page yet or not.
 - `look()`: as the page starts, after each save, as the page is come back to, and once the copy was
-  removed from the device (the crate's `forget_copy`), which ends what was said of it.
+  removed from the device (the crate's `forget_copy`), which ends what was said of it, though
+  `whichRecords` answers null by then.
 - `otherRecords()`: **as soon as the page shows other records**, as one logbook changed for
   another, and `whichRecords` answers so. It reads again, and there is no icon until it has. What
   was learnt of the last is kept with them, and said again only once they are shown again. What it
