@@ -53,7 +53,7 @@ the person was asked. The package asks, but it can't stop a call that has alread
 | `isShown(read)` | Whether what was just read is of the records on the page, and not of others, as while one logbook is changed for another. Where it isn't, there is no icon. **Once others are shown, call `otherRecords()`** (below). |
 | `sync()` | Sync now, and Refresh: fetch, send what waits, show the records again. With no copy, take one. **Never replace one that is known to be damaged.** |
 | `replaceDamaged()` | The same, but the damaged copy may be replaced. Called only as the person has just agreed, and for that once: remember nothing of it. It may be called over a copy that is no longer damaged, which is then only synced. |
-| `startAgain(warned)` | Start again, from the saves and the commit given, which are those the person was shown. Where they are no longer what is there, change nothing and reject with the kind `records_changed`: that is said, and the new warning shown. **The crate's `start_again` doesn't check this**: the application does, by the steps below. |
+| `startAgain(warned)` | Start again, from the saves and the commit given, which are those the person was shown. Where they are no longer what is there, change nothing and reject with the kind `records_changed`: that is said, and the new warning shown. The crate's `start_again_as_warned` checks this, by the steps below; its `start_again` doesn't. |
 | `changedElsewhere()` | Whether the records changed on the server, with nothing fetched: the crate's `changed_elsewhere`. Called only by `askElsewhere`. That they have ends a warning of the sign-in, and no other; that they haven't ends none, as the crate says so without asking of a copy that isn't the repository's. |
 | `toProfile()`, `toAnswers()` | Go to where the person signs in, and to the changes that need an answer. The popover has closed by then. |
 | `isSaid(leads, came)` | May be left out. Whether why the icon needs the person is before them already, as in a toast, so that a screen reader isn't told it twice. `leads` is what the reason is of: `damaged` or another state, or `came`, for `came.not_sent` and `came.failed`. `came` is what the last sync came to, with a warning that still stands in the place of its own reason. |
@@ -119,18 +119,17 @@ Otherwise do as `sync` does, from its step 1: another window may have replaced t
 **`startAgain(warned)`**:
 
 1. Do as `sync`'s step 1.
-2. Unless `sync_state` still says `disagreement`, and the ids that `waiting` answers now, in their
-   order, and the commit are those of `warned`, change nothing and reject with `records_changed`.
-3. Call the crate's `start_again`. Where it fails with `other`, it has lost where the server's branch
-   was: call `refresh`, then `start_again` once more. **Once `refresh` was called, reject with nothing:**
-   where it, or the second `start_again`, fails, answer why, with `fetched` true if the refresh got through,
-   and with `replaced` as `sync` does, as a rejection can't carry it. Reject with any other failure of the
-   first. On `in_doubt`, as an earlier send may still arrive, Sync now is then offered in its place.
-4. Go on from `sync`'s step 2.
+2. Call the crate's `start_again_as_warned`, new in the release that has #59, with the ids and the
+   commit of `warned`. It checks that they are still those, and that the changes and the copy still
+   disagree, and starts again, under one hold of its lock. Where it answers `NotAsWarned`, reject with
+   `records_changed`; where it fails, reject with that. Neither fetched, nor changed anything, but that where
+   it fails with `disk` it may have started again all the same: the next read then shows it.
+3. Go on from `sync`'s step 2.
 
-Steps 2 and 3 are there only until
-[#114](https://github.com/Open-Aviation-Solutions/git-data-store/issues/114) is released, whose one
-call takes their place.
+It is refused with `in_doubt`, as an earlier send may still arrive, and with `disagreement` where the crate
+has lost where the server's branch was, or there is no copy here. **Don't refresh and call it again**: that would start again from what
+the person wasn't warned of. The icon offers Sync now for the first two, and Refresh with no copy. It offers
+Start again only once a sync has settled the doubt, or found the server's branch, and they still disagree.
 
 ### Kinds of failure: `called.kinds`
 

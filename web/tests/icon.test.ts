@@ -325,6 +325,12 @@ test("why the changes and the copy disagree is said, in the package’s words fo
   for (const why of reasons) assert.deepEqual(found(disagreeing(why, { damaged: true })), []);
   // That the copy can't be read is damage, whatever else could be read.
   for (const warns of [WARNED, null]) assert.deepEqual([disagreeing(unread, { warns }).action, !!disagreeing(unread, { warns }).replaces], ["refresh", true]);
+  // Only a sync finds how they last synced, and the crate refuses to start again until one has: Sync now, as for a sync in doubt, which is said first.
+  const notFound = disagreements[2];
+  for (const why of reasons) assert.deepEqual([disagreeing(why).action, !!disagreeing(why).warns], why === notFound ? ["sync", false] : ["again", true], why);
+  assert.match(text(disagreeing(notFound).says[0]), /^The changes waiting .* It can’t start again until it has synced\. Choose Sync now once you are online, then Start again if that is offered\.$/);
+  assert.match(text(disagreeing(notFound, { refused: true }).says[0]), /may have arrived without being noted/);
+  assert.doesNotMatch(JSON.stringify(disagreeing(notFound, { notOffered: "Update first." }).says), /Sync now|Start again/);
   // One not known here is not shown: that they disagree is said still.
   assert.doesNotMatch(JSON.stringify(disagreeing("a later reason")), /a later reason|Found on/);
   assert.match(disagreeing("a later reason").says[0] as string, /no longer match its copy/);

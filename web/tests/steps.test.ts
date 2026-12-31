@@ -58,12 +58,11 @@ test("over each damaged copy, no sync replaces what is known to be damaged, or c
   }
 });
 
-test("over each disagreement, the way out ends it, out of reach too, but where a new copy, or where the server’s branch is, has to be asked for first", async () => {
+test("over each disagreement, the way out ends it, out of reach too, but where a new copy, or how they last synced, has to be asked for first", async () => {
   const [unread, , lastFetchedNotKnown] = crate.disagreements;
   assert.equal(unread, COPY_UNREAD);
   for (const disagreement of crate.disagreements) {
-    const action: SyncIcon["action"] = disagreement === unread ? "refresh" : "again";
-    const asksFirst = [unread, lastFetchedNotKnown].includes(disagreement);
+    const action: SyncIcon["action"] = disagreement === unread ? "refresh" : disagreement === lastFetchedNotKnown ? "sync" : "again";
     for (const isOffline of [false, true]) {
       const host = hostWith({ disagreement, saves: ["1"], fails: isOffline ? { kind: "unreachable", why: "x" } : null });
       const { now, press, own } = await over(host);
@@ -75,10 +74,20 @@ test("over each disagreement, the way out ends it, out of reach too, but where a
       if (!isOffline) assert.deepEqual([now().name, host.disagreement, host.replaced], ["Synced", "", action === "refresh" ? 1 : 0], disagreement);
       else {
         assert.match(now().outcome, /^You are offline/, disagreement);
-        assert.deepEqual([now().action, host.disagreement, host.saves, host.replaced], [asksFirst ? action : "sync", asksFirst ? disagreement : "", ["1"], 0], disagreement);
+        assert.deepEqual([now().action, host.disagreement, host.saves, host.replaced], action === "again" ? ["sync", "", ["1"], 0] : [action, disagreement, ["1"], 0], disagreement);
       }
     }
   }
+});
+
+test("where how they last synced was lost, and they still disagree once synced, Start again is then offered, and goes ahead", async () => {
+  const host = hostWith({ disagreement: crate.disagreements[2], behind: crate.disagreements[1], saves: ["1"] });
+  const { now, press } = await over(host);
+  for (const action of ["sync", "again"]) {
+    assert.deepEqual([now().action, host.saves], [action, ["1"]]);
+    await press();
+  }
+  assert.deepEqual([host.calls, now().name], [["sync", "startAgain"], "Synced"]);
 });
 
 test("Start again does nothing over a copy found damaged since it was warned of, nor once they disagree no longer", async () => {
@@ -130,17 +139,16 @@ test("damage only in a file of a change waiting is left by the first Refresh agr
   assert.equal(now().name, "Synced");
 });
 
-test("where Start again fetched, and then failed all the same, a copy that the fetch replaced is told of, with why", async () => {
-  const lastFetchedNotKnown = crate.disagreements[2];
-  for (const kind of ["disk", "in_doubt"]) {
-    const host = hostWith({ disagreement: lastFetchedNotKnown, saves: ["1"], metByFetch: true, startAgainFails: kind });
-    const { press, tells } = await over(host);
-    const sent = await host.startAgain({ saves: ["1"], at: "made-up-commit" });
-    assert.deepEqual(sent, { not_sent: { kind, why: "made up" }, failed: null, fetched: true, replaced: { kept: true } });
-    Object.assign(host, { disagreement: lastFetchedNotKnown, metByFetch: true });
-    await press();
-    assert.deepEqual([host.calls, host.replaced, tells(), host.saves], [["startAgain", "startAgain"], 2, true, ["1"]]);
+test("Start again refused by the crate rejects as it was, with nothing fetched or changed", async () => {
+  const warned = { saves: ["1"], at: "made-up-commit" };
+  for (const [facts, kind] of [[{ disagreement: crate.disagreements[2] }, "disagreement"], [{ inDoubt: true }, "in_doubt"], [{ startAgainFails: "disk" }, "disk"], [{ saves: ["1", "2"] }, "records_changed"], [{ at: "another" }, "records_changed"], [{ here: "none" }, "records_changed"]] as const) {
+    const host = hostWith({ disagreement: crate.disagreements[1], saves: ["1"], metByFetch: true, ...facts } as Partial<MadeUpHost>);
+    const [saves, disagreement] = [[...host.saves], host.disagreement];
+    await assert.rejects(host.startAgain(warned), { failure: { kind, why: "made up" } });
+    assert.deepEqual([host.replaced, host.saves, host.disagreement], [0, saves, disagreement], kind);
   }
+  // Warned with no copy here already, only a refresh is the way out.
+  await assert.rejects(hostWith({ here: "none", saves: ["1"] }).startAgain({ saves: ["1"], at: null }), { failure: { kind: "disagreement", why: "made up" } });
 });
 
 test("where a save’s own refresh comes upon damage, the person is told that the copy was replaced", async () => {

@@ -406,6 +406,15 @@ page's release was tested with, so that cargo has one choice for each crate
     removes it too, and now drops the saves waiting only with the copy. No call answers otherwise
     than it did, and an application that asks nothing still keeps it. An earlier version leaves it
     where it is, and its `forget_copy` does not remove it.
+  - **Start again only from what the person was warned of** (git-data-store#114). **New**:
+    `GitStore::start_again_as_warned`, given the ids of the saves waiting and the commit that were
+    shown, which checks that they are still those and starts again under one hold of the copy, with
+    `StartedAgain`: `Again`, or `NotAsWarned` with nothing changed. Where the server's ref is lost, or
+    there is no copy, it is refused as `Error::Disagreement`: refresh first, and don't call it again unasked. Over a copy
+    known to be damaged it is refused as `Error::Damaged`. `start_again` stays as it was. Where the
+    server's ref is lost, `Waiting::disagreement` now says so whatever else they disagree over; it
+    said the other reason first. With nothing waiting, and the server's branch having all that is
+    shown, the refresh that finds that ref again now shows what it fetched, where it took another.
 
 ## Releasing
 

@@ -6,7 +6,7 @@
 // sync state and from what the page knows of its own syncs. Nothing is drawn
 // here. It began as pilot-training's, with pilot-logbook's cases.
 
-import { calledIn, cameNeedsYou, cameWords, COPY_UNREAD, disagreementWords, signInEnded, type Came } from "./failures.ts";
+import { calledIn, cameNeedsYou, cameWords, COPY_UNREAD, disagreementWords, LAST_FETCHED_NOT_KNOWN, signInEnded, type Came } from "./failures.ts";
 import type { Called, Replaced, SyncRead, Warned } from "./host.ts";
 
 /** The words of the popover's button. */
@@ -94,14 +94,17 @@ function onThisDevice(called: Called): SaysLine {
 /**
  * Why the saves waiting and the copy disagree, and the way out, which is the
  * person's to choose: Start again, whose cost is said first; or, where that
- * would be refused, to sync again. Neither is said where neither is `offered`.
+ * would be refused, to sync first: `refused` for an earlier sync in doubt, or
+ * `notFound` as how the records last synced isn't known, which is said below.
+ * Neither is said where neither is `offered`.
  */
-function disagreed(refused: boolean, offered: boolean, called: Called): string {
+function disagreed(refused: boolean, notFound: boolean, offered: boolean, called: Called): string {
   const { yours, they, them, were } = calledIn(called);
   const why = `The changes waiting on this device no longer match its copy of ${yours}, so nothing can be saved or synced.`;
   if (!offered) return why;
-  return refused
-    ? `${why} A sync from this device may have arrived without being noted, so it can’t start again yet. Choose Sync now once you are online, then Start again.`
+  if (refused) return `${why} A sync from this device may have arrived without being noted, so it can’t start again yet. Choose Sync now once you are online, then Start again.`;
+  return notFound
+    ? `${why} It can’t start again until it has synced. Choose Sync now once you are online, then Start again if that is offered.`
     : `${why} Start again goes back to ${yours} as ${they} ${were} last synced, and tries each change waiting here over ${them} again once ${yours} can be synced. ${NOT_KEPT}`;
 }
 
@@ -179,16 +182,17 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const cantTell = !damaged && (facts.damaged === null || (state === "disagreement" && !warns));
   // With no copy, Refresh takes one and keeps the changes, so nothing is asked; Sync now would be refused while an earlier sync is in doubt.
   const takes = damaged || state === "none";
+  const notFound = sync?.state === "disagreement" && sync.why === LAST_FETCHED_NOT_KNOWN;
   const signedOut = signInEnded(came, called);
   const nowhere = repository === false && (takes || !sync);
-  const offered: SyncIcon["action"] = nowhere ? null : takes || state === "synced" ? "refresh" : state === "disagreement" && !refused ? "again" : "sync";
+  const offered: SyncIcon["action"] = nowhere ? null : takes || state === "synced" ? "refresh" : state === "disagreement" && !refused && !notFound ? "again" : "sync";
   const action: SyncIcon["action"] = cantTell || signedOut || (notOffered && offered !== "refresh") ? null : offered;
   const replaces = damaged && action ? replacing(sync ? all : null, called) : null;
   const takesNew = replaces ? ` If ${yours} ${are} on GitHub, Refresh can take a new one from there in its place.` : "";
   const held = damaged
     ? `The copy of ${yours} on this device ${copyUnread ? "can’t be read, so nothing can be saved" : "is damaged"}.${takesNew}`
     : state === "none" ? `There is no copy of ${yours} on this device, only the changes waiting to be synced.${action ? " Refresh takes one from GitHub." : ""}`
-    : state === "disagreement" ? disagreed(!!refused, !!action, called) : "";
+    : state === "disagreement" ? disagreed(!!refused, notFound, !!action, called) : "";
   // Under these three, or with the records unread, none can be answered; nor during a save, which an answer waits for.
   const answerable = state !== "damaged" && state !== "none" && state !== "disagreement" && !copyUnread && !unread && !busy;
   const questions = asks ? `${asks === 1 ? "1 change needs" : `${asks} changes need`} your answer.` : "";

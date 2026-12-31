@@ -72,9 +72,10 @@ pub enum Error {
     NoCopy(String),
     /// The saves waiting here and the copy disagree (`Waiting::disagreement`
     /// says how), so nothing is kept, sent, applied, replayed or disconnected
-    /// until the person decides, through `start_again`. Where the server's
-    /// branch was last fetched not being known is one. Nothing changed
-    /// (git-data-store#54).
+    /// until the person decides, through `start_again_as_warned`. Where the
+    /// server's branch was last fetched not being known is one, for which that
+    /// is refused too, as it is with a push in doubt or a copy that can't be
+    /// read: refresh first. Nothing changed (git-data-store#54).
     Disagreement(String),
     /// A push from here may have reached the server, or may still
     /// (`Waiting::in_doubt`), so the saves are not started again, replayed

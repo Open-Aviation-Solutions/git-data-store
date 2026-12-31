@@ -70,6 +70,7 @@ test("in every combination of the facts, nothing is said to be synced that may n
     if (isSignedOut) ok(!it.action && (facts.syncing || (it.needsYou && it.says[0][1] === "Profile")), "an ended sign-in");
     else if (damaged) ok(facts.repository === false ? !it.action : it.action === "refresh" && it.replaces, "damaged");
     else ok(!it.replaces, "asked needlessly");
+    if (state === "disagreement" && sync!.why === crate.disagreements[2]) ok(it.action !== "again", "a Start again that would be refused");
     if (facts.damaged === null && !damaged) ok(!it.action, "it may be damaged");
     // But that Start again comes after the Sync now there is.
     const named = says.replace("then Start again", "").match(/Sync now|Start again|Refresh\b/g) ?? [];
@@ -91,7 +92,7 @@ test("no words of the package's name an application, what its records are, or ho
   collectAll();
   const words = [...said].filter((one) => /\s/.test(one));
   // What it says in each corner is among them, so that this reads what a person would.
-  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /The damaged copy is kept/, /The damaged one is kept/, /finds out/, /did not start again/, /close this and open/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
+  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /can’t start again until it has synced/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /The damaged copy is kept/, /The damaged one is kept/, /finds out/, /did not start again/, /close this and open/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
     assert.ok(words.some((word) => one.test(word)), String(one));
   const unsaid = /\b(send\w*|sent|push\w*|fetch\w*|commit\w*|repositor\w+|git|back(ed|ing)? up|browser|records?|logbooks?|checklists?|train\w*|pilots?|instructors?|flights?|lessons?)\b/i;
   assert.deepEqual(words.filter((one) => unsaid.test(one)), []);

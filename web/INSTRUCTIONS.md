@@ -29,7 +29,9 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   of the facts for both, and holds the icon to what is true of each.
 - **A failure is worded by its kind, never by its `why`**, which is for logs. Why the changes and
   the copy disagree has no kind, so the crate's reasons are worded here, one by one
-  (`disagreementWords`); one not known here is not shown.
+  (`disagreementWords`); one not known here is not shown. Two of them also decide the button: that the
+  copy can't be read (Refresh), and that the server's branch is lost (Sync now, as the crate refuses to
+  start again until a sync has found it: #114).
 - **A copy known to be damaged is replaced only after a warning** (the owner's, on #94 and #98):
   `SyncIcon.replaces` is what to ask before Refresh does anything. The crate's `refresh`,
   `refresh_if` and `replay_apart` replace one unasked, so wherever the state, the host or a sync

@@ -83,7 +83,7 @@ type Call = fn(&GitStore) -> crate::Result<()>;
 
 /// The calls a host makes over a copy, but for those that only read it, answer
 /// or drop a save, or connect or disconnect.
-const CALLS: [(&str, Call); 10] = [
+const CALLS: [(&str, Call); 11] = [
     ("refresh", refresh),
     ("refresh_if, not accepted", |store| {
         let refuse = |_: &Files| Err(Error::Other("made up".to_string()));
@@ -101,6 +101,11 @@ const CALLS: [(&str, Call); 10] = [
     }),
     ("send", |store| store.send(MAY_WRITE)),
     ("start_again", |store| store.start_again().map(drop)),
+    ("start_again_as_warned", |store| {
+        let saves = store.waiting()?.saves.into_iter().map(|save| save.id);
+        let (saves, at) = (saves.collect::<Vec<_>>(), store.commit().ok());
+        store.start_again_as_warned(&saves, at.as_deref()).map(drop)
+    }),
     ("put", |store| {
         let change = writes(&[("put.json", "{}")]);
         keep(store, Some(MAY_WRITE), &change, "put", "put", None).map(drop)
