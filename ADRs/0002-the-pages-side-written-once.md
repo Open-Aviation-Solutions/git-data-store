@@ -103,9 +103,8 @@ and never works a state out again.
 | the sync state | this crate's `SyncState`, unchanged, with how many saves need an answer | the icon |
 | what waits | the saves' ids and the commit the records are at | the warning before Start again |
 | whether the records changed elsewhere | yes or no, with nothing fetched | the icon |
-| sync, which leaves a damaged copy as it is | the saves in question, and why the rest were not sent, by a kind | the icon, the reminder |
-| which copy is here | a word of the application's own, another for each | the question before one is replaced |
-| replace a damaged copy, given which the person has just agreed to | the same as sync; refused where that is no longer what is there | the icon |
+| sync, which leaves a copy known to be damaged as it is | the saves in question, and why the rest were not sent, by a kind | the icon, the reminder |
+| replace a damaged copy, as the person has just agreed to | the same as sync; only a sync where it is no longer damaged | the icon |
 | start again, given what was warned of | the same; refused where that is no longer what is there | the icon |
 | the sign-in: start, the next step, who is signed in, the repositories it reaches, sign out | as pilot-training's API answers them today | signing in |
 | connect, finish a connect, may take, take, disconnect, may disconnect, whether the repository holds what is here, sign out and remove | the same | connecting |
@@ -167,7 +166,9 @@ crate again unchanged, and a fix in the crate would publish the package again.
 - **Where the applications behave differently, one way is chosen as each piece is built**,
   and the other application changes: section D of the comparison. The first is decided by
   the owner: a copy found damaged is replaced only after a warning, as pilot-logbook does
-  (pilot-logbook#557). pilot-training, which refreshes by itself, changes to that.
+  (pilot-logbook#557). pilot-training, which refreshes by itself, changes to that. Where only
+  the fetch itself comes upon the damage, the copy is replaced in it and kept (#59), and the
+  person is told afterwards (the owner's, on #98, 31 December 2026).
 - **The culls under way don't wait** (pilot-logbook#694 and #696, pilot-training#234,
   checklist#78). What they keep of sync, sign-in and connecting is written so that it can
   be removed once the package has that piece.

@@ -31,23 +31,28 @@ Ionic's elements, and `sync-icons.css`.
 
 ## What the application answers: `SyncHost`
 
-**Before an application takes this package, its `sync` and `startAgain` must leave a damaged copy
-as it is, and answer `damaged`.** So must each sync of its own, on a timer or as the page starts.
-The crate's `refresh` and `replay_apart` put a new copy in a damaged one's place, and whatever
-only this device had goes with the old one, so that is only to be once the person was asked. The
-package asks, but it can't stop a call that has already been made. The steps are
+**No application is to take this package before
+[#59](https://github.com/Open-Aviation-Solutions/git-data-store/issues/59) is in a release of the
+crate, and this package tells the person of it.** Where only a sync's own fetch comes upon damage,
+the crate puts a new copy in the old one's place in that same fetch, with nobody asked. Today it
+removes the old one, with whatever only that held. With #59 the damaged copy is kept, and the
+person is to be told afterwards that it was replaced and kept, which nothing here says yet.
+
+**Nor before its `sync` and `startAgain` leave a copy that is known to be damaged as it is, and
+answer `damaged`.** So must each sync of its own, on a timer or as the page starts. The crate's
+`refresh` and `replay_apart` would replace that one too, which is only to be once the person was
+asked. The package asks, but it can't stop a call that has already been made. The steps are
 [below](#a-damaged-copy-step-by-step).
 
 | | Answers |
 |---|---|
 | `called` | What the records are called: `{ yours: "your logbook", many: false }`. With them, the application's own kinds of failure (`kinds`, below), if it has any. |
 | `syncState()` | The crate's `sync_state`, unchanged. |
-| `waiting()` | The ids of the saves waiting and the commit the records are at, which the person is warned of before Start again; how many need an answer; whether an earlier send may still arrive; whether there is a repository; and whether the copy is known to be damaged, as a save or a fetch met it. |
+| `waiting()` | The ids of the saves waiting and the commit the records are at, which the person is warned of before Start again; how many need an answer; whether an earlier send may still arrive; whether there is a repository; and whether the copy is known to be damaged, as a save or an earlier sync met it. |
 | `whichRecords()` | Which records the page shows now, in a word of the application's own: the repository's address, say. Null while it shows none. What is learnt of records is kept with this word. |
-| `whichCopy(records)` | Which copy is here, in a word of the application's own that the package only hands back, **and that is never used twice**: the steps below make one. `records` is the word for those it is asked of; with none given, answer of those that the other calls answer of. It must answer over a damaged copy: where it can't, Refresh is not offered over one. |
 | `isShown(read)` | Whether what was just read is of the records on the page, and not of others, as while one logbook is changed for another. Where it isn't, there is no icon. **Once others are shown, call `otherRecords()`** (below). |
-| `sync()` | Sync now, and Refresh: fetch, send what waits, show the records again. With no copy, take one. **Never replace a damaged one.** |
-| `replaceDamaged(copy)` | The same, but the damaged copy that the person was asked about may be replaced: `copy` is what `whichCopy` answered of it. **Under the lock that the replacing is made under, check that the copy here is still that one, and that it is still damaged or can't be read**, by the steps below. Another copy: change nothing, and reject with the kind `copy_changed`, which is said, and the person asked again. The same one, but whole: only sync, as `sync` does. Called only as the person has just agreed, and for that once: remember nothing of it. |
+| `sync()` | Sync now, and Refresh: fetch, send what waits, show the records again. With no copy, take one. **Never replace one that is known to be damaged.** |
+| `replaceDamaged()` | The same, but the damaged copy may be replaced. Called only as the person has just agreed, and for that once: remember nothing of it. Where the copy here is no longer damaged, and can be read, only sync, as `sync` does: the steps are below. |
 | `startAgain(warned)` | Start again, from the saves and the commit given, which are those the person was shown. Where they are no longer what is there, change nothing and reject with the kind `records_changed`: that is said, and the new warning shown. **The crate's `start_again` doesn't check this**: the application does, by the steps below. |
 | `changedElsewhere()` | Whether the records changed on the server, with nothing fetched: the crate's `changed_elsewhere`. Called only by `askElsewhere`. That they have ends a warning of the sign-in, and no other; that they haven't ends none, as the crate says so without asking of a copy that isn't the repository's. |
 | `toProfile()`, `toAnswers()` | Go to where the person signs in, and to the changes that need an answer. The popover has closed by then. |
@@ -70,66 +75,29 @@ is logged, and stops no later sync; but one that never answers holds up every la
 
 ### A damaged copy, step by step
 
-Every step is made under one lock of the application's own, which each of its saves and syncs, and
-`whichCopy`, takes, in every window.
-
-**The word of a copy.** It is the records' own word with a random id (a UUID) after it: never a
-count or a time, which can come round again. Keep the id in a file of its own for each lot of
-records, outside the store's directory, and never remove it, not even with the copy. Where there is
-none, `whichCopy` makes one, and writes it before it answers. Then, for each call after which
-another copy may be here (a take where there was none, the replacing of a damaged one,
-`replay_apart`, `connect`, and forgetting the copy):
-
-1. Write a new id: to a file beside, flushed to the disk, then renamed over the old one.
-2. Make the call.
-
-Stopped before the first is done, the same copy is here under its old word, and nothing was
-changed. Stopped between the two, or part-way through the second, either the old copy is here under
-a new word, so that a question still open is refused and asked again; or the new one is, under a word
-that nobody was asked about. In no case has a copy a word that another had.
+Every step is made under one lock of the application's own, which each of its saves and syncs
+takes, in every window.
 
 **A copy is known to be damaged, or can't be read**, where `sync_state` says `damaged`, or a
-disagreement because the copy can't be read; where `sync_state`, `waiting`, `may_disconnect` or a
-read of every file answers the error `damaged`, or `disk`; or where a fetch of the application's own
-met it, which it noted with the copy's word. `waiting()` says `damaged` for each that the state
-doesn't.
+disagreement because the copy can't be read; or where `sync_state`, `waiting`, `may_disconnect` or a
+read of every file answers the error `damaged`, or `disk`. The crate notes in the copy the damage that
+a save or a sync met, which `may_disconnect` answers. `waiting()` says `damaged` for each that the
+state doesn't.
 
-**`sync`**, which replaces nothing:
+**`sync`**:
 
-1. Where the copy is known to be damaged, or can't be read, answer `damaged`, with `fetched` false.
-2. With no copy here, write a new id and take one with the crate's `refresh`; so too over the copy
-   of a repository that had no commit, which holds nothing. Otherwise bring the copy up to date
-   with `refresh_if`, whose `accept` refuses whatever it is given. What was fetched into the copy
-   here stands all the same, and a new one that was to take its place is dropped. The answer is
-   your own refusal either way. The first is so where `waiting`'s `fetched` has moved; it is in
-   seconds, so begin no fetch within the second of the last. Where it has not moved, the fetch met
-   damage: note that with the copy's word, and answer as in step 1.
-3. Where changes wait, write a new id, and call `replay_apart`. Answer what it came to, with
-   `fetched` true, as step 2 did. Where that is `damaged`, note it too, with the word there is now.
+1. Where the copy is known to be damaged, or can't be read, replace nothing: answer `damaged`, with
+   `fetched` false.
+2. Otherwise call the crate's `refresh`, which takes a copy where there is none. Where it fails,
+   answer why, with `fetched` false.
+3. Where changes wait, call `replay_apart`. Answer what it came to, with `fetched` true.
 
-**`replaceDamaged(copy)`**:
+**`replaceDamaged()`**:
 
-1. Unless `whichCopy` is still `copy`, change nothing, and reject with `copy_changed`.
-2. Unless the copy is still known to be damaged, or can't be read, replace nothing: go on as `sync`
-   does, and answer that. A disk that failed for a moment may have recovered while the person was
-   asked.
-3. Write a new id, and with it the note that a fetch met damage, if there was one, as the same copy
-   is here until the next step is done.
-4. Call the crate's `refresh`. It too replaces only a copy that it finds damaged, or can't read, and
-   leaves it where no new one can be taken: answer why, with `fetched` false.
-5. Try what waits over the new copy, as in `sync`'s step 3.
-
-Stopped before step 3 is done, nothing was changed. Stopped between 3 and 4, the damaged copy is
-here still, and the person is asked again. Stopped after 4, the new copy is here, and the changes
-wait for the next sync.
-
-**What the crate doesn't give yet, so that this can't be promised whole.** `replay_apart` fetches
-once more itself, and puts a new copy in the place of one that this second fetch finds damaged,
-where the first, a moment before, did not; a download that comes short is taken for damage too.
-Then a copy is replaced that nobody was asked about, and all that an application can do is to have
-given it a new word. It would take three things of the crate, each under its own lock: a `refresh`
-and a `replay_apart` that answer `damaged` and leave the copy; an id that is made with each copy, and
-is in it; and a replacing that is given that id, and refuses where the copy is another, or whole.
+1. Unless the copy is still known to be damaged, or can't be read, do as `sync` does. Another window
+   may have replaced it while the person was asked, or a disk that failed for a moment have recovered.
+2. Otherwise go on from `sync`'s step 2. `refresh` puts a new copy in the damaged one's place, and
+   leaves that where no new one can be taken.
 
 ### `startAgain`, step by step
 
@@ -195,12 +163,13 @@ the server before it came shows nothing of it.
 |---|---|
 | The sign-in has ended | `heard(null)`; a sync of this page fetched; or `askElsewhere` found the records changed |
 | Not private, or another kind that `needsYou` | A sync of this page fetched |
-| A sync found the copy damaged | Another copy is here (`whichCopy`); or a sync of this page fetched |
+| A sync found the copy damaged | A sync of this page fetched |
 | Something can't be read by this version | A sync of this page fetched, and nothing was kept back |
 | Why the last sync failed | The next sync; or nothing waits, and another window has synced since |
 | Changed elsewhere | The records are fetched, by any window |
 
-So where another window syncs, this one may warn until it syncs too, or is told.
+So where another window syncs, or replaces a damaged copy, this one may warn until it syncs too, or
+is told. A Refresh agreed to over a copy that is whole by then only syncs.
 
 ## Its version
 

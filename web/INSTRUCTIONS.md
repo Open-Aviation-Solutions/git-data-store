@@ -16,8 +16,9 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
 - **Ionic is the application's** (a peer dependency, as the ADR has it): nothing of it is imported,
   so that Node can load the package, and its elements are used by name. From 9.1 a popover's dialog
   is an element inside it, and before that the popover itself: `SyncIcons.dialog` is which.
-- **The package syncs nothing by itself**, and never a damaged copy without a press. An application
-  may take it only once its own syncs leave a damaged copy and answer `damaged` (README).
+- **The package syncs nothing by itself**, and replaces no copy known to be damaged without a press and
+  a question. An application may take it only once git-data-store#59 is released and said here, and its
+  own syncs leave a copy known to be damaged and answer `damaged` (README).
 - **Every state, wording and decision is a Node test**, over the made-up host where a host is
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import.
 - **The words name no application, and nothing of what its records are**: what they are called
@@ -27,17 +28,18 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
 - **A failure is worded by its kind, never by its `why`**, which is for logs. Why the changes and
   the copy disagree has no kind, so the crate's reasons are worded here, one by one
   (`disagreementWords`); one not known here is not shown.
-- **A damaged copy is replaced only after a warning** (the owner's, on #94): `SyncIcon.replaces`
-  is what to ask before Refresh does anything. The crate's `refresh`, `refresh_if` and `replay_apart` replace
-  one unasked, so wherever the state, the host or the last sync says that it is damaged, or it
-  can't be read, no other button is offered. `tests/from-the-crate.json` has what the crate does
-  over each damage, and `tests/host.test.ts` holds the icon to it. Damage that only a fetch comes
-  upon can't be known here: the host is to keep it from being replaced (`SyncHost.sync`). GitHub may
-  have nothing to take in its place, and the crate then keeps it: the words never promise a new one.
-- **Agreeing is for the copy that was asked about** (`SyncHost.whichCopy`, handed back to
-  `replaceDamaged`), as Start again is for what was warned of: the host refuses any other, and
-  replaces none that is whole. The README has the host's steps, and what the crate would have to
-  give for the promise to be kept whole.
+- **A copy known to be damaged is replaced only after a warning** (the owner's, on #94 and #98):
+  `SyncIcon.replaces` is what to ask before Refresh does anything. The crate's `refresh`,
+  `refresh_if` and `replay_apart` replace one unasked, so wherever the state, the host or a sync
+  says that it is damaged, or it can't be read, no other button is offered.
+  `tests/from-the-crate.json` has what the crate does over each damage, and `tests/host.test.ts`
+  holds the icon to it. GitHub may have nothing to take in its place, and the crate then keeps it:
+  the words never promise a new one.
+- **Where only a fetch comes upon the damage**, the crate replaces the copy in that same fetch. It is
+  to keep the damaged one, and the person to be told afterwards (#59): neither is built yet.
+- **Agreeing is for the records that were asked about, and for that once** (`SyncWatch.pressed`), and the
+  host replaces no copy that is whole by then. A copy has no name here: another damaged one that has
+  come in its place meanwhile would be replaced, and kept.
 - **What is learnt has an end** (`src/learnt.ts`, whose first lines are the rules): what it is of, and
   the one or two things that show it to be over. Until then it stays. Where a rule would need the
   time of something, ask the host for the plain fact (`Sent.fetched`). Add nothing learnt outside that

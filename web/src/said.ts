@@ -16,8 +16,8 @@
 //   is open, or the warning comes to be of something else, a press meant for
 //   what was there before would start again unwarned. So the button is taken
 //   away until the popover is opened again, with a line that says so.
-// - **A new copy is put in a damaged one's place only once that was asked**, and
-//   the person agreed, each time.
+// - **A new copy is put in the place of one known to be damaged only once that was
+//   asked**, and the person agreed, each time.
 
 import type { Warned } from "./host.ts";
 import { lineText, START_AGAIN_REOPEN, SYNC_BUTTON, type Replaces, type SaysLine, type SyncIcon } from "./icon.ts";

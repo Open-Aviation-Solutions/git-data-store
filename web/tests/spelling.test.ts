@@ -37,7 +37,7 @@ test("the sync state is the crate's, in its states, its fields and what each hol
 
 test("each state the crate answers has an icon, where changes wait", () => {
   for (const sync of crate.sync_states) {
-    const it = syncIcon({ sync, ofOthers: false, before: null, stopped: null, asks: null, warns: null, repository: sync.state !== "on_this_device", refused: false, damaged: false, copy: "x", changed: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
+    const it = syncIcon({ sync, ofOthers: false, before: null, stopped: null, asks: null, warns: null, repository: sync.state !== "on_this_device", refused: false, damaged: false, changed: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
     assert.ok(it, sync.state);
   }
 });
@@ -52,5 +52,5 @@ const SIGNING_IN = [
 
 test("each kind of failure of the crate's is worded, or known not to be, and no other is taken for one", () => {
   // These two are the package's own, of `SyncHost.startAgain` and `replaceDamaged`.
-  assert.deepEqual([...Object.keys(kindsWorded(NOTES)), ...NOT_WORDED].sort(), [...crate.error_kinds, ...SIGNING_IN, "records_changed", "copy_changed"].sort());
+  assert.deepEqual([...Object.keys(kindsWorded(NOTES)), ...NOT_WORDED].sort(), [...crate.error_kinds, ...SIGNING_IN, "records_changed"].sort());
 });

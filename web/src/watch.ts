@@ -6,7 +6,7 @@
 // the icon drawn again from that and from what is read of the host. It touches
 // no element, so that a Node test can go through it all.
 //
-// It syncs nothing by itself: only the popover's button does (`press`), and the
+// It syncs nothing by itself: only the popover's button does (`pressed`), and the
 // application (`during`).
 
 import { cameNeedsYou, failureNeedsYou, needsSignIn } from "./failures.ts";
@@ -65,7 +65,7 @@ export class SyncWatch {
     const mine: Promise<void> = (this.reading = readSync(this.host, last).then((read) => {
       if (this.reading !== mine) return;
       this.read = read;
-      if (records === this.records() && this.isShown(read)) this.learnt(records).noteRead(read.copy, read.sync);
+      if (records === this.records() && this.isShown(read)) this.learnt(records).noteRead(read.sync);
       this.drawn();
     }));
     let seen;
@@ -78,13 +78,20 @@ export class SyncWatch {
     return this.follow(run, records, false);
   }
 
-  /** Do what the button of `icon` says, as it was drawn when pressed; nothing, where its records are no longer shown once it has its turn. Over a damaged copy, only once the person has `agreed` to what it asks. */
-  press({ action, warns, replaces }: SyncIcon, agreed = false): Promise<void> {
-    if (!action || (replaces && !agreed)) return Promise.resolve();
+  /**
+   * The button is pressed, over the records shown now: answers what does as an
+   * icon's button says, as it was drawn when pressed. That does nothing where
+   * others are shown by the time it has its turn, however long a question took.
+   * Over a damaged copy, it does so only once the person has `agreed` to what it asks.
+   */
+  pressed(): (icon: SyncIcon, agreed?: boolean) => Promise<void> {
     const records = this.records();
-    if (action === "again") return warns ? this.follow(() => this.host.startAgain(warns), records, true, true) : Promise.resolve();
-    // Mended meanwhile, as by a sync that this one waited for, there is nothing to replace.
-    return this.follow(() => (replaces && this.now()?.replaces ? this.host.replaceDamaged(replaces.copy) : this.host.sync()), records, true);
+    return async ({ action, warns, replaces }, agreed = false) => {
+      if (!action || (replaces && !agreed)) return;
+      if (action === "again") return warns ? this.follow(() => this.host.startAgain(warns), records, true, true) : undefined;
+      // Mended meanwhile, as by a sync that this one waited for, there is nothing to replace.
+      return this.follow(() => (replaces && this.now()?.replaces ? this.host.replaceDamaged() : this.host.sync()), records, true);
+    };
   }
 
   /** What was learnt of the records shown, with no sync, as that the sign-in has ended; or null, as somebody has signed in, which is so for all records. */
@@ -141,7 +148,6 @@ export class SyncWatch {
     learnt.pressed ||= asked;
     this.drawn();
     try {
-      const copy = await this.copyOf(records);
       const before = learnt.known();
       let sent: Sent | null;
       try {
@@ -151,22 +157,13 @@ export class SyncWatch {
         const why = failureOf(error);
         sent = why && { not_sent: why, failed: null, fetched: false };
       }
-      learnt.answered(sent, copy, before);
+      learnt.answered(sent, before);
       if (isAgain && sent?.not_sent?.kind === "in_doubt") learnt.refusedInDoubt();
       // What was learnt is of before this.
       await this.look();
     } finally {
       this.syncing = null;
       this.drawn();
-    }
-  }
-
-  private async copyOf(records: string | null): Promise<string | null> {
-    try {
-      return (await this.host.whichCopy(records)) ?? null;
-    } catch (error) {
-      console.error(error);
-      return null;
     }
   }
 
@@ -186,16 +183,13 @@ export class SyncWatch {
     const records = this.records();
     if (!read || records === null) return null;
     const learnt = this.learnt(records);
-    const { came, damage } = learnt;
-    if (read.sync?.state === "on_this_device" || (read.sync?.state === "synced" && !came && !syncing)) learnt.pressed = false;
+    const { came } = learnt;
     return syncIcon(
       {
         ...read,
         ...this.page,
         refused: learnt.refused || read.refused,
-        damaged: damage !== null || read.damaged,
-        // The question is of the copy that the damage was found in.
-        copy: damage ? damage.copy : read.copy,
+        damaged: learnt.damage !== null || read.damaged,
         ofOthers: !this.isShown(read),
         changed: learnt.changed,
         syncing: syncing !== null,
@@ -206,12 +200,14 @@ export class SyncWatch {
     );
   }
 
-  /** Draw it, if it was ever read. What the host throws of it is logged, and stops nothing. */
+  /** Something has changed: draw it, if it was ever read. What the host throws of it is logged, and stops nothing. */
   private drawn(): void {
     if (!this.read) return;
+    const [learnt, state] = [this.learnt(), this.read.sync?.state];
+    if (state === "on_this_device" || (state === "synced" && !learnt.came && !this.syncing)) learnt.pressed = false;
     try {
       const icon = this.now();
-      this.draw(icon, !!icon?.leads && !!hostSays(() => this.host.isSaid?.(icon.leads, this.learnt().came)));
+      this.draw(icon, !!icon?.leads && !!hostSays(() => this.host.isSaid?.(icon.leads, learnt.came)));
     } catch (error) {
       console.error(error);
     }

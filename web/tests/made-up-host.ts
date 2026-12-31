@@ -26,8 +26,6 @@ export class MadeUpHost implements SyncHost {
   changed = false;
   /** The copy is damaged, though its state doesn't say so. */
   damaged = false;
-  /** Which copy is here: another once one is put in its place. */
-  copy = "made-up-copy";
   /** Why a sync fails, or null where it goes through. */
   fails: Failure | null = null;
   /** Why neither the state nor what waits can be read. */
@@ -56,10 +54,6 @@ export class MadeUpHost implements SyncHost {
     return this.records;
   }
 
-  async whichCopy(): Promise<string> {
-    return this.copy;
-  }
-
   async changedElsewhere(): Promise<boolean> {
     return this.changed;
   }
@@ -69,11 +63,10 @@ export class MadeUpHost implements SyncHost {
     return this.synced();
   }
 
-  async replaceDamaged(copy: string): Promise<Sent> {
+  async replaceDamaged(): Promise<Sent> {
     this.calls.push("replaceDamaged");
-    if (copy !== this.copy) throw refusal("copy_changed");
     // Out of reach, the damaged one is left; and one that is whole is only synced.
-    if (!this.fails && (this.damaged || this.unread || this.disagreement)) [this.damaged, this.unread, this.disagreement, this.copy] = [false, null, "", `${copy}, replaced`];
+    if (!this.fails && (this.damaged || this.unread || this.disagreement)) [this.damaged, this.unread, this.disagreement] = [false, null, ""];
     return this.synced();
   }
 

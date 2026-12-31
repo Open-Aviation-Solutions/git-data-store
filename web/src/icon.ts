@@ -25,8 +25,6 @@ export interface Replaces {
   words: string;
   /** What is said where the person chose not to. */
   declined: string;
-  /** Which copy it is asked of, and which alone may be replaced (`SyncHost.whichCopy`). */
-  copy: string;
 }
 
 /** What the sync icon shows. */
@@ -111,14 +109,13 @@ const NOT_KEPT = `${FITS_NO_LONGER} Anything else on this device that isn’t on
  * changes `waiting` over it, null where that isn't known. GitHub may have none
  * to take, and the damaged one is then kept: never that there will be one.
  */
-function replacing(copy: string, waiting: number | null, called: Called): Replaces {
+function replacing(waiting: number | null, called: Called): Replaces {
   const { yours, are } = calledIn(called);
   const [tries, notKept] = waiting !== 0 ? [`, and try ${waiting ? "each" : "any"} change waiting here over it. ${FITS_NO_LONGER}`, "anything else"] : [".", "anything"];
   return {
     heading: `Replace the damaged copy of ${yours}?`,
     words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${notKept} on this device that isn’t on GitHub is not kept.`,
     declined: `Not refreshed: the copy of ${yours} on this device was left as it is.`,
-    copy,
   };
 }
 
@@ -167,15 +164,15 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   // As the state, the host or the last sync says it. Only Refresh, once asked about, puts a new copy in its place.
   const cameDamaged = came !== null && came !== "unanswered" && came.not_sent?.kind === "damaged";
   const damaged = state === "damaged" || copyUnread || facts.damaged === true || cameDamaged;
-  // Where that isn't known, a button might replace it unasked; nor can anybody be asked about a copy, not knowing which it is.
-  const cantTell = damaged ? facts.copy === null : facts.damaged === null || (state === "disagreement" && !warns);
+  // Where that isn't known, a button might replace it unasked.
+  const cantTell = !damaged && (facts.damaged === null || (state === "disagreement" && !warns));
   // With no copy, Refresh takes one and keeps the changes, so nothing is asked; Sync now would be refused while an earlier sync is in doubt.
   const takes = damaged || state === "none";
   const signedOut = signInEnded(came, called);
   const nowhere = repository === false && (takes || !sync);
   const offered: SyncIcon["action"] = nowhere ? null : takes || state === "synced" ? "refresh" : state === "disagreement" && !refused ? "again" : "sync";
   const action: SyncIcon["action"] = cantTell || signedOut || (notOffered && offered !== "refresh") ? null : offered;
-  const replaces = damaged && action && facts.copy !== null ? replacing(facts.copy, sync ? all : null, called) : null;
+  const replaces = damaged && action ? replacing(sync ? all : null, called) : null;
   const takesNew = replaces ? ` If ${yours} ${are} on GitHub, Refresh can take a new one from there in its place.` : "";
   const held = damaged
     ? `The copy of ${yours} on this device ${copyUnread ? "can’t be read, so nothing can be saved" : "is damaged"}.${takesNew}`

@@ -38,8 +38,6 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
     in_doubt: { says: "A sync from this device may have arrived without being noted. Try again." },
     // Start again, refused as what is here is no longer what the person was warned of (`SyncHost.startAgain`).
     records_changed: { says: "It did not start again, as what is on this device has changed since you were told of it. Nothing was changed." },
-    // A Refresh over a damaged copy, refused as another is here than the person was asked about (`SyncHost.replaceDamaged`).
-    copy_changed: { says: "It did not refresh, as the copy on this device has changed since you were asked. Nothing was replaced." },
     no_token: { says: "You are not signed in. Sign in on your Profile.", signIn: true },
     sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", signIn: true },
     not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", signIn: true },

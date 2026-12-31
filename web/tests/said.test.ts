@@ -36,7 +36,7 @@ async function over(host: MadeUpHost) {
   const said = new SyncSaid(face);
   const watch = new SyncWatch(host, (icon, isSaid) => said.show(icon, isSaid));
   await watch.look();
-  const press = () => said.press((icon, agreed) => watch.press(icon, agreed));
+  const press = () => said.press(watch.pressed());
   const open = async () => (said.opens(), watch.look());
   return { it, heard, asked, said, watch, press, open };
 }

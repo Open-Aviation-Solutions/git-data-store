@@ -15,9 +15,11 @@
 //   fetched, or the server said that the records changed elsewhere.
 // - **The records aren't private**, or another thing that is the person's to put
 //   right, is of the place on GitHub. Over once a sync fetched.
-// - **The copy is damaged** is of that copy, by its word, asked for before the
-//   sync that found it. Over once another copy is here, or a sync fetched. With
-//   no word it is of no copy that can be named, so none may be replaced for it.
+// - **The copy is damaged** is of the copy here. Over once a sync fetched, which
+//   brought it up to date or put a new one in its place. No read shows it: one
+//   says what damage is known, never that there is none. So where another window
+//   replaced the copy, this stays until this page syncs, and a Refresh agreed to
+//   is then only a sync (`SyncHost.replaceDamaged`).
 // - **Changes that can't be read** by this version are of the records. Over once a
 //   sync gets through: it fetched, and nothing was kept back.
 // - **Any other failure** is of the last sync. Over with the next, or once nothing
@@ -43,8 +45,8 @@ export class Learnt {
   /** The button was pressed since all was synced: why a sync failed is said only then, but where it needs the person. */
   pressed = false;
   refused = false;
-  /** The copy that a sync found damaged, by its word, null where that wasn't known. */
-  damage: { why: Failure; copy: string | null } | null = null;
+  /** That the copy is damaged. */
+  damage: Failure | null = null;
   signIn: Failure | null = null;
   signedIn = 0;
   /** What else only the person can put right. */
@@ -66,7 +68,7 @@ export class Learnt {
 
   /** What is said of the syncs: the first that stands, in this order. */
   get came(): Unsent | null {
-    const not_sent = this.signIn ?? this.theirs ?? this.last ?? this.damage?.why ?? null;
+    const not_sent = this.signIn ?? this.theirs ?? this.last ?? this.damage;
     return not_sent || this.failed ? { not_sent, failed: this.failed } : null;
   }
 
@@ -75,8 +77,8 @@ export class Learnt {
     return { signIn: this.signIn, theirs: this.theirs, signedIn: this.signedIn };
   }
 
-  /** A sync over `copy` came to `sent`, null where it answered nothing. */
-  answered(sent: Sent | null, copy: string | null, before: Known): void {
+  /** A sync came to `sent`, null where it answered nothing. */
+  answered(sent: Sent | null, before: Known): void {
     [this.last, this.lastAt] = [null, null];
     if (sent?.fetched) {
       this.signInTaken(before);
@@ -87,15 +89,14 @@ export class Learnt {
     this.failed = sent?.failed || this.failed;
     const why = sent ? sent.not_sent : UNANSWERED;
     // It may go through with the sign-in there is now.
-    if (why) this.learn(needsSignIn(why, this.called) && before.signedIn !== this.signedIn ? UNANSWERED : why, copy);
+    if (why) this.learn(needsSignIn(why, this.called) && before.signedIn !== this.signedIn ? UNANSWERED : why);
   }
 
-  /** Why nothing is synced; and over which `copy`, of a sync. */
-  learn(why: Failure, copy?: string | null): void {
+  /** Why nothing is synced. */
+  learn(why: Failure): void {
     // Each a new one, though it says the same: what was asked before it is told by that.
     if (needsSignIn(why, this.called)) this.signIn = { ...why };
-    // Known with no sync, the host says it as it is read, with its word (`Waiting.damaged`).
-    else if (why.kind === "damaged") this.damage = copy === undefined ? this.damage : { why, copy };
+    else if (why.kind === "damaged") this.damage = why;
     else if (why.kind === "replay_failed") this.failed ??= why.why || why.kind;
     else if (failureNeedsYou(why, this.called)) this.theirs = { ...why };
     else this.last = why;
@@ -120,9 +121,8 @@ export class Learnt {
     this.changedAt = { fetched };
   }
 
-  /** The records were read: which copy is here, and their state, each null where it can't be told. */
-  noteRead(copy: string | null, sync: SyncState | null): void {
-    if (copy !== null && this.damage?.copy != null && this.damage.copy !== copy) this.damage = null;
+  /** The records were read, and are in the state `sync`, null where it can't be told. */
+  noteRead(sync: SyncState | null): void {
     if (!sync) return;
     if (this.changedAt && this.changedAt.fetched !== sync.fetched) this.changedAt = null;
     const at = JSON.stringify([sync.fetched, sync.backed_up]);

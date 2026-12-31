@@ -47,9 +47,8 @@ export type Warned = { saves: string[]; at: string | null };
  * What waits, beside the state: how many of the saves need the person's answer
  * (`asks`); whether an earlier send may still arrive (`in_doubt`); whether
  * there is a repository to sync with; and whether the copy is known to be
- * `damaged` where the state doesn't say so: as a save met it, which the crate's
- * `may_disconnect` answers, or as a fetch did that the host kept from
- * replacing it.
+ * `damaged` where the state doesn't say so: as a save or an earlier sync met it,
+ * which the crate's `may_disconnect` answers.
  */
 export type Waiting = Warned & { asks: number; in_doubt: boolean; repository: boolean; damaged: boolean };
 
@@ -81,33 +80,25 @@ export interface SyncHost {
   waiting(): Promise<Waiting>;
   /** Which records the page shows now, in a word of the host's own, as the repository's address; null while it shows none. Asked each time the icon is drawn. What is learnt of records is kept with this word, and is said while they are shown. */
   whichRecords(): string | null;
-  /**
-   * Which copy is here, in a word of the host's own that is **never used twice**, whatever the copy's state: another
-   * for each lot of records, and another for each copy that comes to be here. The README has how to make one. It is
-   * what a person who agrees to replace a damaged copy was asked of. The copy of `records` (`whichRecords`), or, with
-   * none given, of those that the other calls answer of.
-   */
-  whichCopy(records?: string | null): Promise<string>;
   /** Whether the records have changed on the server since they were fetched, with nothing fetched. Where they have, the server took the sign-in, and a warning that it has ended goes. That they haven't shows nothing, as the crate says so of a copy it doesn't ask about. */
   changedElsewhere(): Promise<boolean>;
   /**
    * Sync now, and Refresh: fetch, send what waits, and show the records as they
-   * then are. With no copy here, one is taken. **A copy found damaged must be
-   * left as it is, and `damaged` answered as why nothing was sent**: the
+   * then are. With no copy here, one is taken. **A copy known to be damaged must
+   * be left as it is, and `damaged` answered as why nothing was sent**: the
    * crate's `refresh` and `replay_apart` would put a new one in its place,
-   * which is only to be once the person was asked. So too of `startAgain`.
+   * which is only to be once the person was asked. So too of `startAgain`. Where
+   * only the fetch comes upon the damage, the crate replaces the copy in it.
    */
   sync(): Promise<Sent>;
   /**
-   * The same, but the damaged `copy` is replaced by a new one from the server,
-   * and what waits is tried over that. Called only as the person has just agreed
-   * to it, for that once: never remember it for a later sync. **Under the lock
-   * that the replacing is made under**, it is refused, as `copy_changed` with
-   * nothing changed, where the copy here is no longer the one they were asked
-   * about, which is `copy` (`whichCopy`); and where that is no longer damaged,
-   * and can be read, it is only synced, as `sync` does. The README has the steps.
+   * The same, but the damaged copy is replaced by a new one from the server, and
+   * what waits is tried over that. Called only as the person has just agreed to
+   * it, for that once: never remember it for a later sync. Where the copy here is
+   * no longer damaged, and can be read, it is only synced, as `sync` does: look
+   * under the lock that the replacing is made under.
    */
-  replaceDamaged(copy: string): Promise<Sent>;
+  replaceDamaged(): Promise<Sent>;
   /** Start again from the records as last synced; refused, as `records_changed` with nothing changed, where the saves waiting and the commit the records are at are no longer those the person was `warned` of. */
   startAgain(warned: Warned): Promise<Sent>;
   /** Whether what was read is of the records that the page shows now, and not of others, as while one logbook is changed for another. Asked each time the icon is drawn; no icon is shown where it isn't. Once others are shown, tell the icon so (`SyncIcons.otherRecords`). */
@@ -136,8 +127,6 @@ export interface SyncRead {
   refused: boolean | null;
   /** Whether the copy is damaged or can't be read, as the host says it (`Waiting.damaged`), or as why it couldn't be asked. The state may say so too. */
   damaged: boolean | null;
-  /** Which copy is here (`SyncHost.whichCopy`), as it was just before the rest was read. */
-  copy: string | null;
 }
 
 /** Read how things are, given what was `last` read. */
@@ -152,8 +141,6 @@ export async function readSync(host: SyncHost, last: SyncRead | null = null): Pr
       return null;
     }
   };
-  // First: a copy put here meanwhile is then never agreed to as the one that the rest is of.
-  const copy = await read(() => host.whichCopy());
   const waiting = await read(() => host.waiting(), (kind) => kinds.push(kind));
   const sync = await read(() => host.syncState(), (kind) => kinds.push(kind));
   return {
@@ -166,6 +153,5 @@ export async function readSync(host: SyncHost, last: SyncRead | null = null): Pr
     refused: waiting?.in_doubt ?? null,
     // Over a copy that the disk won't read, the crate's `refresh` puts a new one in its place too.
     damaged: kinds.some((kind) => kind === "damaged" || (kind === "disk" && !sync)) || (waiting?.damaged ?? null),
-    copy,
   };
 }
