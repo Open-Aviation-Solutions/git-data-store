@@ -122,13 +122,14 @@ Otherwise do as `sync` does, from its step 1: another window may have replaced t
 2. Call the crate's `start_again_as_warned`, new in the release that has #59, with the ids and the
    commit of `warned`. It checks that they are still those, and that the changes and the copy still
    disagree, and starts again, under one hold of its lock. Where it answers `NotAsWarned`, reject with
-   `records_changed`; where it fails, reject with that. Neither changed anything, nor fetched.
+   `records_changed`; where it fails, reject with that. Neither fetched, nor changed anything, but that where
+   it fails with `disk` it may have started again all the same: the next read then shows it.
 3. Go on from `sync`'s step 2.
 
 It is refused with `in_doubt`, as an earlier send may still arrive, and with `disagreement` where the crate
-has lost where the server's branch was. **Don't refresh and call it again**: that would start again from what
-the person wasn't warned of. The icon offers Sync now in both, and Start again after it where they still
-disagree.
+has lost where the server's branch was, or there is no copy here. **Don't refresh and call it again**: that would start again from what
+the person wasn't warned of. The icon offers Sync now for the first two, and Refresh with no copy. It offers
+Start again only once a sync has settled the doubt, or found the server's branch, and they still disagree.
 
 ### Kinds of failure: `called.kinds`
 

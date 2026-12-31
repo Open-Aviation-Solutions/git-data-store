@@ -124,9 +124,10 @@ pub struct Waiting {
     /// Why the saves waiting and the copy disagree, if they do, as after a
     /// `waiting.json` brought back from a backup, or lost: what was not written
     /// by a write the store journals. Nothing is then sent, kept or moved, and
-    /// the person decides (pilot-logbook#414): `start_again` drops what is
-    /// shown since the server's branch was last fetched, and hands back the
-    /// saves.
+    /// the person decides (pilot-logbook#414): `start_again_as_warned` drops
+    /// what is shown since the server's branch was last fetched, and hands back
+    /// the saves. Where that is not known, or the copy can't be read or is not
+    /// here, refresh first: it is refused until then.
     pub disagreement: Option<String>,
     /// Whether a send may have reached the server, or may still, and nothing
     /// has said yet whether it did (`unconfirmed` in the file): `start_again`
@@ -211,8 +212,22 @@ pub enum StartedAgain {
 }
 
 /// Why the saves waiting and the copy disagree where the server's ref is lost:
-/// the one disagreement that a refresh is needed for before starting again.
+/// a refresh is needed before starting again.
 const LAST_FETCHED_NOT_KNOWN: &str = "where the server's branch was last fetched is not known";
+
+/// The same, with no copy here: `waiting` says that it can't be read.
+const NO_COPY: &str = "there is no copy here to check the saves waiting against";
+
+/// Refused, as the saves waiting and the copy disagree, with the way out.
+fn disagree(why: &str) -> Error {
+    let way_out = match why {
+        LAST_FETCHED_NOT_KNOWN | NO_COPY => {
+            "refresh first, then start again if they still disagree"
+        }
+        _ => "start again from the server's records, or keep nothing here until then",
+    };
+    Error::Disagreement(format!("{why}: {way_out}"))
+}
 
 /// A file inside the copy, there when a save failed at what the copy holds. A
 /// refresh then replaces the copy, which it might not find damaged itself.
@@ -1376,23 +1391,29 @@ impl GitStore {
     /// that `waiting` answered them, and `at`, the commit that `commit` answered,
     /// None where it could not. They are checked, and it starts again, under one
     /// hold of the copy, so that no other window saves in between. Nothing is
-    /// fetched.
+    /// fetched. What it answers in each state that `waiting` can tell of is a
+    /// table in the crate's `INSTRUCTIONS.md`.
     ///
     /// Each refusal leaves the copy and `waiting.json` as they were (but that a
-    /// write stopped part-way is put right first, as by every call):
+    /// write stopped part-way is put right first, as by every call, and but for
+    /// one `Error::Disk`, below):
     ///
     /// - `StartedAgain::NotAsWarned`, an answer and no error, where they are no
     ///   longer those, or the saves and the copy no longer disagree;
-    /// - `Error::Disagreement`, where they still do, but where the server's
-    ///   branch was last fetched is not known, for which `start_again` answers
-    ///   `Error::Other`: refresh first. It doesn't refresh by itself, as the
-    ///   person wasn't warned of what that would bring;
+    /// - `Error::Disagreement`, where they are those, but only a refresh lets it
+    ///   start again: where the server's branch was last fetched is not known, or
+    ///   there is no copy here. `start_again` answers `Error::Other` for both. It
+    ///   doesn't refresh by itself, as the person wasn't warned of what that
+    ///   would bring;
     /// - `Error::InDoubt`, as `start_again`;
     /// - `Error::Damaged`, over a copy that can't be read, or that a save or a
     ///   refresh found damaged, whatever was warned of. `start_again` goes ahead
     ///   over the second. The next refresh replaces that copy, which the person
     ///   is to be asked about first, and keeps it: it is left whole for that;
-    /// - any other error of `waiting` or `start_again`.
+    /// - any other error of `waiting`, `commit` or `start_again`. After an
+    ///   `Error::Disk` it may have started again all the same, where the disk
+    ///   failed once that was noted: the next use then finishes it, and `waiting`
+    ///   tells of no disagreement.
     pub fn start_again_as_warned(
         &self,
         saves: &[String],
@@ -1401,25 +1422,38 @@ impl GitStore {
         self.not_from_within()?;
         let _held = self.place.enter();
         let damaged = || Error::Damaged("the copy here is damaged: refresh it first".to_string());
-        match self.what_is_here()? {
-            CopyHere::None | CopyHere::Started => return Ok(StartedAgain::NotAsWarned),
-            CopyHere::Damaged => return Err(damaged()),
-            CopyHere::Repository => {}
-        }
-        let waiting = self.waiting_here()?;
-        if self.place.copy.join(DAMAGED).try_exists()? || !self.can_be_read()? {
+        let here = self.what_is_here()?;
+        if here == CopyHere::Damaged {
             return Err(damaged());
         }
-        // As `commit` answers it, which the person was warned of.
-        let now = self.shown_files().and_then(|files| files.commit()).ok();
+        let waiting = self.waiting_here()?;
+        if here == CopyHere::Repository {
+            // With saves waiting, `waiting` takes one at no commit for one that
+            // can't be read, also where it has lost the server's ref too.
+            let lost = !waiting.saves.is_empty() && !self.files().usable()?;
+            if lost || self.place.copy.join(DAMAGED).try_exists()? || !self.can_be_read()? {
+                return Err(damaged());
+            }
+        }
         let ids = waiting.saves.iter().map(|save| &save.id);
-        if waiting.disagreement.is_none() || !ids.eq(saves) || now.as_deref() != at {
+        let Some(why) = waiting.disagreement.as_deref().filter(|_| ids.eq(saves)) else {
+            return Ok(StartedAgain::NotAsWarned);
+        };
+        step("start again as warned: commit read");
+        // As `commit` answers it. Only with no copy is there none by now: a
+        // failure to read it is that error.
+        let now = match here {
+            CopyHere::None => None,
+            _ => Some(self.shown_files()?.commit()?),
+        };
+        if now.as_deref() != at {
             return Ok(StartedAgain::NotAsWarned);
         }
-        if !waiting.in_doubt && waiting.disagreement.as_deref() == Some(LAST_FETCHED_NOT_KNOWN) {
-            return Err(Error::Disagreement(format!(
-                "{LAST_FETCHED_NOT_KNOWN}: refresh first, then start again if they still disagree"
-            )));
+        if here == CopyHere::None {
+            return Err(disagree(NO_COPY));
+        }
+        if !waiting.in_doubt && why == LAST_FETCHED_NOT_KNOWN {
+            return Err(disagree(why));
         }
         self.start_again_here().map(StartedAgain::Again)
     }
@@ -2092,11 +2126,7 @@ impl Saves {
         }
         match (&self.disagreement, self.origin) {
             (None, Some(origin)) => Ok(origin),
-            (why, _) => Err(Error::Disagreement(format!(
-                "{}: start again from the server's records, or keep nothing here until then",
-                why.as_deref()
-                    .unwrap_or("where the server's branch is is not known")
-            ))),
+            (why, _) => Err(disagree(why.as_deref().unwrap_or(LAST_FETCHED_NOT_KNOWN))),
         }
     }
 }

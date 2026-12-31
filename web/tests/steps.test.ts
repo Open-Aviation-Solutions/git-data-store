@@ -141,12 +141,14 @@ test("damage only in a file of a change waiting is left by the first Refresh agr
 
 test("Start again refused by the crate rejects as it was, with nothing fetched or changed", async () => {
   const warned = { saves: ["1"], at: "made-up-commit" };
-  for (const [facts, kind] of [[{ disagreement: crate.disagreements[2] }, "disagreement"], [{ inDoubt: true }, "in_doubt"], [{ startAgainFails: "disk" }, "disk"], [{ saves: ["1", "2"] }, "records_changed"], [{ at: "another" }, "records_changed"]] as const) {
+  for (const [facts, kind] of [[{ disagreement: crate.disagreements[2] }, "disagreement"], [{ inDoubt: true }, "in_doubt"], [{ startAgainFails: "disk" }, "disk"], [{ saves: ["1", "2"] }, "records_changed"], [{ at: "another" }, "records_changed"], [{ here: "none" }, "records_changed"]] as const) {
     const host = hostWith({ disagreement: crate.disagreements[1], saves: ["1"], metByFetch: true, ...facts } as Partial<MadeUpHost>);
     const [saves, disagreement] = [[...host.saves], host.disagreement];
     await assert.rejects(host.startAgain(warned), { failure: { kind, why: "made up" } });
     assert.deepEqual([host.replaced, host.saves, host.disagreement], [0, saves, disagreement], kind);
   }
+  // Warned with no copy here already, only a refresh is the way out.
+  await assert.rejects(hostWith({ here: "none", saves: ["1"] }).startAgain({ saves: ["1"], at: null }), { failure: { kind: "disagreement", why: "made up" } });
 });
 
 test("where a save’s own refresh comes upon damage, the person is told that the copy was replaced", async () => {

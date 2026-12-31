@@ -1194,12 +1194,33 @@ save names are in no record, so they are not handed back.
 commit that it warned the person of. Only the store holds its lock from the reading to the reset, so
 only it can tell that no other window saved in between. That they are not those is an answer,
 `StartedAgain::NotAsWarned`, and no `Error`: `MovedOn` would be read as "refresh and try again", which is
-just what may not be done unasked. Two of its refusals differ from `start_again`'s:
+just what may not be done unasked.
 
-- **Where the server's ref is lost**, it is `Error::Disagreement`, not `Other`, and it doesn't refresh by
+It sees just what `waiting` and `commit` see. This is what it answers, given what those two answer in each
+state, and what the application then does. `start_again_tests.rs` goes over every row: keep the two together.
+
+| The state | What `waiting` and `commit` tell of | It answers | The application then |
+|---|---|---|---|
+| No copy, with saves | they disagree; the saves, and no commit | `Error::Disagreement`: refresh first | refreshes, with nothing to ask: that takes a copy and keeps the saves |
+| The copy can't be read: its branch, that and the server's ref, or the commit is lost | with saves, they disagree; no commit, unless only its files are lost | `Error::Damaged` | asks the person, then refreshes, which replaces the copy and keeps it |
+| Noted as damaged, though it can be read | whatever they do | `Error::Damaged` | the same |
+| The server's ref is lost, whatever else they disagree over | they disagree; the saves and the commit | `Error::Disagreement`: refresh first | refreshes, and warns anew if they still disagree |
+| The copy doesn't show the saves as they were kept | the same | `Again` | replays them |
+| The copy shows commits that no save names | they disagree; no saves, and the commit | `Again`, with none | goes on: nothing is to be tried |
+| Any of the last three, with a push in doubt | they disagree, and are in doubt | `Error::InDoubt` | refreshes, and offers it only once the doubt is settled |
+| No disagreement: nothing or a save waits, a push is in doubt, no copy and no saves, a repository with no commit yet, or a copy started here | nothing to warn of | `NotAsWarned` | shows how things are now |
+| `waiting` can't be read | its error | the same error | says so, as for `waiting` |
+
+Given anything else than what they answer now, it is `NotAsWarned`, but over a copy that can't be read or is
+noted as damaged, and where `waiting` or the commit can't be read. The application shows how things are now,
+with a new warning if they disagree. So `None` for the commit never starts it again.
+
+Two of its refusals differ from `start_again`'s:
+
+- **Where the server's ref is lost, or there is no copy**, it is `Error::Disagreement`, not `Other`, and it doesn't refresh by
   itself: the person wasn't warned of what that would bring
   ([decided 31 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/114), by
-  the architect in the owner's absence). A refresh notes the ref, and ends that disagreement: there is
+  the architect in the owner's absence). A refresh notes a lost ref, and ends that disagreement: there is
   then none, or the one behind it. So that reason is said before any other that holds too, or a page would
   offer Start again where only a refresh helps.
 - **Over a copy noted as damaged** it is `Damaged`, where `start_again` goes ahead: the next refresh

@@ -11,7 +11,9 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use crate::connect_tests::{on_device, started};
-use crate::testing::{fetched, git, keep, refresh, snapshot, store, writes, Server, MAY_WRITE};
+use crate::testing::{
+    fetched, git, keep, refresh, snapshot, store, when_at, writes, Server, MAY_WRITE,
+};
 use crate::{Error, GitStore, StartedAgain, LAST_FETCHED_NOT_KNOWN};
 
 const SERVERS: &str = "refs/remotes/origin/main";
@@ -49,6 +51,10 @@ fn refused(
     );
     assert!(snapshot(root) == before, "it changed something: {answer:?}");
     answer
+}
+
+fn lose_the_branch(root: &Path) {
+    git(&root.join("copy"), &["update-ref", "-d", "refs/heads/main"]);
 }
 
 fn lose_the_servers_ref(root: &Path) {
@@ -238,31 +244,200 @@ fn over_a_copy_known_to_be_damaged_nothing_changes() {
     assert!(matches!(error, Error::Damaged(_)), "{error:?}");
     assert_eq!(store.start_again().unwrap().len(), 2);
 
-    // It can't be read, so there is no commit to be warned of.
-    let (store, root) = disagreeing(&server);
-    let copy = root.path().join("copy");
-    git(&copy, &["update-ref", "-d", "refs/heads/main"]);
-    let from = warned(&store);
-    assert_eq!(from.1, None);
-    let error = refused(&store, root.path(), &from).unwrap_err();
-    assert!(matches!(error, Error::Damaged(_)), "{error:?}");
-    assert!(store.take_replaced().is_none());
+    // It can't be read, whether or not the server's ref is lost too: also as
+    // warned of before that.
+    for both in [false, true] {
+        let (store, root) = disagreeing(&server);
+        let before = warned(&store);
+        lose_the_branch(root.path());
+        if both {
+            lose_the_servers_ref(root.path());
+        }
+        for from in [&before, &warned(&store)] {
+            let error = refused(&store, root.path(), from).unwrap_err();
+            assert!(matches!(error, Error::Damaged(_)), "{both}: {error:?}");
+        }
+        assert!(store.take_replaced().is_none());
+    }
 }
 
-/// Nothing disagrees with no copy, or with one started on the device.
+/// Every state that `waiting` can tell of, a row each of the table in the crate's
+/// instructions: given just what `waiting` and `commit` answer there, what it
+/// answers. A row is the state, what waits (nothing, a save, or one in doubt), what
+/// is done to them, whether there is then anything to warn of, and the answer.
 #[test]
-fn with_no_repositorys_copy_here_there_is_nothing_to_start_again() {
+fn in_each_state_it_answers_by_what_waiting_and_commit_answer() {
+    let nothing = |_: &Path| {};
+    let no_copy = |root: &Path| fs::remove_dir_all(root.join("copy")).unwrap();
+    let noted = |root: &Path| fs::write(root.join("copy").join(crate::DAMAGED), "").unwrap();
+    let lose_both_refs = |root: &Path| {
+        lose_the_branch(root);
+        lose_the_servers_ref(root);
+    };
+    let lose_the_commit = |root: &Path| {
+        let id = git(&root.join("copy"), &["rev-parse", "refs/heads/main"]);
+        let (directory, file) = id.trim().split_at(2);
+        fs::remove_file(root.join("copy/objects").join(directory).join(file)).unwrap();
+    };
+    let put_back = |root: &Path| {
+        git(
+            &root.join("copy"),
+            &["update-ref", "refs/heads/main", SERVERS],
+        );
+    };
+    let put_back_and_noted = |root: &Path| {
+        put_back(root);
+        noted(root);
+    };
+    let put_back_and_lose = |root: &Path| {
+        put_back(root);
+        lose_the_servers_ref(root);
+    };
+    let lose_the_file = |root: &Path| fs::remove_file(root.join("waiting.json")).unwrap();
+    let cut_the_file = |root: &Path| fs::write(root.join("waiting.json"), "{").unwrap();
+    let (no, yes) = (false, true);
+    type Row<'a> = (&'a str, &'a dyn Fn(&Path), bool, &'a str);
+    // By what waits.
+    let none: &[Row] = &[
+        ("as it was", &nothing, no, "not as warned"),
+        ("no copy", &no_copy, no, "not as warned"),
+        ("no branch", &lose_the_branch, no, "damaged"),
+        (
+            "no server's ref",
+            &lose_the_servers_ref,
+            yes,
+            "disagreement",
+        ),
+    ];
+    let one: &[Row] = &[
+        ("as it was", &nothing, no, "not as warned"),
+        ("no copy", &no_copy, yes, "disagreement"),
+        ("no branch", &lose_the_branch, yes, "damaged"),
+        ("neither ref", &lose_both_refs, yes, "damaged"),
+        ("no commit", &lose_the_commit, yes, "damaged"),
+        ("noted", &noted, no, "damaged"),
+        ("put back, noted", &put_back_and_noted, yes, "damaged"),
+        (
+            "put back, no server's ref",
+            &put_back_and_lose,
+            yes,
+            "disagreement",
+        ),
+        ("put back", &put_back, yes, "again"),
+        ("no waiting.json", &lose_the_file, yes, "again"),
+        ("waiting.json cut", &cut_the_file, no, "other"),
+    ];
+    let in_doubt: &[Row] = &[
+        ("as it was", &nothing, no, "not as warned"),
+        ("no copy", &no_copy, yes, "disagreement"),
+        ("neither ref", &lose_both_refs, yes, "damaged"),
+        ("no server's ref", &lose_the_servers_ref, yes, "in_doubt"),
+        ("put back", &put_back, yes, "in_doubt"),
+    ];
+    let rows = [(no, no, none), (yes, no, one), (yes, yes, in_doubt)];
+    let rows = rows
+        .iter()
+        .flat_map(|(saves, in_doubt, rows)| rows.iter().map(move |row| (*saves, *in_doubt, row)));
+    for (saves, in_doubt, &(state, make, disagrees, expected)) in rows {
+        let state = format!("{state}, saves: {saves}, in doubt: {in_doubt}");
+        let server = Server::start();
+        let (store, root) = fetched(&server.url());
+        if in_doubt {
+            server.before_next_push(|| false);
+        }
+        if saves {
+            let (token, change) = (in_doubt.then_some(MAY_WRITE), writes(&[("a.json", "{}")]));
+            keep(&store, token, &change, "a", "a", None).unwrap();
+        }
+        make(root.path());
+
+        let waiting = store.waiting();
+        let from = match &waiting {
+            Ok(waiting) => {
+                assert_eq!(waiting.disagreement.is_some(), disagrees, "{state}");
+                assert_eq!(waiting.in_doubt, in_doubt, "{state}");
+                warned(&store)
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), expected, "{state}");
+                (vec![], store.commit().ok())
+            }
+        };
+        let answer = match expected {
+            "again" => again(&store, &from),
+            _ => refused(&store, root.path(), &from),
+        };
+        let answer = match &answer {
+            Ok(StartedAgain::Again(_)) => "again",
+            Ok(StartedAgain::NotAsWarned) => "not as warned",
+            Err(error) => error.kind(),
+        };
+        assert_eq!(answer, expected, "{state}");
+    }
+}
+
+/// The copy went since the warning, so there is another to show, of the saves
+/// and no commit. From that one, the answer is to refresh first, which takes a
+/// copy, and nothing is lost.
+#[test]
+fn with_no_copy_and_a_save_waiting_it_says_to_refresh_first() {
     let server = Server::start();
     let (store, root) = disagreeing(&server);
     let from = warned(&store);
     fs::remove_dir_all(root.path().join("copy")).unwrap();
     let answer = refused(&store, root.path(), &from).unwrap();
     assert_eq!(answer, StartedAgain::NotAsWarned);
+    let now = warned(&store);
+    assert_eq!(now, (from.0.clone(), None));
+    let error = refused(&store, root.path(), &now).unwrap_err();
+    assert!(matches!(error, Error::Disagreement(_)), "{error:?}");
+    assert!(error.why().contains("refresh first"), "{error:?}");
+    refresh(&store).unwrap();
+    let waiting = store.waiting().unwrap();
+    assert_eq!((waiting.disagreement, warned(&store).0), (None, from.0));
+}
 
+/// Neither no commit nor another one: that it could not be read.
+#[test]
+fn where_the_commit_cant_be_read_that_is_the_error() {
+    let server = Server::start();
+    for shown in [true, false] {
+        let (store, root) = disagreeing(&server);
+        let (saves, at) = warned(&store);
+        let head = root.path().join("copy/HEAD");
+        when_at("start again as warned: commit read", move || {
+            fs::remove_file(&head).unwrap();
+            std::os::unix::fs::symlink(&head, &head).unwrap();
+        });
+        let error = again(&store, &(saves, at.filter(|_| shown))).unwrap_err();
+        assert!(matches!(error, Error::Disk(_)), "{error:?}");
+    }
+}
+
+/// Where the server's ref is lost, a save refused for it says to refresh first,
+/// as starting again is refused there too; and for any other, to start again.
+#[test]
+fn a_save_refused_for_a_disagreement_says_the_way_out() {
+    let server = Server::start();
+    let (store, root) = disagreeing(&server);
+    let why = || store.send(MAY_WRITE).unwrap_err().why().to_string();
+    assert!(why().contains(": start again from"), "{}", why());
+    lose_the_servers_ref(root.path());
+    assert!(why().contains(": refresh first"), "{}", why());
+}
+
+/// One started on the device has nothing to disagree with. Under a store with
+/// an address, it fails as `waiting` does.
+#[test]
+fn over_a_copy_started_here_there_is_nothing_to_start_again() {
     let root = tempfile::tempdir().unwrap();
     started(root.path());
-    let store = on_device(root.path());
-    let from = (vec![], store.commit().ok());
-    let answer = refused(&store, root.path(), &from).unwrap();
+    let device = on_device(root.path());
+    let from = (vec![], device.commit().ok());
+    let answer = refused(&device, root.path(), &from).unwrap();
     assert_eq!(answer, StartedAgain::NotAsWarned);
+
+    let store = store(root.path(), "http://localhost/data.git");
+    let error = refused(&store, root.path(), &from).unwrap_err();
+    assert_eq!(error, store.waiting().unwrap_err());
 }

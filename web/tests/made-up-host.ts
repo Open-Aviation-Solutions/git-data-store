@@ -121,7 +121,11 @@ class MadeUpCrate {
 
   /** Whether it started again; false, with nothing changed, where that is not what was warned of. */
   protected start_again_as_warned(saves: string[], at: string | null): boolean {
-    if (this.here !== "repository") return false;
+    if (this.here === "started") return false;
+    if (this.here === "none") {
+      if (!this.saves.length || JSON.stringify([saves, at]) !== JSON.stringify([this.saves_waiting(), null])) return false;
+      throw refusal("disagreement");
+    }
     if (this.damaged || this.row || this.disagreement.startsWith(CANT_BE_READ)) throw refusal("damaged");
     if (!this.disagreement || JSON.stringify([saves, at]) !== JSON.stringify([this.saves_waiting(), this.at])) return false;
     if (this.inDoubt) throw refusal("in_doubt");
