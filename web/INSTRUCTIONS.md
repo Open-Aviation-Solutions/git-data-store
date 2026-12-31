@@ -17,7 +17,7 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   so that Node can load the package, and its elements are used by name. From 9.1 a popover's dialog
   is an element inside it, and before that the popover itself: `SyncIcons.dialog` is which.
 - **The package syncs nothing by itself**, and replaces no copy known to be damaged without a press and
-  a question. An application may take it only once git-data-store#59 is in a release of the crate, and its
+  a question. An application may take it only with the crate at 0.15.0 or later (git-data-store#59), and once its
   own syncs leave a copy known to be damaged and answer `damaged` (README).
 - **Every state, wording and decision is a Node test**, over the made-up host where a host is
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import. That host syncs

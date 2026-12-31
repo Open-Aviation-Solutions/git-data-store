@@ -31,9 +31,9 @@ Ionic's elements, and `sync-icons.css`.
 
 ## What the application answers: `SyncHost`
 
-**No application is to take this package before
-[#59](https://github.com/Open-Aviation-Solutions/git-data-store/issues/59) is in a release of the
-crate, and its syncs answer `replaced` from it.** Where only a sync's own fetch comes upon damage,
+**No application is to take this package before it has the crate at 0.15.0 or later, for
+[#59](https://github.com/Open-Aviation-Solutions/git-data-store/issues/59), and its syncs answer
+`replaced` from it.** Where only a sync's own fetch comes upon damage,
 the crate puts a new copy in the old one's place in that same fetch, with nobody asked. Up to 0.14.0 it
 removes the old one, with whatever only that held. With #59 the damaged copy is kept, and with
 `replaced` (below) the person is told afterwards that it was replaced, and is kept.
@@ -119,7 +119,7 @@ Otherwise do as `sync` does, from its step 1: another window may have replaced t
 **`startAgain(warned)`**:
 
 1. Do as `sync`'s step 1.
-2. Call the crate's `start_again_as_warned`, new in the release that has #59, with the ids and the
+2. Call the crate's `start_again_as_warned`, new in 0.15.0, with the ids and the
    commit of `warned`. It checks that they are still those, and that the changes and the copy still
    disagree, and starts again, under one hold of its lock. Where it answers `NotAsWarned`, reject with
    `records_changed`; where it fails, reject with that. Neither fetched, nor changed anything, but that where

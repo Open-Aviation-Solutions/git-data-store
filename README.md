@@ -110,12 +110,13 @@ still replace a later correction unasked. `SyncState` gains the field `asks`, ho
 the person's answer, and `Error::kind` says a failure's kind as a word. The
 [0.14.0 entry](INSTRUCTIONS.md#releases) has all of it.
 
-Not released yet: a damaged copy that a call replaces is kept beside the new one, and no longer
-removed. It takes the place of one kept before it. After any call that fetches, whatever it
+In `0.15.0` a damaged copy that a call replaces is kept beside the new one, and no longer
+removed. It takes the place of one kept before it. After any call that may fetch, whatever it
 answered, `GitStore::take_replaced` says whether it replaced one, for the application to tell the
 person. `forget_copy` removes the one kept. An application should leave `kept-damaged` and
-`replaced-damaged`, beside the copy, out of its backups: the [release's
-entry](INSTRUCTIONS.md#releases) says why.
+`replaced-damaged`, beside the copy, out of its backups. And `GitStore::start_again_as_warned`
+starts again only where what waits is still what the person was warned of. The
+[0.15.0 entry](INSTRUCTIONS.md#releases) has all of it.
 
 ## Reporting a problem, and contributing
 

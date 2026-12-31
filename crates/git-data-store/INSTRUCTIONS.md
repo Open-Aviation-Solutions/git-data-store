@@ -662,7 +662,7 @@ themselves, so one made under them may still be replaced unasked, under 0.14.0 t
 question then. One still unsent at the upgrade is noted only where a `replay_apart` under 0.14.0
 builds it (`note_later`) before anything else sends it (`send`, or a `put` or an answer with a
 token), and before any answer; where a push is in doubt, `replay_apart` sends first, and notes
-nothing of what that sent. A save is a
+nothing of what that sent. **0.15.0** writes it as 0.14.0 does. A save is a
 commit on the branch, in question (`in_question`, with no commit), or to be tried (no commit,
 and not in question: what `start_again` and a `replace` leave, and a save that changed nothing
 until its push is taken, or while a save in question it was read over waits).
