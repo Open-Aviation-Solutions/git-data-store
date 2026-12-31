@@ -4,6 +4,7 @@
 
 // What the package asks of the application it is in, its host, and how the
 // answers are spelled (ADR 0002): so far, the part that the sync icon needs.
+// The README says the same to an application's author, call by call.
 // The states and the kinds of failure are the crate's, and
 // `tests/spelling.test.ts` holds them to it.
 
@@ -54,6 +55,8 @@ export type KindWords = {
   says: string;
   /** Whether only the person can put it right, so that the icon warns of it whoever asked for the sync. */
   needsYou?: boolean;
+  /** Whether nothing can be synced until the person signs in again: it needs them too, is said before anything else, and no button is offered. */
+  signIn?: boolean;
 };
 
 /**
@@ -69,14 +72,28 @@ export interface SyncHost {
   /** Whether the records have changed on the server since they were fetched, with nothing fetched. It asks the server, so `readSync` doesn't wait for it. */
   changedElsewhere(): Promise<boolean>;
   /**
-   * Fetch, and send what waits. A copy found damaged is left as it is, and that
-   * is why nothing was sent (`damaged`): the crate's `refresh` and
-   * `replay_apart` would put a new one in its place, which is only to be once
-   * the person was asked (`SyncIcon.replaces`). So too of `startAgain`.
+   * Sync now, and Refresh: fetch, send what waits, and show the records as they
+   * then are. With no copy here, one is taken. **A copy found damaged must be
+   * left as it is, and `damaged` answered as why nothing was sent**: the
+   * crate's `refresh` and `replay_apart` would put a new one in its place,
+   * which is only to be once the person was asked. So too of `startAgain`.
    */
   sync(): Promise<Sent>;
-  /** Start again from the records as last synced; refused, as `records_changed`, where what is there is no longer what the person was `warned` of. */
+  /**
+   * The same, but a damaged copy is replaced by a new one from the server, and
+   * what waits is tried over that. Called only as the person has just agreed
+   * to it, for that once: never remember it for a later sync.
+   */
+  replaceDamaged(): Promise<Sent>;
+  /** Start again from the records as last synced; refused, as `records_changed` with nothing changed, where the saves waiting and the commit the records are at are no longer those the person was `warned` of. */
   startAgain(warned: Warned): Promise<Sent>;
+  /** Whether what was read is of the records that the page shows now, and not of others, as while one logbook is changed for another. Asked each time the icon is drawn; no icon is shown where it isn't. */
+  isShown(read: SyncRead): boolean;
+  /** Where the popover's links lead, once it has closed: to Profile, and to the changes that need an answer. */
+  toProfile(): unknown;
+  toAnswers(): unknown;
+  /** Whether why the icon needs the person is before them already, as in a toast, so that a screen reader is told only its name. `leads` is `SyncIcon.leads`, and `came` what the last sync came to. */
+  isSaid?(leads: string, came: Sent | "unanswered" | null): boolean;
 }
 
 /** What is read of the host for the icon: part of its `SyncFacts`. Null is not known, and never none. */

@@ -1,0 +1,224 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The sync icon as drawn: an icon-only button, the last in each toolbar it is
+// put in, whose icon says the state, and one popover for them all, which says
+// the rest. It began as pilot-training's. What it shows is `icon.ts`'s, from
+// what `watch.ts` keeps; what is said to a screen reader, and when, `said.ts`'s.
+//
+// - **Ionic is the application's**, a peer dependency: its elements are used by
+//   their names, and nothing of it is imported, so that the application
+//   defines them, with the icons, as it does its own (README).
+// - **The button's name says the state in words**: its own text, visually
+//   hidden, not an `aria-label`, which Ionic copies into its native button once
+//   and never again; and `title`, as its tooltip. The icon, the badge and the
+//   mark are hidden from a screen reader.
+// - **The popover's button is kept as it is drawn again**, so that it keeps the
+//   focus, or is given it back once it is no longer disabled.
+
+import type { Failure, Sent, SyncHost } from "./host.ts";
+import type { Replaces, SaysLine, SyncIcon } from "./icon.ts";
+import { SyncSaid, type PopoverShown } from "./said.ts";
+import { SyncWatch, type PageFacts } from "./watch.ts";
+
+type Popover = HTMLElement & { present(event?: Event): Promise<void>; dismiss(): Promise<boolean> };
+type Alert = HTMLElement & { present(): Promise<void>; dismiss(): Promise<boolean>; onDidDismiss(): Promise<{ role?: string }> };
+type Button = HTMLElement & { disabled: boolean };
+
+/** Ionic's elements that this uses, which the application defines. */
+const ELEMENTS = ["ion-alert", "ion-button", "ion-buttons", "ion-icon", "ion-popover"];
+
+export class SyncIcons {
+  private readonly watch: SyncWatch;
+  private readonly said = new SyncSaid({
+    icon: (icon) => this.drawBars(icon),
+    popover: (shown) => this.drawPopover(shown),
+    close: () => this.close(),
+    say: (words) => void (this.outside.textContent = words),
+    sayInside: (words) => void (this.inside.textContent = words),
+    focusPopover: () => void (this.says.contains(document.activeElement) || this.dialog().focus()),
+    refocus: () => this.refocus(),
+    ask: (question) => this.ask(question),
+  });
+  private readonly popup: Popover;
+  private readonly says = make("div");
+  private readonly words = make("span");
+  private readonly action = make("ion-button", { size: "small", fill: "outline", hidden: "" }, this.words) as Button;
+  private readonly inside = make("p", { class: "gds-sync-hidden", role: "status" });
+  private readonly outside = make("p", { class: "gds-sync-hidden", role: "status" });
+  /** The buttons drawn; and those of them kept for as long as the page is, where a page's own goes with it. */
+  private readonly kept = new Set<HTMLElement>();
+  private bars: HTMLElement[] = [];
+  private shown: SyncIcon | null = null;
+  private question: Alert | null = null;
+  /** Its button had the focus as it was disabled. */
+  private hasLostFocus = false;
+
+  /** Put the icon in each of `toolbars`, which stay for as long as the page does. Hidden until `look` has first read how things are. */
+  constructor(host: SyncHost, toolbars: Iterable<HTMLElement> = []) {
+    const missing = ELEMENTS.filter((name) => !customElements.get(name));
+    if (missing.length) throw new Error(`define ${missing.join(", ")} before the sync icon is made`);
+    this.watch = new SyncWatch(host, (icon, isSaid) => this.said.show(icon, isSaid));
+    // Before 9.1, Ionic gives a popover no role of its own.
+    this.popup = make("ion-popover", { class: "gds-sync-popover", role: "dialog" }, make("div", { class: "gds-sync-says" }, this.says, this.action, this.inside)) as unknown as Popover;
+    root().append(this.popup, this.outside);
+    this.popup.addEventListener("ionPopoverWillPresent", () => {
+      this.said.opens();
+      // Another window may have saved or synced since.
+      void this.watch.look();
+    });
+    this.popup.addEventListener("ionPopoverWillDismiss", () => {
+      this.hasLostFocus = false;
+      this.said.closes();
+    });
+    this.popup.addEventListener("ionPopoverDidDismiss", () => {
+      this.says.replaceChildren();
+      this.inside.textContent = "";
+    });
+    this.action.addEventListener("click", () => void this.said.press((icon, isAgreed) => this.watch.press(icon, isAgreed)));
+    this.says.addEventListener("click", (event) => {
+      if (!(event.target instanceof HTMLAnchorElement)) return;
+      event.preventDefault();
+      const isAnswers = event.target.dataset.to === "answers";
+      // The popover, and the entry it may have in the history, go first.
+      void this.popup.dismiss().then(() => (isAnswers ? host.toAnswers() : host.toProfile()));
+    });
+    for (const toolbar of toolbars) this.kept.add(this.addTo(toolbar));
+  }
+
+  /** Put the icon last in `toolbar`, drawn as the others are: a page's, let go once the page has gone. */
+  addTo(toolbar: HTMLElement): HTMLElement {
+    const button = make(
+      "ion-button",
+      { class: "gds-sync" },
+      make("ion-icon", { slot: "icon-only", "aria-hidden": "true" }),
+      make("span", { class: "gds-sync-badge", "aria-hidden": "true" }),
+      make("ion-icon", { class: "gds-sync-mark", name: "alert-circle", "aria-hidden": "true" }),
+      make("span", { class: "gds-sync-name gds-sync-hidden" }),
+    );
+    button.addEventListener("click", (event) => void this.popup.present(event));
+    const bar = make("ion-buttons", { slot: "end" }, button);
+    toolbar.append(bar);
+    this.bars = [...this.bars.filter((each) => each.isConnected || this.kept.has(each)), bar];
+    drawBar(bar, this.shown);
+    return bar;
+  }
+
+  /** Read how things are, and draw it: as the page starts, after each save, and as it is come back to. */
+  look(): Promise<void> {
+    return this.watch.look();
+  }
+
+  /** Make a sync of the application's own (`run`), after any under way, with the icon turning meanwhile. As `SyncHost.sync`, it must leave a damaged copy as it is. */
+  during(run: () => Promise<Sent>): Promise<void> {
+    return this.watch.during(run);
+  }
+
+  /** What only the page knows, as it changes. */
+  knows(facts: Partial<PageFacts>): void {
+    this.watch.knows(facts);
+  }
+
+  /** What was learnt of the sign-in with no sync: a failure, as that it has ended; or null, once somebody has signed in. */
+  heard(why: Failure | null): void {
+    this.watch.heard(why);
+  }
+
+  /** Ask the server whether the records have changed elsewhere, and draw that. */
+  askElsewhere(): Promise<void> {
+    return this.watch.askElsewhere();
+  }
+
+  /** Whether the popover is open. */
+  get isOpen(): boolean {
+    return this.said.isOpen;
+  }
+
+  /** Close the popover, and what is asked over it: as the records shown are gone, say. */
+  close(): void {
+    void this.question?.dismiss();
+    void this.popup.dismiss();
+  }
+
+  private drawBars(icon: SyncIcon | null): void {
+    this.shown = icon;
+    for (const bar of this.bars) drawBar(bar, icon);
+  }
+
+  private drawPopover({ name, says, button, disabled }: PopoverShown): void {
+    this.dialog().setAttribute("aria-label", name);
+    const lines = says.map((line) => make("p", {}, ...parts(line)));
+    // Left alone where nothing has changed, for a link in it that has the focus.
+    if (lines.map((line) => line.outerHTML).join("") !== this.says.innerHTML) this.says.replaceChildren(...lines);
+    this.action.hidden = !button;
+    // Its words are a span's: Stencil patches an Ionic element's own `textContent`.
+    this.words.textContent = button;
+    if (disabled && document.activeElement === this.action) this.hasLostFocus = true;
+    this.action.disabled = disabled;
+    if (disabled || !this.hasLostFocus) return;
+    this.hasLostFocus = false;
+    this.refocus();
+  }
+
+  /** What is the dialog to a screen reader: from Ionic 9.1 on an element inside the popover, which takes a name the popover has only as it is first drawn; before, the popover itself, by the role it was made with. */
+  private dialog(): HTMLElement {
+    return this.popup.shadowRoot?.querySelector<HTMLElement>('[role="dialog"]') ?? this.popup;
+  }
+
+  private refocus(): void {
+    if (![document.body, this.popup, null].includes(document.activeElement as HTMLElement | null)) return;
+    if (this.action.hidden) this.dialog().focus();
+    else void focusButton(this.action);
+  }
+
+  private async ask({ heading, words }: Replaces): Promise<boolean> {
+    const buttons = [{ text: "Cancel", role: "cancel" }, { text: "Refresh", role: "destructive" }];
+    // Ionic takes it out of the page again once it has closed.
+    const alert = (this.question = Object.assign(document.createElement("ion-alert") as Alert, { header: heading, message: words, buttons }));
+    root().append(alert);
+    await frame();
+    await alert.present();
+    const { role } = await alert.onDidDismiss();
+    this.question = null;
+    return role === "destructive";
+  }
+}
+
+const root = (): Element => document.querySelector("ion-app") ?? document.body;
+
+const frame = (): Promise<unknown> => new Promise((done) => requestAnimationFrame(done));
+
+function make(tag: string, attributes: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElement {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  element.append(...children);
+  return element;
+}
+
+function drawBar(bar: HTMLElement, icon: SyncIcon | null): void {
+  bar.hidden = !icon;
+  if (!icon) return;
+  const find = (selector: string) => bar.querySelector<HTMLElement>(selector)!;
+  const [button, badge] = [find(".gds-sync"), find(".gds-sync-badge")];
+  button.title = icon.name;
+  button.classList.toggle("gds-sync-turning", icon.turning);
+  button.classList.toggle("gds-sync-needs-you", icon.needsYou);
+  find("ion-icon").setAttribute("name", icon.icon);
+  find(".gds-sync-mark").hidden = !icon.needsYou;
+  find(".gds-sync-name").textContent = icon.name;
+  [badge.textContent, badge.hidden] = [icon.badge, !icon.badge];
+}
+
+/** A line's parts: its words, or those around its link. */
+const parts = (line: SaysLine): (string | Node)[] =>
+  typeof line === "string" ? [line] : [line[0], make("a", { href: "#", "data-to": line[3] ?? "profile" }, line[1]), line[2]];
+
+/** Focus an `ion-button`, by the button it draws in itself, which is disabled still for a frame or so after it was. */
+async function focusButton(button: Button): Promise<void> {
+  for (let frames = 0; frames < 10; frames += 1) {
+    const inner = button.shadowRoot?.querySelector("button");
+    if (inner && !inner.disabled) return inner.focus();
+    await frame();
+  }
+}

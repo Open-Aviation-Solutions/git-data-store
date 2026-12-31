@@ -1,0 +1,91 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+   License, v. 2.0. If a copy of the MPL was not distributed with this
+   file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The sync icon and its popover (`sync-icons.ts`), in the colours of the
+   application's Ionic theme. */
+
+/* As any author's `display` would show what is hidden. */
+.gds-sync-badge[hidden],
+.gds-sync-mark[hidden],
+.gds-sync-says ion-button[hidden] {
+  display: none;
+}
+
+.gds-sync-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+ion-button.gds-sync {
+  position: relative;
+}
+
+/* How many changes wait, over the icon's corner. It and the mark stop growing
+   with larger text, as Ionic's button does, so that neither covers the other. */
+.gds-sync-badge {
+  position: absolute;
+  top: 0;
+  right: -0.25rem;
+  min-width: min(1.125rem, 22px);
+  height: min(1.125rem, 22px);
+  padding: 0 min(0.25rem, 5px);
+  border-radius: 11px;
+  background: var(--ion-color-primary);
+  color: var(--ion-color-primary-contrast);
+  font-size: min(0.6875rem, 13px);
+  font-weight: 600;
+  line-height: min(1.125rem, 22px);
+  text-align: center;
+}
+
+ion-button.gds-sync-turning ion-icon {
+  animation: gds-sync-turning 1.2s linear infinite;
+}
+
+@keyframes gds-sync-turning {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ion-button.gds-sync-turning ion-icon {
+    animation: none;
+  }
+}
+
+/* Where it needs the person: in the warning colour, with an alert mark at its
+   foot, so that it is not told by colour alone, ringed in the toolbar's colour
+   to stand apart from the cloud. */
+ion-button.gds-sync-needs-you {
+  --color: var(--ion-color-warning);
+}
+
+.gds-sync-mark {
+  position: absolute;
+  left: -0.25rem;
+  bottom: 0;
+  border-radius: 50%;
+  background: var(--ion-toolbar-background, var(--ion-background-color, #fff));
+  color: var(--ion-color-warning);
+  font-size: min(0.875rem, 17px);
+}
+
+/* Wider than Ionic's, for larger text, and within a phone's width. */
+.gds-sync-popover {
+  --width: min(18rem, 100vw - 2rem);
+}
+
+.gds-sync-says {
+  padding: 1rem;
+}
+
+.gds-sync-says p:not(.gds-sync-hidden) {
+  margin: 0 0 0.5rem;
+}

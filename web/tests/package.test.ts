@@ -23,7 +23,7 @@ test("the package and the crate share their major and minor version", () => {
 test("it would be published as its built modules and their types, with the licence and the README", () => {
   const packed = execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
   const files = (JSON.parse(packed) as { files: { path: string }[] }[])[0].files.map(({ path }) => path);
-  const built = readdirSync(new URL("../src/", import.meta.url)).flatMap((source) => [".js", ".d.ts"].map((ending) => `dist/${source.replace(/\.ts$/, ending)}`));
+  const built = readdirSync(new URL("../src/", import.meta.url)).flatMap((source) => (source.endsWith(".css") ? [`dist/${source}`] : [".js", ".d.ts"].map((ending) => `dist/${source.replace(/\.ts$/, ending)}`)));
   assert.deepEqual(files.sort(), [...built, "LICENSE", "README.md", "package.json"].sort());
   assert.equal(read("LICENSE"), read("../LICENSE"));
 });
@@ -32,6 +32,14 @@ test("an application takes it by its name", async () => {
   assert.equal(typeof (await import(name)).syncIcon, "function");
   // Its version too, which an application's own test holds to its crate's (ADR 0002).
   assert.equal(createRequire(import.meta.url)(`${name}/package.json`).version, version);
+});
+
+test("the README names each of Ionic's elements and icons that an application is to define", () => {
+  const readme = read("README.md");
+  const elements = /const ELEMENTS = \[(.*)\]/.exec(read("src/sync-icons.ts"))![1].match(/ion-[a-z]+/g)!;
+  const icons = read("src/icon.ts").match(/(?<=")(cloud|sync)-[a-z-]*outline(?=")/g)!;
+  assert.deepEqual([elements.length, new Set(icons).size], [5, 6]);
+  for (const name of [...elements, ...icons, "alert-circle"]) assert.ok(readme.includes(`\`${name}\``), name);
 });
 
 /** The jobs of a workflow that may ask for a token to publish with, and what each runs. */

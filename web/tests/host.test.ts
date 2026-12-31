@@ -15,7 +15,7 @@ import { MadeUpHost } from "./made-up-host.ts";
 beforeEach(() => void mock.method(console, "error", () => {}));
 
 const drawn = async (host: MadeUpHost, came: Came = null): Promise<SyncIcon> =>
-  syncIcon({ ...(await readSync(host)), changed: await host.changedElsewhere(), syncing: false, asked: false, busy: false, came }, host.called)!;
+  syncIcon({ ...(await readSync(host)), ofOthers: false, changed: await host.changedElsewhere(), syncing: false, asked: false, busy: false, came }, host.called)!;
 
 test("a change waits, fails to sync out of reach, and is synced", async () => {
   const host = new MadeUpHost();
@@ -76,7 +76,7 @@ test("what waits not being read is not that nothing does, nor that there is no r
   assert.deepEqual([repository, refused, damaged], [null, null, null]);
   host.syncState = async () => ({ state: "damaged", waiting: 0, in_question: 0, asks: 0, fetched: null, backed_up: null });
   const it = await drawn(host);
-  assert.deepEqual([it.action, !!it.replaces, it.says], ["refresh", true, ["The copy of your notes on this device is damaged. Refresh takes a new one from GitHub in its place."]]);
+  assert.deepEqual([it.action, !!it.replaces, it.says], ["refresh", true, ["The copy of your notes on this device is damaged. If your notes are on GitHub, Refresh can take a new one from there in its place."]]);
 });
 
 test("the changes that need an answer are as the host reads them now, with the state or without, and as last read only where neither can be", async () => {
@@ -85,7 +85,7 @@ test("the changes that need an answer are as the host reads them now, with the s
   const { syncState, waiting } = host;
   const first = await readSync(host);
   host.syncState = rejects;
-  const named = async (read: SyncRead) => syncIcon({ ...read, changed: null, syncing: false, asked: false, busy: false, came: null }, host.called)!.name;
+  const named = async (read: SyncRead) => syncIcon({ ...read, ofOthers: false, changed: null, syncing: false, asked: false, busy: false, came: null }, host.called)!.name;
   assert.equal(await named(await readSync(host)), "Sync needs you. 1 change to settle");
   host.saves = host.asked = [];
   const answered = await readSync(host, first);

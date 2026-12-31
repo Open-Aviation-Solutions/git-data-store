@@ -30,6 +30,10 @@ export class MadeUpHost implements SyncHost {
   fails: Failure | null = null;
   /** Why neither the state nor what waits can be read. */
   unread: Failure | null = null;
+  /** What was read is of the records shown. */
+  shown = true;
+  /** Each call that syncs, or leads somewhere, as it was made. */
+  readonly calls: string[] = [];
   private backedUp = DAY;
 
   async syncState(): Promise<SyncState> {
@@ -50,6 +54,30 @@ export class MadeUpHost implements SyncHost {
   }
 
   async sync(): Promise<Sent> {
+    this.calls.push("sync");
+    return this.synced();
+  }
+
+  async replaceDamaged(): Promise<Sent> {
+    this.calls.push("replaceDamaged");
+    // Out of reach, the damaged one is left.
+    if (!this.fails) [this.damaged, this.unread, this.disagreement] = [false, null, ""];
+    return this.synced();
+  }
+
+  isShown(): boolean {
+    return this.shown;
+  }
+
+  toProfile(): void {
+    this.calls.push("toProfile");
+  }
+
+  toAnswers(): void {
+    this.calls.push("toAnswers");
+  }
+
+  private synced(): Sent {
     if (this.fails) return { not_sent: this.fails, failed: null };
     if (this.damaged) return { not_sent: { kind: "damaged", why: "made up" }, failed: null };
     if (this.disagreement) return { not_sent: { kind: "disagreement", why: this.disagreement }, failed: null };
@@ -59,9 +87,11 @@ export class MadeUpHost implements SyncHost {
   }
 
   async startAgain(warned: Warned): Promise<Sent> {
+    this.calls.push("startAgain");
+    if (this.inDoubt) throw refusal("in_doubt");
     if (JSON.stringify([warned.saves, warned.at]) !== JSON.stringify([this.saves, this.at])) throw refusal("records_changed");
     this.disagreement = "";
-    return this.sync();
+    return this.synced();
   }
 
   private readable(): void {
@@ -69,4 +99,7 @@ export class MadeUpHost implements SyncHost {
   }
 }
 
-const refusal = (kind: string) => Object.assign(new Error("made up"), { failure: { kind, why: "made up" } });
+export const refusal = (kind: string) => Object.assign(new Error("made up"), { failure: { kind, why: "made up" } });
+
+/** One with these facts. */
+export const hostWith = (facts: Partial<MadeUpHost & SyncHost>): MadeUpHost => Object.assign(new MadeUpHost(), facts);

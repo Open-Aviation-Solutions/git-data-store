@@ -7,7 +7,7 @@
 // Nothing here says send, fetch, git or repository, which the person need not
 // know; nor what the records are, which the host says.
 
-import type { Called, KindWords, Sent } from "./host.ts";
+import type { Called, Failure, KindWords, Sent } from "./host.ts";
 
 /** What the last sync came to: null where nothing is to be said of it, "unanswered" where the call answered nothing. */
 export type Came = Sent | "unanswered" | null;
@@ -26,7 +26,7 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
   return {
     moved_on: { says: `${Yours} ${were} changed on another device meanwhile. Try again.` },
     not_taken: { says: "Your changes were not taken. Try again." },
-    token_refused: { says: "Your sign-in was refused. Sign in again on your Profile.", needsYou: true },
+    token_refused: { says: "Your sign-in was refused. Sign in again on your Profile.", signIn: true },
     unreachable: { says: `You are offline, or ${yours} can’t be synced just now. Check your connection, then try again.` },
     certificate: { says: `The connection’s certificate could not be checked, so ${yours} can’t be synced.` },
     // Never "try again": that would put a new copy in its place unasked (`SyncIcon.replaces`).
@@ -36,10 +36,12 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
     // Said where the state doesn't say them already (`syncIcon`).
     disagreement: { says: `The changes waiting on this device no longer match its copy of ${yours}, so nothing was synced.` },
     in_doubt: { says: "A sync from this device may have arrived without being noted. Try again." },
-    no_token: { says: "You are not signed in. Sign in on your Profile.", needsYou: true },
-    sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", needsYou: true },
-    not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", needsYou: true },
-    not_for_repository: { says: `Your sign-in is not for ${yours}. Sign in again on your Profile.`, needsYou: true },
+    // Start again, refused as what is here is no longer what the person was warned of (`SyncHost.startAgain`).
+    records_changed: { says: "It did not start again, as what is on this device has changed since you were told of it. Nothing was changed." },
+    no_token: { says: "You are not signed in. Sign in on your Profile.", signIn: true },
+    sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", signIn: true },
+    not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", signIn: true },
+    not_for_repository: { says: `Your sign-in is not for ${yours}. Sign in again on your Profile.`, signIn: true },
     sign_in_refused: { says: "Your sign-in could not be renewed just now. Try again later." },
     not_now: { says: "Your sign-in could not be read just now. Try again." },
     repository_public: notPrivate,
@@ -82,7 +84,39 @@ const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.
 export const cameNeedsYou = (came: Came, called: Called): boolean =>
   came !== null && came !== "unanswered" && (cantRead(came) || kindNeedsYou(came, called));
 
-const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && !!worded(not_sent.kind, called)?.needsYou;
+const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && failureNeedsYou(not_sent, called);
+
+/** Whether only the person can put a failure right. */
+export function failureNeedsYou({ kind }: Failure, called: Called): boolean {
+  const words = worded(kind, called);
+  return !!words?.needsYou || !!words?.signIn;
+}
+
+/** Whether nothing can be synced until the person signs in again: said before anything else, with no button. */
+export const signInEnded = (came: Came, called: Called): boolean =>
+  came !== null && came !== "unanswered" && !!came.not_sent && !!worded(came.not_sent.kind, called)?.signIn;
+
+/** Whether a sync that came to this fetched from the server: with no reason, or with one found only after. */
+export const reached = (came: Came): boolean =>
+  came !== null && came !== "unanswered" && (!came.not_sent || ["moved_on", "not_taken"].includes(came.not_sent.kind));
+
+/**
+ * What there is to say once a sync has come to `now`: that, but for a warning
+ * `before` it that it doesn't settle, which stays: one that only the person
+ * can put right, until the server was reached, or refused with another such;
+ * and that something here can't be read, where `now` answers nothing of it.
+ * That the copy is damaged is kept apart (`SyncWatch`): it neither stays here,
+ * nor settles anything.
+ */
+export function following(before: Came, now: Came, called: Called): Came {
+  const had = before === "unanswered" ? null : before;
+  const sent = now === "unanswered" ? null : now;
+  const isWarning = (one: Sent | null) => !!one && one.not_sent?.kind !== "damaged" && kindNeedsYou(one, called);
+  const stays = isWarning(had) && !isWarning(sent) && !reached(now);
+  const failed = sent ? sent.failed : (had?.failed ?? null);
+  if (!stays && !failed) return now;
+  return { not_sent: stays ? had!.not_sent : sent ? sent.not_sent : now && { kind: "unanswered", why: "" }, failed };
+}
 
 /**
  * What a sync came to, beside the button there is to try it again by, or with

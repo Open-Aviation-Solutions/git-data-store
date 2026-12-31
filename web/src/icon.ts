@@ -6,11 +6,14 @@
 // sync state and from what the page knows of its own syncs. Nothing is drawn
 // here. It began as pilot-training's, with pilot-logbook's cases.
 
-import { calledIn, cameNeedsYou, cameWords, COPY_UNREAD, disagreementWords, type Came } from "./failures.ts";
+import { calledIn, cameNeedsYou, cameWords, COPY_UNREAD, disagreementWords, signInEnded, type Came } from "./failures.ts";
 import type { Called, SyncRead, Warned } from "./host.ts";
 
 /** The words of the popover's button. */
 export const SYNC_BUTTON = { sync: "Sync now", again: "Start again", refresh: "Refresh" } as const;
+
+/** Said where Start again comes while the popover is open: it is offered only after its warning, once that is opened again. */
+export const START_AGAIN_REOPEN = "To start again, close this and open it again.";
 
 /** A line of the popover: words, or the words before a link, its own, and those after: to Profile, or to the changes that need an answer (`answers`). */
 export type SaysLine = string | readonly [before: string, link: string, after: string, to?: "answers"];
@@ -55,6 +58,8 @@ export interface SyncIcon {
 
 /** What the icon is drawn from: what was read of the host (`readSync`), and what the page knows of its own syncs. */
 export interface SyncFacts extends SyncRead {
+  /** Whether what was read is of other records than those shown (`SyncHost.isShown`), of which nothing is said. */
+  ofOthers: boolean;
   /** Whether the page was loaded with the records unread, which are then not shown, nor are the changes that need an answer. */
   unread?: boolean;
   /** Whether the records have changed elsewhere since they last synced here (`changedElsewhere`); null where that isn't known, of which nothing is said. */
@@ -96,15 +101,20 @@ function disagreed(refused: boolean, offered: boolean, called: Called): string {
     : `${why} Start again goes back to ${yours} as ${they} ${were} last synced, and tries each change waiting here over ${them} again once ${yours} can be synced. ${NOT_KEPT}`;
 }
 
-const NOT_KEPT = "One that no longer fits is asked about. Anything else on this device that isn’t on GitHub will not be kept.";
+const FITS_NO_LONGER = "One that no longer fits is asked about.";
+const NOT_KEPT = `${FITS_NO_LONGER} Anything else on this device that isn’t on GitHub will not be kept.`;
 
-/** What is asked before a new copy takes a damaged one's place, with so many changes `waiting` over it, null where that isn't known. */
+/**
+ * What is asked before a new copy takes a damaged one's place, with so many
+ * changes `waiting` over it, null where that isn't known. GitHub may have none
+ * to take, and the damaged one is then kept: never that there will be one.
+ */
 function replacing(waiting: number | null, called: Called): Replaces {
-  const { yours } = calledIn(called);
-  const [tries, notKept] = waiting !== 0 ? [`, and tries ${waiting ? "each" : "any"} change waiting here over it`, NOT_KEPT] : ["", "Anything on this device that isn’t on GitHub will not be kept."];
+  const { yours, are } = calledIn(called);
+  const [tries, notKept] = waiting !== 0 ? [`, and try ${waiting ? "each" : "any"} change waiting here over it. ${FITS_NO_LONGER}`, "anything else"] : [".", "anything"];
   return {
     heading: `Replace the damaged copy of ${yours}?`,
-    words: `Refresh takes a new copy of ${yours} from GitHub in its place${tries}. ${notKept}`,
+    words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${notKept} on this device that isn’t on GitHub is not kept.`,
     declined: `Not refreshed: the copy of ${yours} on this device was left as it is.`,
   };
 }
@@ -117,11 +127,14 @@ function linked(words: string): SaysLine {
 
 /**
  * What the sync icon shows: the first that holds of not connected, syncing,
- * needs the person, changes waiting, changed elsewhere, and synced. Whichever
+ * needs the person, changes waiting, changed elsewhere, and synced. Of what
+ * needs the person, a sign-in that has ended is said first, with no button, as
+ * nothing can be synced until they sign in again. Whichever
  * leads, but while it syncs, the badge is the changes to be synced, or tried
  * again; those that need an answer are named beside them, and are led to
  * wherever an answer would be taken. Null, for no icon, with no copy of the
- * records here and no changes kept. Where the state can't be read it says that,
+ * records here and no changes kept; and where what was read is of other
+ * records than those shown. Where the state can't be read it says that,
  * and what is known all the same, and never that the records are synced; and
  * where what a button would do can't be told, there is none.
  */
@@ -133,7 +146,9 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const asks = sync?.asks ?? facts.asks ?? before?.asks ?? 0;
   const all = sync ? sync.waiting + sync.in_question : asks;
   const waiting = all - asks;
-  if (state === "none" && !all) return null;
+  if (facts.ofOthers || (state === "none" && !all)) return null;
+  // The two read of different records, as between two reads of a connect or a disconnect. With no copy, or one damaged, the state says nothing of a repository.
+  if (repository !== null && sync && state !== "none" && state !== "damaged" && (state === "on_this_device") === repository) return null;
   const plain = { badge: "", turning: false, needsYou: false, disabled: false, warns: null, replaces: null, asked: false, outcome: "", leads: "" };
   const notShownHere = `${Yours} could not be read, so ${they} ${are} not shown.`;
   if (state === "on_this_device") return { ...plain, icon: "cloud-offline-outline", name: "Not synced with GitHub", says: [onThisDevice(called), ...(unread ? [notShownHere] : [])], action: null };
@@ -149,11 +164,12 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const cantTell = !damaged && (facts.damaged === null || (state === "disagreement" && !warns));
   // With no copy, Refresh takes one and keeps the changes, so nothing is asked; Sync now would be refused while an earlier sync is in doubt.
   const takes = damaged || state === "none";
+  const signedOut = signInEnded(came, called);
   const nowhere = repository === false && (takes || !sync);
   const offered: SyncIcon["action"] = nowhere ? null : takes || state === "synced" ? "refresh" : state === "disagreement" && !refused ? "again" : "sync";
-  const action: SyncIcon["action"] = cantTell || (notOffered && offered !== "refresh") ? null : offered;
+  const action: SyncIcon["action"] = cantTell || signedOut || (notOffered && offered !== "refresh") ? null : offered;
   const replaces = damaged && action ? replacing(sync ? all : null, called) : null;
-  const takesNew = replaces ? " Refresh takes a new one from GitHub in its place." : "";
+  const takesNew = replaces ? ` If ${yours} ${are} on GitHub, Refresh can take a new one from there in its place.` : "";
   const held = damaged
     ? `The copy of ${yours} on this device ${copyUnread ? "can’t be read, so nothing can be saved" : "is damaged"}.${takesNew}`
     : state === "none" ? `There is no copy of ${yours} on this device, only the changes waiting to be synced.${action ? " Refresh takes one from GitHub." : ""}`
@@ -179,7 +195,7 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const were = !sync && before ? before.waiting + before.in_question - before.asks : 0;
   const lastRead = were > 0 ? `When last read, ${were === 1 ? "1 change was" : `${were} changes were`} not synced yet.` : "";
   const whyFailed = linked(failed);
-  const needs = [held, notShown, cameNeedsYou(why, called) ? whyFailed : "", answers, inDoubt].filter(Boolean);
+  const needs = [signedOut ? whyFailed : "", held, notShown, !signedOut && cameNeedsYou(why, called) ? whyFailed : "", answers, inDoubt].filter(Boolean);
   const leads = !needs.length ? "" : needs[0] === whyFailed ? "came" : held && damaged && !copyUnread ? "damaged" : (held && !copyUnread) || needs[0] === inDoubt ? state : "";
   const onlyHere = !sync && nowhere && !damaged;
   const count = onlyHere ? onThisDevice(called) : !sync ? !nowhere && `It can’t be told just now whether ${yours} ${are} synced.` : waiting ? `${waiting === 1 ? "1 change is" : `${waiting} changes are`} not synced yet.` : "";
@@ -188,7 +204,7 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const notInCopy = toTry ? `${toTry} of them can’t be shown in ${yours} yet.` : "";
   const found = sync?.state === "disagreement" && !damaged ? disagreementWords(sync.why, called) : "";
   // Where the state can't be read either, that may well last, and reloading would not mend it.
-  const noButton: SaysLine = !cantTell || nowhere ? "" : sync ? "What can be done here can’t be read just now. Reload the page." : ["What can be done here can’t be read. Your ", "Profile", " says more."];
+  const noButton: SaysLine = !cantTell || nowhere || signedOut ? "" : sync ? "What can be done here can’t be read just now. Reload the page." : ["What can be done here can’t be read. Your ", "Profile", " says more."];
   const rest = [count, notInCopy, found, lastRead, changed ? `${Yours} ${have} changed elsewhere.` : "", last, notOffered, noButton, needs.includes(whyFailed) ? "" : whyFailed];
   const says = [...needs, ...rest].filter((line): line is SaysLine => !!line);
   const counted = [

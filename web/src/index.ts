@@ -5,3 +5,5 @@
 export * from "./host.ts";
 export * from "./failures.ts";
 export * from "./icon.ts";
+export { SyncIcons } from "./sync-icons.ts";
+export type { PageFacts } from "./watch.ts";

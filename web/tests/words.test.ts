@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { kindsWorded } from "../src/failures.ts";
-import { cameWords, SYNC_BUTTON, syncIcon, type Came, type SyncFacts, type SyncState } from "../src/index.ts";
+import { cameWords, START_AGAIN_REOPEN, SYNC_BUTTON, syncIcon, type Came, type SyncFacts, type SyncState } from "../src/index.ts";
 import { NOTES } from "./made-up-host.ts";
 
 const said = new Set<string>();
@@ -45,7 +45,7 @@ function* everyFacts(): Generator<SyncFacts> {
                         const last = { ...read, state: read.state ?? "waiting", waiting, in_question, asks, fetched: changed ? null : 1766000000, backed_up: null } as SyncState;
                         const warns = at === undefined ? null : { saves: ["1"], at };
                         // Read now, or with no state, only as last read.
-                        yield { sync: read.state && last, before: read.state ? null : last, asks: null, stopped: null, warns, repository, refused, damaged, unread, changed, notOffered, syncing, asked: false, busy: refused, came };
+                        yield { ofOthers: false, sync: read.state && last, before: read.state ? null : last, asks: null, stopped: null, warns, repository, refused, damaged, unread, changed, notOffered, syncing, asked: false, busy: refused, came };
                       }
 }
 
@@ -57,13 +57,17 @@ test("in every combination of the facts, nothing is said to be synced that may n
     const damaged = facts.damaged || state === "damaged" || (state === "disagreement" && (facts.warns?.at === null || sync!.why === crate.disagreements[0])) || (came && came !== "unanswered" && came.not_sent?.kind === "damaged");
     const ok = (so: unknown, what: string) => so || assert.fail(`${what}: ${JSON.stringify({ facts, it })}`);
     if (!it) {
-      ok(state === "none" && !waiting && !in_question, "no icon");
+      // With nothing here; or read of other records, as a state that needs a repository where there is none, or the other way.
+      const isOther = state && facts.repository !== null && !["none", "damaged"].includes(state) && facts.repository === (state === "on_this_device");
+      ok((state === "none" && !waiting && !in_question) || isOther, "no icon");
       continue;
     }
     const says = JSON.stringify(it.says);
     if (it.name === "Synced" || says.includes('"Synced.')) ok(state === "synced" && !damaged && !facts.unread && !facts.changed && !facts.syncing, "synced");
     if (state === "on_this_device") continue;
-    if (damaged) ok(facts.repository === false ? !it.action : it.action === "refresh" && it.replaces, "damaged");
+    const isSignedOut = came && came !== "unanswered" && came.not_sent?.kind === "sign_in_ended";
+    if (isSignedOut) ok(!it.action && (facts.syncing || (it.needsYou && it.says[0][1] === "Profile")), "an ended sign-in");
+    else if (damaged) ok(facts.repository === false ? !it.action : it.action === "refresh" && it.replaces, "damaged");
     else ok(!it.replaces, "asked needlessly");
     if (facts.damaged === null && !damaged) ok(!it.action, "it may be damaged");
     // But that Start again comes after the Sync now there is.
@@ -75,6 +79,7 @@ test("in every combination of the facts, nothing is said to be synced that may n
 
 function collectAll(): void {
   collect(SYNC_BUTTON);
+  collect(START_AGAIN_REOPEN);
   for (const button of [...Object.values(SYNC_BUTTON), ""] as const) for (const came of cames) collect(cameWords(came, button, NOTES));
   for (const facts of everyFacts()) collect(syncIcon(facts, NOTES));
   for (const stopped of ["connecting", "disconnecting"] as const) collect(syncIcon({ ...everyFacts().next().value!, sync: null, stopped }, NOTES));
@@ -84,7 +89,7 @@ test("no words of the package's name an application, what its records are, or ho
   collectAll();
   const words = [...said].filter((one) => /\s/.test(one));
   // What it says in each corner is among them, so that this reads what a person would.
-  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
+  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /did not start again/, /close this and open/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
     assert.ok(words.some((word) => one.test(word)), String(one));
   const unsaid = /\b(send\w*|sent|push\w*|fetch\w*|commit\w*|repositor\w+|git|back(ed|ing)? up|browser|records?|logbooks?|checklists?|train\w*|pilots?|instructors?|flights?|lessons?)\b/i;
   assert.deepEqual(words.filter((one) => unsaid.test(one)), []);
