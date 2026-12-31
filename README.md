@@ -125,7 +125,7 @@ Report a problem, or propose a change, in this repository's
 ## Development
 
 Requires a Rust toolchain, a C linker (`build-essential` on Debian/Ubuntu),
-`git`, `curl` and `tar`, and Node 24 for the page's package. The first `make check` downloads
+`git`, `curl` and `tar`, and Node 24 and `jq` for the page's package. The first `make check` downloads
 [addlicense](https://github.com/google/addlicense)'s release binary into
 `.bin/`, and checks it against the checksum pinned in the `Makefile`. It also downloads a Chromium of
 Playwright's, where there is none, for the page's package's browser test, which needs the system's

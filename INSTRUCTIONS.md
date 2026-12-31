@@ -419,11 +419,14 @@ page's release was tested with, so that cargo has one choice for each crate
 ## Releasing
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
-`Cargo.lock`, and, for a new minor version, in `web/` too. Merging it is the
-crate's release. It does not release the page's package: once that is published
-at all, start its workflow by hand after the crate is out, for each new minor
-version ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then an
-application that takes the new crate finds no package to match it.
+`Cargo.lock`, and, for a new minor version, in `web/` too: `make check` fails
+where the two differ in major or minor, so CI refuses that pull request. **Before merging it, run
+`make web-browser-test-all` on it**, where `web/`'s version changes: CI leaves out the browser tests for a
+release, and the package isn't published where one fails, though the crate is. Merging it is the
+crate's release, and then the page's package's, by jobs of its own after the
+crate's, once the owner has published the package's first version by hand
+([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then nothing of it
+is published, and an application that takes the new crate finds no package to match it.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds
@@ -434,10 +437,29 @@ the commit `v<version>`. Don't push version tags by hand: nothing runs on them.
 A run that failed part-way is finished by re-running its failed jobs: the
 publishing job asks crates.io again before publishing and skips a version
 already there, and the tagging job leaves a tag that already names the commit.
+A job over its time limit shows as cancelled, not failed. GitHub doesn't say whether
+"Re-run failed jobs" takes that one in, so re-run it by the icon beside its name: the jobs
+that wait for it run again too. Don't re-run all the jobs, which leaves a version already
+published without its tag.
+Where the package's jobs (`ui-`) fail each time, the fault is real: mend it in a
+pull request that leaves both versions as they are. The push that merges it
+publishes the package, at the version the crate came out with, and nothing of the
+crate's.
 
-Only `main` can release. The publishing job runs in the `release` environment,
+**The package is published only where it reads just what the crate on crates.io has**, as a
+version on npm can't be replaced: `ui-version` compares `web/tests/from-the-crate.json` with
+that at the tag of the crate's version in the same commit, and stops where they differ. So
+mend a failed package job before merging a change to that file. After such a change, the
+package next comes out with the next minor version of both.
+
+Runs go one at a time, in the order of the pushes, and none is dropped. The
+crate never waits for the package in its own run, but the next push's run waits
+for all the jobs of the last to end: up to an hour, by their time limits.
+
+Only `main` can release. The crate's publishing job runs in the `release` environment,
 which GitHub allows only on `main`, and crates.io's trusted publisher accepts
-only that environment; `main` changes only through a pull request with CI
+only that environment, so the package's publishing job, which runs in the
+environment `npm`, can't publish the crate; `main` changes only through a pull request with CI
 passing.
 
 ### Setting it up
@@ -468,8 +490,8 @@ done, GitHub creates the `release` environment with no rule on it.
 `make help` lists the targets; `make check-crate` (lint with `cargo clippy
 --workspace --all-targets -- -D warnings`, format check, licence headers,
 tests; the lint and the tests once without the crate's features and once with
-them all) is what the Release workflow runs, as no code of an npm package is to
-run in a job that can publish. It leaves out what reads `web/` too (that the
+them all) is what the Release workflow runs before it publishes the crate, as no code of an npm package is to
+run in a job that can publish it. It leaves out what reads `web/` too (that the
 package's tests have what the crate spells, and its files' licence headers), so
 that no file there can hold up the crate's release. `make check`, which adds the page's package, is
 everything, and what CI runs, on a pull request that is not a draft: `make web-check`, then
