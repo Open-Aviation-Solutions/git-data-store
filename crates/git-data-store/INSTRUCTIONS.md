@@ -1182,7 +1182,8 @@ by force); or, with none, where the server's ref has all that is shown. **Anythi
 said, in `Waiting::disagreement`, and nothing is moved or dropped**: a file brought back from a
 backup older than the copy, or none, or a server's ref that is gone from a copy made since
 saves were kept here. Then
-`put`, its answers, `send` and `apply` are refused, a refresh only notes where the server's branch is, reads
+`put`, its answers, `send` and `apply` are refused, a refresh only notes where the server's branch is
+(and shows it, where that was all that was lost, nothing waits, and it has all that is shown), reads
 show the branch as it is, and the person decides, through the application
 (pilot-logbook#426).
 `start_again` is the way out: it drops
@@ -1202,13 +1203,14 @@ state, and what the application then does. `start_again_tests.rs` goes over ever
 | The state | What `waiting` and `commit` tell of | It answers | The application then |
 |---|---|---|---|
 | No copy, with saves | they disagree; the saves, and no commit | `Error::Disagreement`: refresh first | refreshes, with nothing to ask: that takes a copy and keeps the saves |
-| The copy can't be read: its branch, that and the server's ref, or the commit is lost | with saves, they disagree; no commit, unless only its files are lost | `Error::Damaged` | asks the person, then refreshes, which replaces the copy and keeps it |
+| The copy can't be read: its branch, its commit or that one's files are lost | with saves, they disagree; no commit where the branch is lost, and else the commit, though it can't be read | `Error::Damaged` | asks the person, then refreshes, which replaces the copy and keeps it |
+| The branch and the server's ref are both lost, or the repository had no commit when it was fetched, with saves | they disagree; the saves, and no commit | `Error::Damaged` | the same; but a repository still with no commit gives the same again, until it has one |
 | Noted as damaged, though it can be read | whatever they do | `Error::Damaged` | the same |
 | The server's ref is lost, whatever else they disagree over | they disagree; the saves and the commit | `Error::Disagreement`: refresh first | refreshes, and warns anew if they still disagree |
 | The copy doesn't show the saves as they were kept | the same | `Again` | replays them |
-| The copy shows commits that no save names | they disagree; no saves, and the commit | `Again`, with none | goes on: nothing is to be tried |
+| The copy shows commits that no save names | they disagree; no saves, or only ones with no commit here, and the commit | `Again`, with those | replays them, if any |
 | Any of the last three, with a push in doubt | they disagree, and are in doubt | `Error::InDoubt` | refreshes, and offers it only once the doubt is settled |
-| No disagreement: nothing or a save waits, a push is in doubt, no copy and no saves, a repository with no commit yet, or a copy started here | nothing to warn of | `NotAsWarned` | shows how things are now |
+| No disagreement: nothing or a save waits, a push is in doubt, a copy started here; or no saves, and no copy, a repository with no commit yet, or the branch and the server's ref both lost | nothing to warn of | `NotAsWarned` | shows how things are now |
 | `waiting` can't be read | its error | the same error | says so, as for `waiting` |
 
 Given anything else than what they answer now, it is `NotAsWarned`, but over a copy that can't be read or is
@@ -1221,7 +1223,8 @@ Two of its refusals differ from `start_again`'s:
   itself: the person wasn't warned of what that would bring
   ([decided 31 December 2026](https://github.com/Open-Aviation-Solutions/git-data-store/issues/114), by
   the architect in the owner's absence). A refresh notes a lost ref, and ends that disagreement: there is
-  then none, or the one behind it. So that reason is said before any other that holds too, or a page would
+  then none, or the one behind it. With nothing waiting, and all that is shown on the server's branch, it
+  shows what it fetched too, or the old records would be told of as synced. So that reason is said before any other that holds too, or a page would
   offer Start again where only a refresh helps.
 - **Over a copy noted as damaged** it is `Damaged`, where `start_again` goes ahead: the next refresh
   replaces that copy, which the person is asked about first, and keeps it, so it is left whole.

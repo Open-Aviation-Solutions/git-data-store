@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use crate::connect_tests::{on_device, started};
 use crate::testing::{
-    fetched, git, keep, refresh, snapshot, store, when_at, writes, Server, MAY_WRITE,
+    fetched, git, keep, refresh, snapshot, store, when_at, writes, Made, Server, MAY_WRITE,
 };
 use crate::{Error, GitStore, StartedAgain, LAST_FETCHED_NOT_KNOWN};
 
@@ -213,6 +213,48 @@ fn with_the_servers_ref_lost_a_refresh_mends_it_and_then_it_goes_ahead() {
 }
 
 #[test]
+fn with_the_servers_ref_lost_and_nothing_waiting_a_refresh_shows_what_it_fetched() {
+    // Whether the server moved on, there are commits here that it lacks, or a save
+    // waits; and whether what was fetched is then shown, and they still disagree.
+    for (moved_on, unsent, waits, shows, disagree) in [
+        (true, false, false, true, false),
+        (false, false, false, true, false),
+        (true, true, false, false, true),
+        (false, true, false, false, true),
+        (true, true, true, false, false),
+    ] {
+        let state = format!("moved on: {moved_on}, unsent: {unsent}, waits: {waits}");
+        let server = Server::start();
+        let (store, root) = fetched(&server.url());
+        if unsent {
+            kept(&store, "one.json");
+        }
+        if !waits {
+            fs::remove_file(root.path().join("waiting.json")).unwrap();
+        }
+        lose_the_servers_ref(root.path());
+        let before = warned(&store);
+        let why = store.waiting().unwrap().disagreement;
+        assert_eq!(why.as_deref(), Some(LAST_FETCHED_NOT_KNOWN), "{state}");
+        if moved_on {
+            Server::move_on(&server.repo());
+        }
+
+        refresh(&store).unwrap();
+        let at = if shows { Some(server.head()) } else { before.1 };
+        assert_eq!(warned(&store), (before.0, at), "{state}");
+        let there = git(&root.path().join("copy"), &["rev-parse", SERVERS]);
+        assert_eq!(there, server.head(), "{state}");
+        let waiting = store.waiting().unwrap();
+        assert_eq!(waiting.disagreement.is_some(), disagree, "{state}");
+        assert!(waiting.fetched.is_some(), "{state}");
+        if shows {
+            assert_eq!(waiting.backed_up, waiting.fetched, "{state}");
+        }
+    }
+}
+
+#[test]
 fn with_a_push_in_doubt_it_is_refused_as_start_again_is() {
     let server = Server::start();
     for ref_is_lost in [false, true] {
@@ -261,12 +303,13 @@ fn over_a_copy_known_to_be_damaged_nothing_changes() {
     }
 }
 
-/// Every state that `waiting` can tell of, a row each of the table in the crate's
-/// instructions: given just what `waiting` and `commit` answer there, what it
-/// answers. A row is the state, what waits (nothing, a save, or one in doubt), what
-/// is done to them, whether there is then anything to warn of, and the answer.
+/// The table in the crate's instructions, but for a copy started here (below):
+/// given just what `waiting` and `commit` answer there, what it answers. A row is
+/// the state, what is done for it (by what waits: nothing, a save, or one in doubt),
+/// whether there is then anything to warn of, whether there is a commit, and the answer.
 #[test]
 fn in_each_state_it_answers_by_what_waiting_and_commit_answer() {
+    let server = Server::start();
     let nothing = |_: &Path| {};
     let no_copy = |root: &Path| fs::remove_dir_all(root.join("copy")).unwrap();
     let noted = |root: &Path| fs::write(root.join("copy").join(crate::DAMAGED), "").unwrap();
@@ -274,10 +317,29 @@ fn in_each_state_it_answers_by_what_waiting_and_commit_answer() {
         lose_the_branch(root);
         lose_the_servers_ref(root);
     };
-    let lose_the_commit = |root: &Path| {
-        let id = git(&root.join("copy"), &["rev-parse", "refs/heads/main"]);
-        let (directory, file) = id.trim().split_at(2);
+    let lose = |root: &Path, object: &str| {
+        let id = git(&root.join("copy"), &["rev-parse", object]);
+        let (directory, file) = id.split_at(2);
         fs::remove_file(root.join("copy/objects").join(directory).join(file)).unwrap();
+    };
+    let lose_the_commit = |root: &Path| lose(root, "refs/heads/main");
+    let lose_its_files = |root: &Path| lose(root, "refs/heads/main^{tree}");
+    // Fetched anew while the repository has no commit.
+    let of_none = |root: &Path| {
+        let head = server.head();
+        git(&server.repo(), &["update-ref", "-d", "refs/heads/main"]);
+        no_copy(root);
+        refresh(&store(root, &server.url())).unwrap();
+        git(&server.repo(), &["update-ref", "refs/heads/main", &head]);
+    };
+    // As where the file is of before its commit was made.
+    let in_question = |root: &Path| {
+        let file = root.join("waiting.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        record["saves"][0]["commit"] = serde_json::Value::Null;
+        record["saves"][0]["in_question"] = true.into();
+        fs::write(&file, record.to_string()).unwrap();
     };
     let put_back = |root: &Path| {
         git(
@@ -296,51 +358,64 @@ fn in_each_state_it_answers_by_what_waiting_and_commit_answer() {
     let lose_the_file = |root: &Path| fs::remove_file(root.join("waiting.json")).unwrap();
     let cut_the_file = |root: &Path| fs::write(root.join("waiting.json"), "{").unwrap();
     let (no, yes) = (false, true);
-    type Row<'a> = (&'a str, &'a dyn Fn(&Path), bool, &'a str);
+    type Row<'a> = (&'a str, &'a dyn Fn(&Path), bool, bool, &'a str);
     // By what waits.
     let none: &[Row] = &[
-        ("as it was", &nothing, no, "not as warned"),
-        ("no copy", &no_copy, no, "not as warned"),
-        ("no branch", &lose_the_branch, no, "damaged"),
+        ("as it was", &nothing, no, yes, "not as warned"),
+        ("no copy", &no_copy, no, no, "not as warned"),
+        ("of no commit", &of_none, no, no, "not as warned"),
+        ("neither ref", &lose_both_refs, no, no, "not as warned"),
+        ("no branch", &lose_the_branch, no, no, "damaged"),
         (
             "no server's ref",
             &lose_the_servers_ref,
+            yes,
             yes,
             "disagreement",
         ),
     ];
     let one: &[Row] = &[
-        ("as it was", &nothing, no, "not as warned"),
-        ("no copy", &no_copy, yes, "disagreement"),
-        ("no branch", &lose_the_branch, yes, "damaged"),
-        ("neither ref", &lose_both_refs, yes, "damaged"),
-        ("no commit", &lose_the_commit, yes, "damaged"),
-        ("noted", &noted, no, "damaged"),
-        ("put back, noted", &put_back_and_noted, yes, "damaged"),
+        ("as it was", &nothing, no, yes, "not as warned"),
+        ("no copy", &no_copy, yes, no, "disagreement"),
+        ("of no commit", &of_none, yes, no, "damaged"),
+        ("no branch", &lose_the_branch, yes, no, "damaged"),
+        ("neither ref", &lose_both_refs, yes, no, "damaged"),
+        ("commit lost", &lose_the_commit, yes, yes, "damaged"),
+        ("files lost", &lose_its_files, yes, yes, "damaged"),
+        ("noted", &noted, no, yes, "damaged"),
+        ("put back, noted", &put_back_and_noted, yes, yes, "damaged"),
         (
             "put back, no server's ref",
             &put_back_and_lose,
             yes,
+            yes,
             "disagreement",
         ),
-        ("put back", &put_back, yes, "again"),
-        ("no waiting.json", &lose_the_file, yes, "again"),
-        ("waiting.json cut", &cut_the_file, no, "other"),
+        ("put back", &put_back, yes, yes, "again"),
+        ("no waiting.json", &lose_the_file, yes, yes, "again"),
+        ("in question", &in_question, yes, yes, "again"),
+        ("waiting.json cut", &cut_the_file, no, yes, "other"),
     ];
     let in_doubt: &[Row] = &[
-        ("as it was", &nothing, no, "not as warned"),
-        ("no copy", &no_copy, yes, "disagreement"),
-        ("neither ref", &lose_both_refs, yes, "damaged"),
-        ("no server's ref", &lose_the_servers_ref, yes, "in_doubt"),
-        ("put back", &put_back, yes, "in_doubt"),
+        ("as it was", &nothing, no, yes, "not as warned"),
+        ("no copy", &no_copy, yes, no, "disagreement"),
+        ("neither ref", &lose_both_refs, yes, no, "damaged"),
+        (
+            "no server's ref",
+            &lose_the_servers_ref,
+            yes,
+            yes,
+            "in_doubt",
+        ),
+        ("put back", &put_back, yes, yes, "in_doubt"),
+        ("in question", &in_question, yes, yes, "in_doubt"),
     ];
     let rows = [(no, no, none), (yes, no, one), (yes, yes, in_doubt)];
     let rows = rows
         .iter()
         .flat_map(|(saves, in_doubt, rows)| rows.iter().map(move |row| (*saves, *in_doubt, row)));
-    for (saves, in_doubt, &(state, make, disagrees, expected)) in rows {
+    for (saves, in_doubt, &(state, make, disagrees, has_commit, expected)) in rows {
         let state = format!("{state}, saves: {saves}, in doubt: {in_doubt}");
-        let server = Server::start();
         let (store, root) = fetched(&server.url());
         if in_doubt {
             server.before_next_push(|| false);
@@ -363,12 +438,17 @@ fn in_each_state_it_answers_by_what_waiting_and_commit_answer() {
                 (vec![], store.commit().ok())
             }
         };
+        let branch = || git(&root.path().join("copy"), &["rev-parse", "refs/heads/main"]);
+        assert_eq!(from.1, has_commit.then(branch), "{state}");
         let answer = match expected {
             "again" => again(&store, &from),
             _ => refused(&store, root.path(), &from),
         };
         let answer = match &answer {
-            Ok(StartedAgain::Again(_)) => "again",
+            Ok(StartedAgain::Again(saves)) => {
+                assert!(saves.iter().map(|save| &save.id).eq(&from.0), "{state}");
+                "again"
+            }
             Ok(StartedAgain::NotAsWarned) => "not as warned",
             Err(error) => error.kind(),
         };
@@ -414,8 +494,9 @@ fn where_the_commit_cant_be_read_that_is_the_error() {
     }
 }
 
-/// Where the server's ref is lost, a save refused for it says to refresh first,
-/// as starting again is refused there too; and for any other, to start again.
+/// A save or a replay refused for a disagreement says to start again only where
+/// that isn't refused too: not where the server's ref is lost, a push is in doubt,
+/// or the repository has no commit.
 #[test]
 fn a_save_refused_for_a_disagreement_says_the_way_out() {
     let server = Server::start();
@@ -424,6 +505,28 @@ fn a_save_refused_for_a_disagreement_says_the_way_out() {
     assert!(why().contains(": start again from"), "{}", why());
     lose_the_servers_ref(root.path());
     assert!(why().contains(": refresh first"), "{}", why());
+
+    let (store, root) = fetched(&server.url());
+    server.before_next_push(|| false);
+    let change = writes(&[("late.json", "{}")]);
+    keep(&store, Some(MAY_WRITE), &change, "late", "late", None).unwrap();
+    git(
+        &root.path().join("copy"),
+        &["update-ref", "refs/heads/main", SERVERS],
+    );
+    let error = store.send(MAY_WRITE).unwrap_err();
+    assert!(error.why().contains(": refresh first"), "{error:?}");
+    assert!(!error.why().contains("start again"), "{error:?}");
+
+    let (store, root) = fetched(&server.url());
+    kept(&store, "one.json");
+    fs::remove_dir_all(root.path().join("copy")).unwrap();
+    git(&server.repo(), &["update-ref", "-d", "refs/heads/main"]);
+    let error = store
+        .replay_apart(MAY_WRITE, 1, &Made(&change, "late"))
+        .unwrap_err();
+    assert!(matches!(error, Error::Disagreement(_)), "{error:?}");
+    assert!(!error.why().contains("start again"), "{error:?}");
 }
 
 /// One started on the device has nothing to disagree with. Under a store with
@@ -440,4 +543,10 @@ fn over_a_copy_started_here_there_is_nothing_to_start_again() {
     let store = store(root.path(), "http://localhost/data.git");
     let error = refused(&store, root.path(), &from).unwrap_err();
     assert_eq!(error, store.waiting().unwrap_err());
+
+    // Damaged, and with no address: there is nothing to refresh it from.
+    fs::remove_file(root.path().join("copy").join(crate::KEEPS_SAVES)).unwrap();
+    let error = refused(&device, root.path(), &from).unwrap_err();
+    assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+    assert_eq!(error, device.waiting().unwrap_err());
 }

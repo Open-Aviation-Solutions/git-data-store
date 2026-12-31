@@ -572,7 +572,7 @@ pub struct Kept {
 }
 
 /// A use case that answers a changeset already made, whatever it is given.
-struct Made<'a>(&'a Changeset, &'a str);
+pub struct Made<'a>(pub &'a Changeset, pub &'a str);
 
 impl Replay for Made<'_> {
     fn replay(&self, _: &str, _: Option<&Files>, _: &Files) -> Replayed {

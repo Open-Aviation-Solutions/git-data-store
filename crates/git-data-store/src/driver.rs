@@ -896,7 +896,7 @@ impl GitStore {
         self.refresh(token, &mut |_| {})?;
         let waiting = self.waiting()?;
         if let Some(why) = waiting.disagreement {
-            return Err(crate::disagree(&why));
+            return Err(crate::disagree(&why, waiting.in_doubt));
         }
         // A repository with no commit has nothing to build on.
         if waiting.saves.is_empty() {

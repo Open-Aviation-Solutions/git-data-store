@@ -218,12 +218,20 @@ const LAST_FETCHED_NOT_KNOWN: &str = "where the server's branch was last fetched
 /// The same, with no copy here: `waiting` says that it can't be read.
 const NO_COPY: &str = "there is no copy here to check the saves waiting against";
 
-/// Refused, as the saves waiting and the copy disagree, with the way out.
-fn disagree(why: &str) -> Error {
+/// Why they do where the copy can't be read. After a refresh, that is only as
+/// the repository has no commit.
+const COPY_UNREAD: &str =
+    "the copy here can't be read, so the saves waiting here can't be checked against it";
+
+/// Refused, as the saves waiting and the copy disagree, with the way out:
+/// starting again is not said where it would be refused, as with a push in doubt.
+fn disagree(why: &str, in_doubt: bool) -> Error {
     let way_out = match why {
+        COPY_UNREAD => "refresh, once the repository has a commit",
         LAST_FETCHED_NOT_KNOWN | NO_COPY => {
             "refresh first, then start again if they still disagree"
         }
+        _ if in_doubt => "refresh first, as a push from here may still arrive",
         _ => "start again from the server's records, or keep nothing here until then",
     };
     Error::Disagreement(format!("{why}: {way_out}"))
@@ -1002,7 +1010,8 @@ impl GitStore {
     /// replaced takes their commits with it, and those the server does not
     /// have are then to be tried. Where the saves and the copy
     /// disagree (`Waiting::disagreement`), only where the server's branch is
-    /// is noted.
+    /// is noted; but where that was all that was lost, and nothing waits, what
+    /// was fetched is shown.
     pub fn refresh(&self, token: &str, on_progress: Progress) -> Result<()> {
         self.url()?;
         let _held = self.place.enter();
@@ -1334,11 +1343,7 @@ impl GitStore {
         };
         if !self.files().usable()? {
             let record = Record::read(&self.place.waiting, url)?;
-            let disagreement = (!record.saves.is_empty()).then(|| {
-                "the copy here can't be read, so the saves waiting here can't be checked \
-                 against it"
-                    .to_string()
-            });
+            let disagreement = (!record.saves.is_empty()).then(|| COPY_UNREAD.to_string());
             return Ok(Waiting {
                 saves: record.saves.iter().map(waiting_save).collect(),
                 fetched: record.fetched,
@@ -1421,7 +1426,10 @@ impl GitStore {
     ) -> Result<StartedAgain> {
         self.not_from_within()?;
         let _held = self.place.enter();
-        let damaged = || Error::Damaged("the copy here is damaged: refresh it first".to_string());
+        let damaged = || match self.settings.repo_url {
+            Some(_) => Error::Damaged("the copy here is damaged: refresh it first".to_string()),
+            None => damaged_with_no_repository(),
+        };
         let here = self.what_is_here()?;
         if here == CopyHere::Damaged {
             return Err(damaged());
@@ -1450,10 +1458,10 @@ impl GitStore {
             return Ok(StartedAgain::NotAsWarned);
         }
         if here == CopyHere::None {
-            return Err(disagree(NO_COPY));
+            return Err(disagree(NO_COPY, waiting.in_doubt));
         }
         if !waiting.in_doubt && why == LAST_FETCHED_NOT_KNOWN {
-            return Err(disagree(why));
+            return Err(disagree(why, waiting.in_doubt));
         }
         self.start_again_here().map(StartedAgain::Again)
     }
@@ -1859,7 +1867,9 @@ impl GitStore {
     /// merge. Journaled, and finished by the next use if it is stopped.
     ///
     /// Where the saves and the copy disagree, only where the server's branch
-    /// is, and when, are noted: nothing is moved or dropped.
+    /// is, and when, are noted: nothing is moved or dropped. Unless only where
+    /// it was had been lost, nothing waits, and it has all that is shown: they
+    /// no longer disagree then, and what was fetched is shown as by any refresh.
     fn fetched(&self, repo: &Repository, saves: Saves, there: ObjectId) -> Result<()> {
         let Saves {
             mut record,
@@ -1867,6 +1877,7 @@ impl GitStore {
             tip,
             chain,
             base,
+            origin,
             disagreement,
             ..
         } = saves;
@@ -1877,7 +1888,8 @@ impl GitStore {
         record.unconfirmed = record
             .unconfirmed
             .filter(|push| !push.settled_by(&there_now));
-        if disagreement.is_some() {
+        let mended = origin.is_none() && record.saves.is_empty() && reaches(repo, there, tip)?;
+        if disagreement.is_some() && !mended {
             repo.set_ref(&server_ref(&branch), there)?;
             if let Err(error) = record.write(&self.place.waiting) {
                 log::warn!("could not note when the repository was fetched: {error}");
@@ -2126,7 +2138,10 @@ impl Saves {
         }
         match (&self.disagreement, self.origin) {
             (None, Some(origin)) => Ok(origin),
-            (why, _) => Err(disagree(why.as_deref().unwrap_or(LAST_FETCHED_NOT_KNOWN))),
+            (why, _) => Err(disagree(
+                why.as_deref().unwrap_or(LAST_FETCHED_NOT_KNOWN),
+                self.record.unconfirmed.is_some(),
+            )),
         }
     }
 }
