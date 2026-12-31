@@ -12,19 +12,22 @@ name: Release
 #
 # The page's package (`web/`) is released the same way by the `ui-` jobs, at
 # its own version: with the crate's minor release, after the crate, or alone
-# for a patch of its own. None of the crate's jobs waits for one of them. Its first
-# version is published by hand (`web/INSTRUCTIONS.md`, "Publishing"), and until
-# npm has that, they publish nothing.
+# for a patch of its own. None of the crate's jobs waits for one of them in the
+# same run; the next push's run does, for 35 minutes at most by their time limits.
+# Its first version is published by hand (`web/INSTRUCTIONS.md`, "Publishing"),
+# and until npm has that, they publish nothing.
 #
 # crates.io's trusted publisher and npm's both name this file: it keeps its name.
 on:
   push:
     branches: [main]
 
-# One release at a time, in the order of the pushes.
+# One release at a time, in the order of the pushes. Each push waits its turn:
+# without `queue`, a third would cancel the one that waits.
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 env:
   # In the order they are published: a crate before any that depends on it.
@@ -149,6 +152,7 @@ jobs:
   # there is to be published only where the package is on npm already.
   ui-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -165,19 +169,29 @@ jobs:
             echo "$name is private: nothing to publish."
             exit 0
           fi
-          status=$(curl -sS -o "$RUNNER_TEMP/npm.json" -w '%{http_code}' --retry 3 --max-time 30 \
-            "https://registry.npmjs.org/${name/\//%2f}") || status="nothing"
-          case "$status" in
-            200) there=$(jq --arg version "$version" '.versions | has($version)' "$RUNNER_TEMP/npm.json") ;;
-            404) echo "::warning::$name is not on npm: its first version is published by hand (web/INSTRUCTIONS.md)."; exit 0 ;;
-            *) echo "npm answered $status for $name."; exit 1 ;;
-          esac
-          if [ "$there" = true ]; then
+          # What npm answers for the package (""), or for one version of it.
+          ask() {
+            status=$(curl -sS -o "$RUNNER_TEMP/npm.json" -w '%{http_code}' --retry 3 --max-time 30 \
+              "https://registry.npmjs.org/${name/\//%2f}$1") || status="nothing"
+          }
+          # The version's own address decides. The package's may be answered from
+          # a cache, minutes old, so it only says whether npm has the package.
+          ask "/$version"
+          if [ "$status" = 200 ]; then
+            jq -e --arg version "$version" '.version == $version' "$RUNNER_TEMP/npm.json" > /dev/null \
+              || { echo "npm's answer for $name $version is not that version."; exit 1; }
             echo "$name $version is on npm already."
-          else
-            echo "$name $version is not on npm yet."
-            echo "missing=$version" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$status" = 404 ]; then
+            ask ""
+            case "$status" in
+              200) echo "$name $version is not on npm yet."; echo "missing=$version" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              404) echo "::warning::$name is not on npm: its first version is published by hand (web/INSTRUCTIONS.md)."; exit 0 ;;
+            esac
+          fi
+          echo "npm answered $status for $name."
+          exit 1
 
   # Runs the code of the npm packages it is built and tested with, so it has no
   # token to publish with, and no environment.
@@ -185,6 +199,7 @@ jobs:
     needs: ui-version
     if: needs.ui-version.outputs.missing != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -202,7 +217,9 @@ jobs:
       # Builds the package too, into what is published.
       - run: make check web-browser-test-all
 
-      - run: npm pack --ignore-scripts
+      # `gitHead` is npm's own field for the commit a version was published from:
+      # `ui-publish` reads it back.
+      - run: npm pkg set "gitHead=$GITHUB_SHA" && npm pack --ignore-scripts
         working-directory: web
 
       - uses: actions/upload-artifact@v7
@@ -220,6 +237,7 @@ jobs:
       !cancelled() && needs.ui-build.result == 'success' && needs.version.result == 'success'
       && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Not the crate's: crates.io's trusted publisher accepts only `release`, and
     # npm's only this one, so neither job can publish what the other does. GitHub
     # allows it only on `main`.
@@ -228,6 +246,8 @@ jobs:
       # For npm's trusted publishing, which exchanges this job's OIDC token
       # for a short-lived publishing token: no secret is stored.
       id-token: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -238,26 +258,37 @@ jobs:
         with:
           name: package
 
-      # npm is asked again first, as a re-run of this job may follow one that published.
+      # npm is asked again first, as a re-run of this job may follow one that
+      # published. The version is this run's, to be tagged, only where npm has it
+      # from this commit. `verbose`, as npm says only there why it was given no token.
       - name: Publish
+        id: publish
         env:
           VERSION: ${{ needs.ui-version.outputs.missing }}
         run: |
-          status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 --max-time 30 \
+          status=$(curl -sS -o "$RUNNER_TEMP/npm.json" -w '%{http_code}' --retry 3 --max-time 30 \
             "https://registry.npmjs.org/@open-aviation-solutions%2fgit-data-store-ui/$VERSION") || status="nothing"
           case "$status" in
-            200) echo "$VERSION is on npm already." ;;
-            404) npm publish --access public --ignore-scripts ./*.tgz ;;
+            404) npm publish --access public --ignore-scripts --loglevel verbose ./*.tgz ;;
+            200)
+              from=$(jq -r '.gitHead // "a commit it does not name"' "$RUNNER_TEMP/npm.json")
+              if [ "$from" != "$GITHUB_SHA" ]; then
+                echo "::notice::$VERSION is on npm already, from $from. This run published nothing, and tags nothing."
+                exit 0
+              fi
+              echo "$VERSION is on npm already, from this commit." ;;
             *) echo "npm answered $status for $VERSION."; exit 1 ;;
           esac
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
-  # In a job of its own, as the crate's is. A tag already there is left alone if
-  # it names this commit, and the push is refused if it names another.
+  # In a job of its own, and with the same care for a tag already there, as the
+  # crate's is.
   ui-tag:
     needs: [ui-version, ui-publish]
     # Said outright, as the crate's skipped job would have this one skipped too.
-    if: ${{ !cancelled() && needs.ui-publish.result == 'success' }}
+    if: ${{ !cancelled() && needs.ui-publish.outputs.published == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       # To push the version's tag.
       contents: write
@@ -267,4 +298,14 @@ jobs:
       - name: Tag the release
         env:
           TAG: git-data-store-ui-v${{ needs.ui-version.outputs.missing }}
-        run: git push origin "$GITHUB_SHA:refs/tags/$TAG"
+        run: |
+          tagged=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" \
+            | sort -k2 | tail -n 1 | cut -f1)
+          if [ -z "$tagged" ]; then
+            git push origin "$GITHUB_SHA:refs/tags/$TAG"
+          elif [ "$tagged" = "$GITHUB_SHA" ]; then
+            echo "$TAG names this commit already."
+          else
+            echo "$TAG names $tagged, not $GITHUB_SHA, the commit published. Move the tag by hand if it is wrong."
+            exit 1
+          fi

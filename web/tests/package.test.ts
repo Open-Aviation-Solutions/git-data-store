@@ -77,27 +77,52 @@ test("a job that can publish runs no code of an npm package", () => {
   assert.match(ui, /npm publish [^\n]*\.tgz/);
 });
 
+/** A job's step of the release's, run in bash with `curl`, `npm` and `git` made up: whether it passed, what it put out, and what it asked and did. */
+const ran = (job: string, env: Record<string, string>, isPrivate = false) => {
+  const step = /^        run: \|\n((?: {10}.*\n)+)/m.exec(read("../.github/workflows/release.yml").split(`\n  ${job}:\n`)[1])![1].replace(/^ {10}/gm, "");
+  // npm answers for the version with `ONE`, a status and a body, and for the package with `ALL`; or, where that is empty, not at all.
+  const madeUp = `curl() { for url; do :; done; case "$url" in */1.2.3) echo version >> did; answer=$ONE ;; *) echo package >> did; answer=$ALL ;; esac
+    [ -n "$answer" ] || return 6; while [ "$1" != -o ]; do shift; done; printf %s "\${answer#* }" > "$2"; printf %s "\${answer%% *}"; }
+    npm() { echo "npm $1" >> did; return "\${REFUSED:-0}"; }
+    git() { if [ "$1" = ls-remote ]; then printf "$TAGS"; else echo "git $*" >> did; fi; }\n`;
+  const at = mkdtempSync(join(tmpdir(), "release-"));
+  try {
+    mkdirSync(join(at, "web"));
+    writeFileSync(join(at, "web/package.json"), JSON.stringify({ name, version: "1.2.3", ...(isPrivate && { private: true }) }));
+    for (const file of ["output", "did"]) writeFileSync(join(at, file), "");
+    const { status } = spawnSync("bash", ["-e", "-c", madeUp + step], { cwd: at, env: { PATH: process.env.PATH, RUNNER_TEMP: at, GITHUB_OUTPUT: join(at, "output"), GITHUB_SHA: "this", ...env } });
+    return [status === 0, ...["output", "did"].map((file) => readFileSync(join(at, file), "utf8").trim().replaceAll("\n", ", "))];
+  } finally {
+    rmSync(at, { recursive: true });
+  }
+};
+
+const NO_JQ = spawnSync("jq", ["--version"]).error && "jq is not installed, and the release's steps need it";
+
 test("a release publishes the package only where npm has it, and not at this version", () => {
-  const job = read("../.github/workflows/release.yml").split("\n  ui-version:\n")[1];
-  const step = /^        run: \|\n((?: {10}.*\n)+)/m.exec(job)![1].replace(/^ {10}/gm, "");
-  // npm, answering with a status and a body, or not at all.
-  const curl = 'curl() { echo asked >&2; [ -n "$STATUS" ] || return 6; while [ "$1" != -o ]; do shift; done; printf %s "$BODY" > "$2"; printf %s "$STATUS"; }\n';
-  const ran = (isPrivate: boolean, STATUS: string, BODY = "") => {
-    const at = mkdtempSync(join(tmpdir(), "release-"));
-    try {
-      mkdirSync(join(at, "web"));
-      writeFileSync(join(at, "web/package.json"), JSON.stringify({ name, version: "1.2.3", ...(isPrivate && { private: true }) }));
-      writeFileSync(join(at, "output"), "");
-      const { status, stderr } = spawnSync("bash", ["-e", "-c", curl + step], { cwd: at, encoding: "utf8", env: { PATH: process.env.PATH, RUNNER_TEMP: at, GITHUB_OUTPUT: join(at, "output"), STATUS, BODY } });
-      return [status === 0, readFileSync(join(at, "output"), "utf8"), stderr.includes("asked")];
-    } finally {
-      rmSync(at, { recursive: true });
-    }
-  };
-  const has = (version: string) => JSON.stringify({ versions: { [version]: {} } });
-  assert.deepEqual(ran(true, ""), [true, "", false], "private: npm is not even asked");
-  assert.deepEqual(ran(false, "404", '{"error":"Not found"}'), [true, "", true], "not on npm at all: the first is by hand");
-  assert.deepEqual(ran(false, "200", has("1.2.2")), [true, "missing=1.2.3\n", true], "there at an older version");
-  assert.deepEqual(ran(false, "200", has("1.2.3")), [true, "", true], "there at this version");
-  for (const [status, body] of [["503", ""], ["", ""], ["200", "<html>"]]) assert.deepEqual(ran(false, status, body), [false, "", true], `no answer: ${status} ${body}`);
+  assert.ok(!NO_JQ, NO_JQ);
+  const there = '200 {"version":"1.2.3"}';
+  assert.deepEqual(ran("ui-version", {}, true), [true, "", ""], "private: npm is not even asked");
+  assert.deepEqual(ran("ui-version", { ONE: "404 ", ALL: "404 " }), [true, "", "version, package"], "not on npm at all: the first is by hand");
+  assert.deepEqual(ran("ui-version", { ONE: "404 ", ALL: "200 {}" }), [true, "missing=1.2.3", "version, package"], "there at another version");
+  // Whatever a cache says of the package.
+  assert.deepEqual(ran("ui-version", { ONE: there, ALL: "200 {}" }), [true, "", "version"], "there at this version");
+  for (const ONE of ["503 ", "", "200 <html>", "200 {}"]) assert.deepEqual(ran("ui-version", { ONE, ALL: "200 {}" }), [false, "", "version"], `no answer for the version: ${ONE}`);
+  for (const ALL of ["503 ", ""]) assert.deepEqual(ran("ui-version", { ONE: "404 ", ALL }), [false, "", "version, package"], `no answer for the package: ${ALL}`);
+});
+
+test("a run tags the version only where that was published from its commit", () => {
+  assert.ok(!NO_JQ, NO_JQ);
+  const publish = (ONE: string, REFUSED = "0") => ran("ui-publish", { VERSION: "1.2.3", ONE, REFUSED });
+  assert.deepEqual(publish("404 "), [true, "published=true", "version, npm publish"], "published by this run");
+  assert.deepEqual(publish("404 ", "1"), [false, "", "version, npm publish"], "refused by npm");
+  assert.deepEqual(publish('200 {"gitHead":"this"}'), [true, "published=true", "version"], "re-run, once published");
+  for (const other of ['{"gitHead":"other"}', "{}"]) assert.deepEqual(publish(`200 ${other}`), [true, "", "version"], `published by another run: ${other}`);
+  for (const none of ["503 ", "", "200 <html>"]) assert.deepEqual(publish(none), [false, "", "version"], `no answer: ${none}`);
+
+  const tag = (TAGS: string) => ran("ui-tag", { TAG: "v", TAGS });
+  assert.deepEqual(tag(""), [true, "", "git push origin this:refs/tags/v"]);
+  assert.deepEqual(tag("this\\trefs/tags/v\\n"), [true, "", ""], "there already");
+  assert.deepEqual(tag("object\\trefs/tags/v\\nthis\\trefs/tags/v^{}\\n"), [true, "", ""], "there already, annotated");
+  assert.deepEqual(tag("other\\trefs/tags/v\\n"), [false, "", ""], "names another commit");
 });

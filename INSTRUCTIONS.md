@@ -420,7 +420,9 @@ page's release was tested with, so that cargo has one choice for each crate
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
 `Cargo.lock`, and, for a new minor version, in `web/` too: `make check` fails
-where the two differ in major or minor, so CI refuses that pull request. Merging it is the
+where the two differ in major or minor, so CI refuses that pull request. **Before merging it, run
+`make web-browser-test-all` on it**, where `web/`'s version changes: CI leaves out the browser tests for a
+release, and the package isn't published where one fails, though the crate is. Merging it is the
 crate's release, and then the page's package's, by jobs of its own after the
 crate's, once the owner has published the package's first version by hand
 ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then nothing of it
@@ -435,6 +437,14 @@ the commit `v<version>`. Don't push version tags by hand: nothing runs on them.
 A run that failed part-way is finished by re-running its failed jobs: the
 publishing job asks crates.io again before publishing and skips a version
 already there, and the tagging job leaves a tag that already names the commit.
+Where the package's jobs (`ui-`) fail each time, the fault is real: mend it in a
+pull request that leaves both versions as they are. The push that merges it
+publishes the package, at the version the crate came out with, and nothing of the
+crate's.
+
+Runs go one at a time, in the order of the pushes, and none is dropped. The
+crate never waits for the package in its own run, but the next push's run waits
+for the package's jobs of the last to end: up to 35 minutes, by their time limits.
 
 Only `main` can release. The crate's publishing job runs in the `release` environment,
 which GitHub allows only on `main`, and crates.io's trusted publisher accepts

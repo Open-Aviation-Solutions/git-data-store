@@ -67,8 +67,8 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
 
 ## Commands
 
-`make web-check`, part of `make check`, installs what is needed (Node 24), then checks the types,
-builds `dist/` and runs the tests. In `web/`, once it is built, `npm test` runs the tests alone.
+`make web-check`, part of `make check`, installs what is needed, then checks the types,
+builds `dist/` and runs the tests. It needs Node 24, and `jq` for the test of the release's steps. In `web/`, once it is built, `npm test` runs the tests alone.
 
 `make web-browser-test`, part of `make check` too, runs the browser tests but those for a release,
 in a Chromium that it downloads where there is none, over a page served at a port that is free. It
@@ -87,8 +87,9 @@ a minor release of both.
 package alone. So raising `version` in a pull request is all that a release of it takes. The crate goes
 first, and waits for nothing of the package's. One job builds and checks the package, with no token to publish
 with; another, in the environment `npm`, publishes what that one built, and runs no other code; a third
-tags the commit `git-data-store-ui-v<version>`. **A minor release of the crate is not finished until all
-are green**, or npm has no package for that crate. Where one failed, re-run the failed jobs.
+tags the commit `git-data-store-ui-v<version>`, where that is the commit that npm has the version from. **A minor
+release of the crate is not finished until all are green**, or npm has no package for that crate. What to do
+where one failed is in the [root instructions](../INSTRUCTIONS.md#releasing).
 
 **Until the first version is on npm, no merge publishes anything.** While `package.json` says `"private":
 true`, the workflow doesn't even ask npm; and where npm has no such package, it only warns.
@@ -98,21 +99,25 @@ true`, the workflow doesn't even ask npm; and where npm has no such package, it 
 Once, by a person who may publish for the npm organisation, as npm takes a trusted publisher only in
 the settings of a package that exists. One thing to do at a time, in this order:
 
-1. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it. The package
+1. **Check who may publish the crate:** on crates.io, `git-data-store`'s Settings, Trusted Publishing. Right is one
+   publisher, with workflow `release.yml` and environment `release`. If it shows no environment, or another, add
+   the right one, then remove the wrong one: with no environment named, the package's job could publish the crate.
+2. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it. The package
    reads what the crate gained after 0.14.0 (git-data-store#59 and #114), so it can't be 0.14.0. You
-   will see that version on crates.io. If not, finish that release first.
-2. **Take `"private": true` out of `package.json`**, in a pull request with nothing else in it, and merge
+   will see that version on crates.io. From this merge until step 8 is done, merge nothing but step 3's pull
+   request (and a mend, if step 5 fails), or the package could read what that crate doesn't have.
+3. **Take `"private": true` out of `package.json`**, in a pull request with nothing else in it, and merge
    it. That merge is the commit to publish. The Release run is green, with a warning that the package is
-   not on npm. Merge nothing else until step 8: a later commit is not the one that you checked.
-3. **Check out that commit**, in a clone with nothing changed in it: `git switch main && git pull`. `git status
-   --short` prints nothing, and `git log -1` shows the merge.
-4. **Run `make check`.** If it fails, stop: nothing is published, and the mend is a pull request.
-5. **Run `make web-browser-test-all`.** The same if it fails. It leaves in `dist/` what is published.
+   not on npm.
+4. **Check out that commit**, in a clone with nothing changed in it: `git switch main && git pull`. `git status
+   --short` prints nothing, and `git diff --stat v<version>` names `web/package.json` alone.
+5. **Run `make check web-browser-test-all`.** It passes, and leaves in `dist/` what is published. If it fails,
+   mend it in a pull request that changes only `web/`, and go back to step 4, which then names its files too.
 6. **Look at what will be published:** `npm pack --dry-run`, in `web/`. It lists `LICENSE`, `README.md`,
-   `package.json` and `dist/`, and the version of step 1. If there is anything else, stop.
+   `package.json` and `dist/`, and the version of step 2. If there is anything else, stop.
 7. **Publish it**, in `web/`: `npm login`, then `npm publish --access public`. npm asks for your second
    factor, and ends with `+ @open-aviation-solutions/git-data-store-ui@<version>`. If it says:
-   - `EPRIVATE`: step 2 is not in this checkout.
+   - `EPRIVATE`: step 3 is not in this checkout.
    - 403 or 404: that account may not publish for the organisation. An owner of it on npm can allow it.
    - Anything else, or nothing: look with `npm view @open-aviation-solutions/git-data-store-ui version`
      before trying again, as a version can be published only once.
@@ -131,10 +136,14 @@ the settings of a package that exists. One thing to do at a time, in this order:
     environment `npm`, each spelt just so, as npm checks none of them. Tick that it may publish with `npm
     publish`: without that it may only stage a version for approval.
 12. **Merge the pull request of step 10**, within those 2 days. The Release run's `ui-publish` and
-    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-publish` says that it can't
-    authenticate (`ENEEDAUTH`, 403 or 404), a field of step 11 is wrong or the 2 days are over: delete that trusted
-    publisher, add it again, and re-run the failed jobs.
+    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-publish` is refused, read the
+    lines with `oidc` in its log, which say why. Where a field of step 11 is wrong, or the 2 days are over,
+    delete that trusted publisher and add it again. Then re-run the failed jobs.
 13. **Shut the other way in:** the package's Settings, Publishing access, "Require two-factor authentication and
     disallow tokens". The workflow uses no token, and goes on working.
-
-Then say in this file that the first version is out, and take these steps away but for 9, 11 and 13.
+14. **Say that it is published**, in one pull request:
+    - here: take out "Until the first version is on npm", and these steps but for 9, 11 and 13;
+    - the root `INSTRUCTIONS.md` ("The page's package" and "Releasing"), the root `README.md` ("The page's
+      package") and the first lines of `release.yml`: that it is on npm, and no longer "not yet" or "by hand";
+    - `ui-version` in `release.yml`: where npm has no such package, an error in place of the warning, and
+      `exit 1`. Its case in `tests/package.test.ts` then expects `false`.
