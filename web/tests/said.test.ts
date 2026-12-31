@@ -253,3 +253,49 @@ test("where Start again is taken away, why the sync came to nothing is said once
   assert.deepEqual([it.popover!.button, new Set(lines).size, lines.at(-1)], ["", lines.length, START_AGAIN_REOPEN]);
   assert.deepEqual(it.popover!.says[0], ["Your notes on GitHub are not private, so nothing is synced. Your ", "Profile", " says what to do."]);
 });
+
+test("that a damaged copy was replaced is said once: by a sync nobody asked for, after what a press came to, and beside why it failed", async () => {
+  const TOLD = "The copy of your notes on this device was damaged, and a new one from GitHub was put in its place. The damaged one is kept on this device, but can’t be opened here.";
+  // Come upon by the sync's own fetch, by the page or by the button, with the popover open or not.
+  const damaged = () => hostWith({ row: { damage: "made up", state: "synced", unread: null, waiting_unread: null, saves: 0, commit_read: true, may_disconnect: null, replaced_by: ["refresh"] } });
+  for (const isOpen of [false, true]) {
+    for (const isPressed of [false, true]) {
+      const host = damaged();
+      const { it, heard, said, watch, press, open } = await over(host);
+      if (isOpen) await open();
+      await (isPressed ? press() : watch.during(() => host.sync(), "made-up-notes"));
+      const told = () => heard.filter((words) => words.includes(TOLD));
+      assert.deepEqual([told(), heard.at(-1)], [[`${isOpen ? "inside" : "page"}: Synced. ${TOLD}`], told()[0]]);
+      await watch.look();
+      assert.equal(told().length, 1);
+      if (!isOpen) await open();
+      assert.ok(it.popover!.says.includes(TOLD));
+      // Until the popover that said it has closed, and a sync has fetched since.
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.ok(it.popover!.says.includes(TOLD));
+      said.closes();
+      watch.popoverClosed(said.icon);
+      await open();
+      assert.ok(it.popover!.says.includes(TOLD));
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.ok(!it.popover!.says.includes(TOLD));
+      assert.equal(told().length, 1);
+      // Another is said too, though in the same words; and none again as others were shown between.
+      host.row = damaged().row;
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.deepEqual([told().length, heard.at(-1)], [2, `inside: Synced. ${TOLD}`]);
+      said.closes();
+      said.show(null);
+      await watch.look();
+      assert.equal(told().length, 2);
+    }
+  }
+  // Nothing could be sent, too: both are said, why first.
+  const host = damaged();
+  const synced = host.sync.bind(host);
+  host.sync = async () => ({ ...(await synced()), not_sent: { kind: "not_taken", why: "x" } });
+  const { heard, press, open } = await over(host);
+  await open();
+  await press();
+  assert.deepEqual(heard.slice(-1), [`inside: Your changes were not taken. Try again. ${TOLD}`]);
+});

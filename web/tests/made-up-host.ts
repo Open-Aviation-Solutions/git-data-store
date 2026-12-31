@@ -7,7 +7,7 @@
 // crate answers as the crate does, for what the tests ask of it, and the host does
 // just what the README's steps say.
 
-import type { Called, Failure, Sent, SyncHost, SyncState, Waiting, Warned } from "../src/index.ts";
+import type { Called, Failure, Replaced, Sent, SyncHost, SyncState, Waiting, Warned } from "../src/index.ts";
 
 export const NOTES: Called = { yours: "your notes", many: true };
 export const BOOK: Called = { yours: "your book", many: false };
@@ -46,6 +46,9 @@ class MadeUpCrate {
   unread: Failure | null = null;
   /** How often a new copy was put in the place of the one here. */
   replaced = 0;
+  /** Whether an earlier damaged copy is kept, so that a later one isn't. */
+  keepsEarlier = false;
+  private taken: Replaced | null = null;
   private backedUp = DAY;
 
   protected sync_state(): SyncState {
@@ -85,13 +88,20 @@ class MadeUpCrate {
     if (this.fails) throw Object.assign(new Error("made up"), { failure: this.fails });
     const isUnusable = this.unread || this.damaged || this.disagreement.startsWith(CANT_BE_READ) || this.row?.replaced_by.includes("refresh");
     if (this.here === "none" || isUnusable) {
-      if (isUnusable) this.replaced += 1;
+      if (isUnusable) [this.replaced, this.taken] = [this.replaced + 1, { kept: !this.keepsEarlier }];
       Object.assign(this, { here: "repository", at: "made-up-commit", unread: null, damaged: false, saveDamaged: false, disagreement: "", row: null });
     }
     // It notes where the server's branch is, and nothing else of a disagreement.
     if (this.disagreement === LAST_FETCHED_NOT_KNOWN) this.disagreement = "";
     if (!this.saves.length) this.backedUp = DAY + 86_400;
     this.changed = false;
+  }
+
+  /** Answered once. */
+  protected take_replaced(): Replaced | null {
+    const { taken } = this;
+    this.taken = null;
+    return taken;
   }
 
   protected replay_apart(): void {
@@ -172,8 +182,9 @@ export class MadeUpHost extends MadeUpCrate implements SyncHost {
   /** `sync`, from its step 2. */
   private fetchedAndSent(): Sent {
     const why = failureOf(() => this.refresh());
-    if (why) return { not_sent: why, failed: null, fetched: false };
-    return { not_sent: this.saves.length || this.disagreement ? failureOf(() => this.replay_apart()) : null, failed: null, fetched: true };
+    if (why) return { not_sent: why, failed: null, fetched: false, replaced: this.take_replaced() };
+    const not_sent = this.saves.length || this.disagreement ? failureOf(() => this.replay_apart()) : null;
+    return { not_sent, failed: null, fetched: true, replaced: this.take_replaced() };
   }
 
   /** Why the copy is to be left as it is, by `sync`'s step 1: its state can't be read, or it is known to be damaged. */

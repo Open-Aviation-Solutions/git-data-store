@@ -24,17 +24,19 @@ async function over(host: MadeUpHost) {
   const watch = new SyncWatch(host, (drawn) => (icon = drawn));
   await watch.look();
   const now = () => icon!;
-  return { watch, now, says: () => now().says.map(lineText).join(" "), press: (agreed?: boolean) => watch.pressed()(now(), agreed), own: () => watch.during(() => host.sync(), HERE) };
+  /** Whether it says that a damaged copy was replaced and kept. */
+  const tells = () => /was damaged, and a new one.* is kept/.test(now().tells?.words ?? "") && now().says.includes(now().tells!.words);
+  return { watch, tells, now, says: () => now().says.map(lineText).join(" "), press: (agreed?: boolean) => watch.pressed()(now(), agreed), own: () => watch.during(() => host.sync(), HERE) };
 }
 
 test("over each damaged copy, no sync replaces what is known to be damaged, or can’t be read; and a Refresh agreed to does, once", async () => {
   for (const row of crate.over_a_damaged_copy) {
     const host = hostWith({ row, saves: row.saves ? ["1"] : [] });
-    const { now, says, press, own } = await over(host);
+    const { now, says, press, own, tells } = await over(host);
     const [name, isMetByFetch] = [`${row.damage}, ${row.saves}`, row.damage === "only a fetch meets it"];
     if (isMetByFetch) {
       await own();
-      assert.deepEqual([host.replaced, now().name], [1, "Synced"], name);
+      assert.deepEqual([host.replaced, now().name, tells()], [1, "Synced", true], name);
       continue;
     }
     const seen = [now().action, !!now().replaces, now().needsYou];
@@ -52,7 +54,7 @@ test("over each damaged copy, no sync replaces what is known to be damaged, or c
     await press(false);
     assert.equal(host.replaced, 0, name);
     await press(true);
-    assert.deepEqual([host.replaced, now().name, host.saves], [1, "Synced", []], name);
+    assert.deepEqual([host.replaced, now().name, host.saves, tells()], [1, "Synced", [], true], name);
   }
 });
 
@@ -101,10 +103,10 @@ test("in each state of the crate’s, what its button does by the steps, and wha
   for (const { state } of crate.sync_states) {
     const [here, action, before, after] = facts[state];
     const host = hostWith(here);
-    const { now, press } = await over(host);
+    const { now, press, tells } = await over(host);
     assert.deepEqual([now().action, now().name], [action, before], state);
     await press(true);
-    assert.deepEqual([now().name, host.replaced], [after, state === "damaged" ? 1 : 0], state);
+    assert.deepEqual([now().name, host.replaced, tells()], [after, state === "damaged" ? 1 : 0, state === "damaged"], state);
   }
 });
 

@@ -257,12 +257,12 @@ test("a damaged copy needs the person, and Refresh, asked about first, takes a n
 test("a Refresh over a damaged copy is warned of: what is kept, and what may not be", () => {
   assert.deepEqual(book("damaged").replaces, {
     heading: "Replace the damaged copy of your book?",
-    words: "If your book is on GitHub, Refresh can take a new copy from there in its place. With a new copy, anything on this device that isn’t on GitHub is not kept.",
+    words: "If your book is on GitHub, Refresh can take a new copy from there in its place. With a new copy, anything on this device that isn’t on GitHub will no longer be in your book. The damaged copy is kept on this device, unless an earlier one is, but can’t be opened here.",
     declined: "Not refreshed: the copy of your book on this device was left as it is.",
   });
   assert.equal(
     book("damaged", { waiting: 1 }).replaces!.words,
-    "If your book is on GitHub, Refresh can take a new copy from there in its place, and try each change waiting here over it. One that no longer fits is asked about. With a new copy, anything else on this device that isn’t on GitHub is not kept.",
+    "If your book is on GitHub, Refresh can take a new copy from there in its place, and try each change waiting here over it. One that no longer fits is asked about. With a new copy, anything else on this device that isn’t on GitHub will no longer be in your book. The damaged copy is kept on this device, unless an earlier one is, but can’t be opened here.",
   );
 });
 
@@ -432,4 +432,16 @@ test("a sign-in that has ended always has a link to Profile, whatever words the 
     const shown = icon("synced", {}, { came: came("lapsed") }, { ...NOTES, kinds: { lapsed: { says, signIn: true } } })!;
     assert.deepEqual([shown.says[0], shown.action, shown.outcome], [line, null, line.join("")]);
   }
+});
+
+test("that a damaged copy was replaced is said whoever asked for the sync, with whether it is kept, and is no warning", () => {
+  const says = "The copy of your notes on this device was damaged, and a new one from GitHub was put in its place.";
+  for (const [kept, words] of [[true, `${says} The damaged one is kept on this device, but can’t be opened here.`], [false, `${says} The damaged one was not kept, as an earlier one is.`]] as const) {
+    const it = icon("synced", {}, { replaced: { kept } })!;
+    assert.deepEqual([it.name, it.needsYou, it.says[0], it.tells?.words, it.outcome], ["Synced", false, words, words, ""]);
+    // After what needs the person, which is first.
+    const ended = icon("waiting", { waiting: 1 }, { replaced: { kept }, came: came("sign_in_ended") })!;
+    assert.deepEqual([ended.leads, ended.says[1]], ["came", words]);
+  }
+  for (const replaced of [null, undefined]) assert.equal(icon("synced", {}, { replaced })!.tells, null);
 });

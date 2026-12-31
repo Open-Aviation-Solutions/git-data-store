@@ -43,7 +43,7 @@ test("a change waits, and Sync now finds the copy damaged; Refresh asks before i
   for (const answer of ["Cancel", "Refresh"]) {
     await button(page, "Refresh").click();
     const question = page.getByRole("alertdialog", { name: QUESTION });
-    await expect(question).toContainText("anything else on this device that isn’t on GitHub is not kept");
+    await expect(question).toContainText("anything else on this device that isn’t on GitHub will no longer be in your notes. The damaged copy is kept on this device");
     await still(page);
     await question.getByRole("button", { name: answer }).click();
     await expect(question).toHaveCount(0);
@@ -51,6 +51,7 @@ test("a change waits, and Sync now finds the copy damaged; Refresh asks before i
     if (answer === "Cancel") expect(await calls(page)).toEqual(["sync"]);
   }
   await expect(dialog(page)).toHaveAccessibleName("Synced");
+  await expect(says(page).first()).toHaveText(/a new one from GitHub was put in its place\. The damaged one is kept/);
   expect(await calls(page)).toEqual(["sync", "replaceDamaged"]);
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);

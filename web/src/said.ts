@@ -11,6 +11,8 @@
 //   where it needs them, nor the same state drawn again, nor a sync that nobody
 //   asked for. What comes while the popover is open is said inside it, as
 //   nothing outside a modal dialog is heard.
+// - **That a damaged copy was replaced is said once too, whoever asked for the
+//   sync**, as the person may not have been asked; after what a press came to.
 // - **Start again is only ever pressed after its warning, and is for what that
 //   was of alone.** Where the button comes to be Start again while the popover
 //   is open, or the warning comes to be of something else, a press meant for
@@ -19,7 +21,7 @@
 // - **A new copy is put in the place of one known to be damaged only once that was
 //   asked**, and the person agreed, each time.
 
-import type { Warned } from "./host.ts";
+import type { Replaced, Warned } from "./host.ts";
 import { lineText, START_AGAIN_REOPEN, SYNC_BUTTON, type Replaces, type SaysLine, type SyncIcon } from "./icon.ts";
 
 /** What the popover shows. */
@@ -58,6 +60,8 @@ export class SyncSaid {
   /** The name last said, "" before the first; and why it needed the person, "" where it didn't. */
   private named = "";
   private why = "";
+  /** Each damaged copy that was replaced and is said to have been (`SyncIcon.tells`). */
+  private readonly told = new WeakSet<Replaced>();
   /** The popover is open, from as it begins to open until it begins to close. */
   private open = false;
   /** What its button does is under way: what it came to is said as that is over. */
@@ -71,6 +75,11 @@ export class SyncSaid {
 
   constructor(face: Face) {
     this.face = face;
+  }
+
+  /** The icon as it was last drawn. */
+  get icon(): SyncIcon | null {
+    return this.shown;
   }
 
   get isOpen(): boolean {
@@ -100,9 +109,14 @@ export class SyncSaid {
       if (!icon.warns) this.withheld = false;
     }
     const withhold = this.open && !this.warned && !this.withheld && !!icon.warns && !icon.turning;
+    // By the press that is under way, once it is over.
+    const tells = icon.turning || (this.acting && !withhold) ? "" : this.tellsOnce(icon);
     if (withhold) {
       this.withheld = true;
-      this.sayInside([icon.outcome, lineText(icon.says[0]), START_AGAIN_REOPEN].filter(Boolean).join(" "), icon);
+      this.sayInside([icon.outcome, tells, lineText(icon.says[0]), START_AGAIN_REOPEN].filter(Boolean).join(" "), icon);
+    } else if (tells) {
+      if (this.open) this.sayInside(withTold(inFull(icon), tells), icon);
+      else this.face.say(withTold(this.isSaid ? icon.name : inFull(icon), tells));
     }
     if (this.open) this.drawPopover();
     if (withhold) this.face.focusPopover();
@@ -127,11 +141,27 @@ export class SyncSaid {
     const icon = this.shown;
     if (!icon) return;
     const outcome = isDeclined ? pressed.replaces!.declined : icon.outcome;
-    if (!this.open) return void (isDone && outcome && !this.isSaid && this.face.say(outcome));
     // Its button taken away meanwhile, why is said there, and it has the focus.
-    if (this.withheld) return;
-    if (isDone) this.sayInside(outcome || inFull(icon), icon);
+    if (this.open && this.withheld) return;
+    if (isDone) {
+      const tells = this.tellsOnce(icon);
+      if (this.open) this.sayInside(withTold(outcome || inFull(icon), tells), icon);
+      else {
+        // With its name, as this takes the place of that where it is read out.
+        const why = this.isSaid ? "" : outcome;
+        const words = tells ? withTold(why || icon.name, tells) : why;
+        if (words) this.face.say(words);
+      }
+    }
+    if (!this.open) return;
     this.face.refocus();
+  }
+
+  /** That a damaged copy was replaced, the first time that it is asked for; else "". */
+  private tellsOnce({ tells }: SyncIcon): string {
+    if (!tells || this.told.has(tells.of)) return "";
+    this.told.add(tells.of);
+    return tells.words;
   }
 
   private sayChange(icon: SyncIcon): void {
@@ -166,6 +196,9 @@ export class SyncSaid {
 }
 
 const soFar = ({ name, outcome }: SyncIcon): string => JSON.stringify([name, outcome]);
+
+/** What is said, a sentence of its own, and then that a damaged copy was replaced. */
+const withTold = (words: string, tells: string): string => (tells ? `${words.replace(/\.$/, "")}. ${tells}` : words);
 
 /** Its name, with why it needs the person, where it does. */
 const inFull = ({ name, needsYou, says }: SyncIcon): string => (needsYou ? `${name}. ${lineText(says[0])}` : name);

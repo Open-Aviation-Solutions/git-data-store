@@ -19,7 +19,7 @@ const ENDED = { kind: "sign_in_ended", why: "x" };
 const came = (kind: string | null, fetched: boolean, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed, fetched });
 
 /** What came to be known: of which records, null for all; of a sync of this page, whether it fetched them, and whether the button asked for it. "drawn" is only that the icon was, of these. */
-type Fact = { of: string | null; what: string; fetched?: boolean; pressed?: boolean };
+type Fact = { of: string | null; what: string; fetched?: boolean; pressed?: boolean; kept?: boolean };
 
 /** Two lots of records, each with a copy whose damage only a sync comes upon, and all that came to be known. */
 class World implements SyncHost {
@@ -50,7 +50,7 @@ class World implements SyncHost {
     const copy = this.copies[of];
     if (sent.fetched) [copy.fetched, copy.damaged] = [(this.count += 1), false];
     if (sent.not_sent?.kind === "damaged") copy.damaged = true;
-    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed });
+    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed, kept: sent.replaced?.kept });
     meanwhile();
     return sent;
   }
@@ -96,7 +96,7 @@ class World implements SyncHost {
     if (!this.here.damaged) return this.sync();
     this.replaced.push({ of: this.shown, asked: this.question!.of });
     this.elsewhere("replaced");
-    return this.asked(this.shown, came(null, true), undefined, true);
+    return this.asked(this.shown, { ...came(null, true), replaced: { kept: true } }, undefined, true);
   };
 }
 
@@ -117,6 +117,8 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "a sync finds no author": (world) => world.during(came("no_author", false)),
   "a sync finds the copy damaged": (world) => world.during(came("damaged", false)),
   "a sync finds the copy damaged, and another window replaces it before that is told": (world) => world.during(came("damaged", false), () => world.elsewhere("replaced")),
+  "a sync replaces a damaged copy": (world) => world.during({ ...came("not_taken", true), replaced: { kept: false } }),
+  "the popover is closed": (world) => (world.facts.push({ of: world.shown, what: "closed" }), world.watch.popoverClosed(world.icon)),
   "a sync is offline": (world) => world.during(came("unreachable", false)),
   "the button is pressed, offline": async (world) => ((world.next = came("unreachable", false)), await world.watch.pressed()(world.icon!), (world.next = came(null, true))),
   "another window fetches": (world) => world.elsewhere("fetched elsewhere"),
@@ -150,7 +152,11 @@ function standing({ facts, shown }: Pick<World, "facts" | "shown">) {
   const theirs = what("repository_public", "no_author");
   const synced = (fact: Fact) => fact.fetched !== undefined;
   const last = what("unreachable", "not_taken", "unanswered");
+  const replaced = at((fact) => fact.kept !== undefined);
+  // Told by the first popover closed since, and over with a sync after that.
+  const told = facts.findIndex((fact, n) => n > replaced && fact.of === shown && fact.what === "closed");
   return {
+    kept: replaced < 0 || (told >= 0 && at(fetched) > told) ? null : facts[replaced].kept!,
     ended: stands(what("sign_in_ended"), (fact) => fetched(fact) || what("signed in", "changed")(fact)),
     theirs: stands(theirs, fetched) ? facts[at(theirs)].what : null,
     damaged: stands(what("damaged"), fetched) ? "asked" : null,
@@ -182,6 +188,7 @@ function check(world: World, names: string[]): void {
     damaged: /is damaged/.test(all) ? (icon.replaces ? "asked" : "not asked") : null,
     unreadable: /can’t be read by this version/.test(all),
     changed: /have changed elsewhere/.test(all),
+    kept: /was damaged, and a new one/.test(all) ? /is kept on this device/.test(icon.tells!.words) : null,
     offline: /^You are offline/.test(icon.outcome),
   };
   const { last, ...stands } = should;

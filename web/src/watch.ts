@@ -133,6 +133,11 @@ export class SyncWatch {
     this.drawn();
   }
 
+  /** The popover has closed over this icon: what it told of a copy that was replaced is over with the next sync. */
+  popoverClosed(icon: SyncIcon | null): void {
+    if (icon?.tells) this.learnt().toldOf(icon.tells.of);
+  }
+
   /** Whether the copy was read to be whole, as where it was mended by a sync that a press waited for: a read that failed doesn't show it, and the host looks again. */
   private isWhole(): boolean {
     const now = this.now();
@@ -205,6 +210,7 @@ export class SyncWatch {
         syncing: syncing !== null,
         asked: !!syncing?.asked,
         came: learnt.told,
+        replaced: learnt.replaced,
       },
       this.host.called,
     );
