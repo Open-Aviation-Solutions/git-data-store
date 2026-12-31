@@ -26,8 +26,9 @@ is where the sign-in is kept. GitHub's own part is apart from that: its
 addresses, and what a sign-in reaches there, as data
 (git-data-store#62).
 
-Out of scope (do not add here): an application's stored format or layout, its
-rules, and any user interface.
+What a person is shown of the store is no part of the crate: it is the page's
+package, in `web/`. Out of scope of both (do not add here): an application's
+stored format or layout, and its rules.
 
 ## Decisions
 
@@ -61,14 +62,25 @@ function (`segments_match`), so that the two cannot come to differ: a pattern
 said to cover another whose files it does not all match would lose files.
 Keep it that way.
 
+## The page's package
+
+**`@open-aviation-solutions/git-data-store-ui`** (`web/`), in TypeScript: the
+page's side of the store, written once for every application
+([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). It is not published yet.
+Its own [`INSTRUCTIONS.md`](web/INSTRUCTIONS.md) says how it is built, tested and
+published. It shares its major and minor version with the crate, and each has
+its own patch: a test in `web/` holds them together. A change to how the crate
+spells a sync state or a failure's kind changes what the package reads, in the
+same pull request: `make web-spelling`, then what its tests ask for.
+
 ## Conventions
 
 - **Discuss before implementing** non-trivial design changes, on an issue.
-- **The MPL notice heads each file** in `src/`, `tests/`, the `Makefile`,
-  each `Cargo.toml` and the workflows (the licence's Exhibit A, in that
+- **The MPL notice heads each file** in `src/`, `tests/`, each TypeScript file of
+  `web/`, the `Makefile`, each `Cargo.toml` and the workflows (the licence's Exhibit A, in that
   file's comment syntax); `addlicense -l mpl <file>` adds it.
   `make license-check`, part of `make check`, runs `addlicense -check` over the
-  tracked files, which fails on a Rust, TOML or YAML file with no licence
+  tracked files, which fails on a Rust, TypeScript, TOML or YAML file with no licence
   header, though it does not check that the header is the MPL's wording. It
   does not check the `Makefile`, which it does not recognise.
 - **The crate's `LICENSE` is a link** to the repository's, so that the
@@ -384,7 +396,8 @@ page's release was tested with, so that cargo has one choice for each crate
 ## Releasing
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
-`Cargo.lock`. Merging it is the release.
+`Cargo.lock`, and, for a new minor version, in `web/` too, which is not released by it
+([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Merging it is the release.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds
@@ -429,5 +442,5 @@ done, GitHub creates the `release` environment with no rule on it.
 `make help` lists the targets; `make check` (lint with `cargo clippy
 --workspace --all-targets -- -D warnings`, format check, licence headers,
 tests; the lint and the tests once without the crate's features and once with
-them all) is what CI and the Release workflow run. CI runs on a pull request
+them all; then `make web-check`, the page's package) is what CI and the Release workflow run. CI runs on a pull request
 that is not a draft.

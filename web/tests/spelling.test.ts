@@ -1,0 +1,47 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The crate's spelling, from `from-the-crate.json`, which the crate's own test
+// writes and holds itself to (`crates/git-data-store/src/page_tests.rs`).
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { kindsWorded } from "../src/failures.ts";
+import { syncIcon, type SyncState } from "../src/index.ts";
+import { NOTES } from "./made-up-host.ts";
+
+const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { sync_states: SyncState[]; error_kinds: string[] };
+
+// The compiler holds each of these to the type, whole: the tests hold them to the crate.
+const FIELDS: Record<keyof SyncState, true> = { state: true, waiting: true, in_question: true, asks: true, fetched: true, backed_up: true };
+const STATES: Record<SyncState["state"], true> = { damaged: true, none: true, on_this_device: true, disagreement: true, in_doubt: true, in_question: true, waiting: true, synced: true };
+
+test("the sync state is the crate's, in its states and its fields", () => {
+  assert.deepEqual(crate.sync_states.map(({ state }) => state), Object.keys(STATES));
+  for (const { state, ...rest } of crate.sync_states) {
+    const fields = Object.keys(FIELDS).filter((field) => field !== "state");
+    assert.deepEqual(Object.keys(rest).sort(), [...fields, ...(state === "disagreement" ? ["why"] : [])].sort(), state);
+  }
+});
+
+test("each state the crate answers has an icon, but for none", () => {
+  for (const sync of crate.sync_states) {
+    const it = syncIcon({ sync, stopped: null, warns: null, repository: true, refused: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
+    assert.equal(it === null, sync.state === "none", sync.state);
+  }
+});
+
+/** The crate's kinds with no words of their own as a sync's, as none is what a sync comes to, or nothing more can be said of it. */
+const NOT_WORDED = ["has_other_history", "connecting", "disconnecting", "replay_failed", "saves_not_in_history", "other_repository", "no_copy", "not_on_servers_branch", "commit_not_here", "disk", "other"];
+/** Those that signing in answers, which are not the crate's `Error`. */
+const SIGNING_IN = [
+  "no_token", "sign_in_ended", "not_kept", "not_for_repository", "sign_in_refused", "not_now",
+  "repository_public", "repository_internal", "visibility_not_said", "repository_not_listed", "installation_suspended", "installation_unreadable",
+];
+
+test("each kind of failure of the crate's is worded, or known not to be, and no other is taken for one", () => {
+  assert.deepEqual([...Object.keys(kindsWorded(NOTES)), ...NOT_WORDED].sort(), [...crate.error_kinds, ...SIGNING_IN].sort());
+});

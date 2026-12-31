@@ -1,0 +1,69 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A made-up host, so that the package's tests need no application: a copy whose
+// saves are only numbers, and a server that can be put out of reach. It answers
+// as the crate does, for what the tests ask of it.
+
+import type { Called, Failure, Sent, SyncHost, SyncState, Waiting, Warned } from "../src/index.ts";
+
+export const NOTES: Called = { yours: "your notes", many: true };
+export const BOOK: Called = { yours: "your book", many: false };
+
+/** 15 December 2025, in seconds since 1970. */
+export const DAY = 1765800000;
+
+export class MadeUpHost implements SyncHost {
+  readonly called = NOTES;
+  /** The saves made here and not sent. */
+  saves: string[] = [];
+  /** Those of them that need an answer. */
+  asked: string[] = [];
+  at: string | null = "made-up-commit";
+  disagreement = "";
+  inDoubt = false;
+  changed = false;
+  /** Why a sync fails, or null where it goes through. */
+  fails: Failure | null = null;
+  /** Why neither the state nor what waits can be read. */
+  unread: Failure | null = null;
+  private backedUp = DAY;
+
+  async syncState(): Promise<SyncState> {
+    this.readable();
+    const [asks, all] = [this.asked.length, this.saves.length];
+    const beside = { waiting: all - asks, in_question: asks, asks, fetched: DAY, backed_up: this.backedUp };
+    if (this.disagreement) return { ...beside, state: "disagreement", why: this.disagreement };
+    return { ...beside, state: this.inDoubt ? "in_doubt" : asks ? "in_question" : all ? "waiting" : "synced" };
+  }
+
+  async waiting(): Promise<Waiting> {
+    this.readable();
+    return { saves: [...this.saves], at: this.at, in_doubt: this.inDoubt, repository: true };
+  }
+
+  async changedElsewhere(): Promise<boolean> {
+    return this.changed;
+  }
+
+  async sync(): Promise<Sent> {
+    if (this.fails) return { not_sent: this.fails, failed: null };
+    if (this.disagreement) return { not_sent: { kind: "disagreement", why: this.disagreement }, failed: null };
+    this.saves = [...this.asked];
+    [this.changed, this.inDoubt, this.backedUp] = [false, false, this.saves.length ? this.backedUp : DAY + 86_400];
+    return { not_sent: null, failed: null };
+  }
+
+  async startAgain(warned: Warned): Promise<Sent> {
+    if (JSON.stringify([warned.saves, warned.at]) !== JSON.stringify([this.saves, this.at])) throw refusal("records_changed");
+    this.disagreement = "";
+    return this.sync();
+  }
+
+  private readable(): void {
+    if (this.unread) throw refusal(this.unread.kind);
+  }
+}
+
+const refusal = (kind: string) => Object.assign(new Error("made up"), { failure: { kind, why: "made up" } });

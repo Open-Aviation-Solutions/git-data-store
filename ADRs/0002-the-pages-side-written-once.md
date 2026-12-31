@@ -1,6 +1,7 @@
 # 0002: The page's side of the store is written once, as a package beside the crate
 
-**Status:** Proposed, 30 December 2026. Nothing is built. Each point marked "decided by the
+**Status:** Proposed, 30 December 2026. Built so far: the sync icon's
+words and the package around them (#97). Each point marked "decided by the
 owner" is from #94: its "Answers (2026-12-30)", "Answer (2026-12-30): the package's name",
 "Requirement (2026-12-30): few browser tests, limited from the start" and "Answers
 (2026-12-30): versions, and a damaged copy". Each marked "proposed" is still to be agreed.

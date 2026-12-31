@@ -18,7 +18,7 @@ ADDLICENSE_SHA256_macOS_arm64 := 0597305c619f7349748e830e38322dbe7d13cf86cf415b2
 ADDLICENSE_SHA256 := $(ADDLICENSE_SHA256_$(ADDLICENSE_PLATFORM))
 SHA256SUM := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
-.PHONY: help build test lint fmt fmt-check license-check check
+.PHONY: help build test lint fmt fmt-check license-check web-check web-spelling check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -56,10 +56,22 @@ $(ADDLICENSE):
 	tar -xzf $(dir $(ADDLICENSE))$(ADDLICENSE_ARCHIVE) -C $(dir $(ADDLICENSE)) addlicense
 	rm $(dir $(ADDLICENSE))$(ADDLICENSE_ARCHIVE)
 
-# addlicense checks the tracked files of the types it knows (Rust, TOML, YAML)
+# addlicense checks the tracked files of the types it knows (Rust, TypeScript, TOML, YAML)
 # for a licence header, and passes over the rest (Cargo.lock, Markdown, LICENSE).
 # It does not recognise a Makefile, so it does not check this one.
 license-check: $(ADDLICENSE) ## Check that each source file carries a licence header
 	git ls-files -z | xargs -0 $(ADDLICENSE) -check -l mpl
 
-check: lint fmt-check license-check test ## Run all checks: lint, format check, licence headers, tests
+# The page's package (`web/`), which needs Node 24. No script of a package it
+# installs is run, as this runs in the job that publishes the crate too.
+web/node_modules: web/package.json web/package-lock.json
+	npm --prefix web ci --ignore-scripts --no-audit --no-fund
+	touch web/node_modules
+
+web-check: web/node_modules ## Check the page's package: its types, its build, its tests
+	npm --prefix web run check
+
+web-spelling: ## Write how the crate spells what the page's package reads, for its tests
+	WRITE_FROM_THE_CRATE=1 cargo test -p git-data-store --lib page_tests
+
+check: lint fmt-check license-check test web-check ## Run all checks: lint, format check, licence headers, tests, the page's package

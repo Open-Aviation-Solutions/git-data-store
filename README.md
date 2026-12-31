@@ -35,6 +35,15 @@ repository, by the device flow (`sign_in::SignIn`), and asks GitHub what the
 sign-in reaches: the account, and the repositories its GitHub App is installed
 on (`sign_in::github`).
 
+## The page's package
+
+`web/` is to be published as `@open-aviation-solutions/git-data-store-ui`: what a person is shown
+of the store, written once for every application that uses the crate
+([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). So far it holds the sync icon's words.
+[Its README](web/README.md) says how it is used.
+
+## Versions
+
 Until `1.0` a breaking release is a minor version, so take it by a caret
 range, as
 [`INSTRUCTIONS.md`, "Consumers"](INSTRUCTIONS.md#consumers) sets out.
@@ -109,7 +118,7 @@ Report a problem, or propose a change, in this repository's
 ## Development
 
 Requires a Rust toolchain, a C linker (`build-essential` on Debian/Ubuntu),
-`git`, `curl` and `tar`. The first `make check` downloads
+`git`, `curl` and `tar`, and Node 24 for the page's package. The first `make check` downloads
 [addlicense](https://github.com/google/addlicense)'s release binary into
 `.bin/`, and checks it against the checksum pinned in the `Makefile`.
 
@@ -117,7 +126,7 @@ Requires a Rust toolchain, a C linker (`build-essential` on Debian/Ubuntu),
 make help            # list targets
 make build           # build the crate
 make test            # run the tests
-make check           # clippy, format check, licence headers, tests
+make check           # clippy, format check, licence headers, tests, the page's package
 ```
 
 ## Licence

@@ -75,6 +75,11 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # For the page's package, which `make check` checks; this publishes the crate alone.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
       - run: make check
 
       - uses: rust-lang/crates-io-auth-action@v1
