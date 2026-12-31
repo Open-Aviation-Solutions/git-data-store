@@ -38,6 +38,8 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
     in_doubt: { says: "A sync from this device may have arrived without being noted. Try again." },
     // Start again, refused as what is here is no longer what the person was warned of (`SyncHost.startAgain`).
     records_changed: { says: "It did not start again, as what is on this device has changed since you were told of it. Nothing was changed." },
+    // A Refresh over a damaged copy, refused as another is here than the person was asked about (`SyncHost.replaceDamaged`).
+    copy_changed: { says: "It did not refresh, as the copy on this device has changed since you were asked. Nothing was replaced." },
     no_token: { says: "You are not signed in. Sign in on your Profile.", signIn: true },
     sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", signIn: true },
     not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", signIn: true },
@@ -71,7 +73,8 @@ export function disagreementWords(why: string, called: Called): string {
   }
 }
 
-const worded = (kind: string, called: Called): KindWords | undefined => ({ ...kindsWorded(called), ...called.kinds })[kind];
+/** The words of a kind, and its flags: the package's own, but for each that the host gives of it. */
+const worded = (kind: string, called: Called): Partial<KindWords> => ({ ...kindsWorded(called)[kind], ...called.kinds?.[kind] });
 
 /** Whether something can't be read by this version of the application: told beside why nothing was sent (`failed`), or as why (the crate's `replay_failed`). */
 const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.kind === "replay_failed";
@@ -87,36 +90,17 @@ export const cameNeedsYou = (came: Came, called: Called): boolean =>
 const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && failureNeedsYou(not_sent, called);
 
 /** Whether only the person can put a failure right. */
-export function failureNeedsYou({ kind }: Failure, called: Called): boolean {
-  const words = worded(kind, called);
-  return !!words?.needsYou || !!words?.signIn;
-}
+export const failureNeedsYou = (why: Failure, called: Called): boolean => !!worded(why.kind, called).needsYou || needsSignIn(why, called);
 
-/** Whether nothing can be synced until the person signs in again: said before anything else, with no button. */
-export const signInEnded = (came: Came, called: Called): boolean =>
-  came !== null && came !== "unanswered" && !!came.not_sent && !!worded(came.not_sent.kind, called)?.signIn;
+/** Whether it is that nothing can be synced until the person signs in again. */
+export const needsSignIn = ({ kind }: Failure, called: Called): boolean => !!worded(kind, called).signIn;
 
-/** Whether a sync that came to this fetched from the server: with no reason, or with one found only after. */
-export const reached = (came: Came): boolean =>
-  came !== null && came !== "unanswered" && (!came.not_sent || ["moved_on", "not_taken"].includes(came.not_sent.kind));
+/** Whether that is what a sync came to: said before anything else, with no button. */
+export const signInEnded = (came: Came, called: Called): boolean => came !== null && came !== "unanswered" && !!came.not_sent && needsSignIn(came.not_sent, called);
 
-/**
- * What there is to say once a sync has come to `now`: that, but for a warning
- * `before` it that it doesn't settle, which stays: one that only the person
- * can put right, until the server was reached, or refused with another such;
- * and that something here can't be read, where `now` answers nothing of it.
- * That the copy is damaged is kept apart (`SyncWatch`): it neither stays here,
- * nor settles anything.
- */
-export function following(before: Came, now: Came, called: Called): Came {
-  const had = before === "unanswered" ? null : before;
-  const sent = now === "unanswered" ? null : now;
-  const isWarning = (one: Sent | null) => !!one && one.not_sent?.kind !== "damaged" && kindNeedsYou(one, called);
-  const stays = isWarning(had) && !isWarning(sent) && !reached(now);
-  const failed = sent ? sent.failed : (had?.failed ?? null);
-  if (!stays && !failed) return now;
-  return { not_sent: stays ? had!.not_sent : sent ? sent.not_sent : now && { kind: "unanswered", why: "" }, failed };
-}
+/** Whether a sync that came to this fetched from the server: with no reason, or with one found only after. A refused token too is `not_taken`, where it was met in sending. */
+export const reached = (came: Came, called: Called): boolean =>
+  came !== null && came !== "unanswered" && (!came.not_sent || came.not_sent.kind === "moved_on" || !!worded(came.not_sent.kind, called).reached);
 
 /**
  * What a sync came to, beside the button there is to try it again by, or with
@@ -129,7 +113,7 @@ export function cameWords(came: Came, button: "Sync now" | "Start again" | "Refr
   if (came === null) return "";
   if (came === "unanswered") return button && otherwise;
   const { not_sent } = came;
-  const why = not_sent && not_sent.kind !== "replay_failed" && (button || kindNeedsYou(came, called)) ? (worded(not_sent.kind, called)?.says ?? otherwise) : "";
+  const why = not_sent && not_sent.kind !== "replay_failed" && (button || kindNeedsYou(came, called)) ? (worded(not_sent.kind, called).says ?? otherwise) : "";
   // Whether they are of a later version, or damaged, is not told apart, so the way on from each is said.
   const unread = called.kinds?.replay_failed?.says ??
     `Some changes, or parts of ${yours}, can’t be read by this version of the app. They may be from a later version: update the app. ` +

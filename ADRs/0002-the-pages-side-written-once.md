@@ -104,7 +104,8 @@ and never works a state out again.
 | what waits | the saves' ids and the commit the records are at | the warning before Start again |
 | whether the records changed elsewhere | yes or no, with nothing fetched | the icon |
 | sync, which leaves a damaged copy as it is | the saves in question, and why the rest were not sent, by a kind | the icon, the reminder |
-| replace a damaged copy, as the person has just agreed to | the same | the icon |
+| which copy is here | a word of the application's own, another for each | the question before one is replaced |
+| replace a damaged copy, given which the person has just agreed to | the same as sync; refused where that is no longer what is there | the icon |
 | start again, given what was warned of | the same; refused where that is no longer what is there | the icon |
 | the sign-in: start, the next step, who is signed in, the repositories it reaches, sign out | as pilot-training's API answers them today | signing in |
 | connect, finish a connect, may take, take, disconnect, may disconnect, whether the repository holds what is here, sign out and remove | the same | connecting |

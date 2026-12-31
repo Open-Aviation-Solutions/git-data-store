@@ -115,10 +115,14 @@ export class SyncSaid {
     this.acting = true;
     // Emptied first, so that the same words are said again.
     this.face.sayInside("");
-    const isAgreed = pressed.replaces ? await this.face.ask(pressed.replaces) : false;
-    const isDeclined = !!pressed.replaces && !isAgreed;
-    if (!isDeclined) await act(pressed, isAgreed);
-    this.acting = false;
+    let isDeclined = false;
+    try {
+      const isAgreed = pressed.replaces ? await this.face.ask(pressed.replaces) : false;
+      isDeclined = !!pressed.replaces && !isAgreed;
+      if (!isDeclined) await act(pressed, isAgreed);
+    } finally {
+      this.acting = false;
+    }
     const icon = this.shown;
     if (!icon) return;
     const outcome = isDeclined ? pressed.replaces!.declined : icon.outcome;
@@ -132,8 +136,10 @@ export class SyncSaid {
   private sayChange(icon: SyncIcon): void {
     const why = icon.needsYou ? lineText(icon.says[0]) : "";
     const [isRenamed, isNew] = [this.named !== icon.name, this.why !== why];
-    if (this.open && isNew && why && !this.acting) this.sayInside(inFull(icon), icon);
-    else if (this.named ? isRenamed || isNew : why) this.face.say(isNew && !this.isSaid && !(this.acting && icon.outcome) ? inFull(icon) : icon.name);
+    if (this.named ? isRenamed || isNew : why) {
+      if (this.open && !this.acting) this.sayInside(isNew ? inFull(icon) : icon.name, icon);
+      else this.face.say(isNew && !this.isSaid && !(this.acting && icon.outcome) ? inFull(icon) : icon.name);
+    }
     [this.named, this.why] = [icon.name, why];
   }
 

@@ -8,11 +8,18 @@
 
 import { expect, test, type Page } from "@playwright/test";
 
+import type { Failure, SyncIcons } from "../src/index.ts";
 import type { MadeUpHost } from "../tests/made-up-host.ts";
 
 /** What is here, changed as by another window. The page reads it as the popover opens. */
 const set = (page: Page, facts: Partial<MadeUpHost>) => page.evaluate((facts) => void Object.assign((window as unknown as { host: MadeUpHost }).host, facts), facts);
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { host: MadeUpHost }).host.calls);
+/** The page is told of the sign-in, or, with nothing, to draw the icon again. */
+const tell = (page: Page, why?: Failure | null) =>
+  page.evaluate((why) => {
+    const { icons } = window as unknown as { icons: SyncIcons };
+    return why === undefined ? icons.knows({}) : icons.heard(why);
+  }, why);
 /** Whatever was opening or closing has done so. */
 const still = (page: Page) => expect(page.locator("body")).toHaveAttribute("data-moving", "0");
 const dialog = (page: Page) => page.getByRole("dialog");
@@ -48,6 +55,10 @@ test("a change waits, and Sync now finds the copy damaged; Refresh asks before i
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
   await expect(button(page, "Synced")).toBeVisible();
+  // While other records come to be shown, there is no icon: by the package's own styles, as this page has none for `hidden`.
+  await set(page, { shown: false });
+  await tell(page);
+  await expect(page.locator(".gds-sync")).toBeHidden();
 });
 
 test("by the keyboard alone, the focus is never lost", { tag: "@release" }, async ({ page }) => {
@@ -60,6 +71,11 @@ test("by the keyboard alone, the focus is never lost", { tag: "@release" }, asyn
   await still(page);
   // Its button is disabled while it syncs, and has the focus again.
   await page.keyboard.press("Tab");
+  await expect(button(page, "Sync now")).toBeFocused();
+  // Taken away under it, or the link that it then has, what there is to press has it.
+  await tell(page, { kind: "sign_in_ended", why: "made up" });
+  await expect(page.getByRole("link", { name: "Profile" })).toBeFocused();
+  await tell(page, null);
   await expect(button(page, "Sync now")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(heard(page)).toHaveText("Synced");

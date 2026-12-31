@@ -5,7 +5,9 @@
 /* The sync icon and its popover (`sync-icons.ts`), in the colours of the
    application's Ionic theme. */
 
-/* As any author's `display` would show what is hidden. */
+/* As any author's `display` would show what is hidden: for the bar, Ionic's own,
+   by a class. The application needs no rule for it. */
+ion-buttons.gds-sync-bar[hidden],
 .gds-sync-badge[hidden],
 .gds-sync-mark[hidden],
 .gds-sync-says ion-button[hidden] {

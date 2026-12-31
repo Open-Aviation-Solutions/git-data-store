@@ -45,7 +45,7 @@ function* everyFacts(): Generator<SyncFacts> {
                         const last = { ...read, state: read.state ?? "waiting", waiting, in_question, asks, fetched: changed ? null : 1766000000, backed_up: null } as SyncState;
                         const warns = at === undefined ? null : { saves: ["1"], at };
                         // Read now, or with no state, only as last read.
-                        yield { ofOthers: false, sync: read.state && last, before: read.state ? null : last, asks: null, stopped: null, warns, repository, refused, damaged, unread, changed, notOffered, syncing, asked: false, busy: refused, came };
+                        yield { ofOthers: false, sync: read.state && last, before: read.state ? null : last, asks: null, stopped: null, warns, repository, refused, damaged, copy: "x", unread, changed, notOffered, syncing, asked: false, busy: refused, came };
                       }
 }
 
@@ -89,7 +89,7 @@ test("no words of the package's name an application, what its records are, or ho
   collectAll();
   const words = [...said].filter((one) => /\s/.test(one));
   // What it says in each corner is among them, so that this reads what a person would.
-  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /did not start again/, /close this and open/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
+  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /did not start again/, /did not refresh/, /close this and open/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
     assert.ok(words.some((word) => one.test(word)), String(one));
   const unsaid = /\b(send\w*|sent|push\w*|fetch\w*|commit\w*|repositor\w+|git|back(ed|ing)? up|browser|records?|logbooks?|checklists?|train\w*|pilots?|instructors?|flights?|lessons?)\b/i;
   assert.deepEqual(words.filter((one) => unsaid.test(one)), []);

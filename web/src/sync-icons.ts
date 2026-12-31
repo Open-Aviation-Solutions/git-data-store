@@ -38,7 +38,7 @@ export class SyncIcons {
     say: (words) => void (this.outside.textContent = words),
     sayInside: (words) => void (this.inside.textContent = words),
     focusPopover: () => void (this.says.contains(document.activeElement) || this.dialog().focus()),
-    refocus: () => this.refocus(),
+    refocus: () => this.isFocusLost() && this.refocus(),
     ask: (question) => this.ask(question),
   });
   private readonly popup: Popover;
@@ -98,7 +98,7 @@ export class SyncIcons {
       make("span", { class: "gds-sync-name gds-sync-hidden" }),
     );
     button.addEventListener("click", (event) => void this.popup.present(event));
-    const bar = make("ion-buttons", { slot: "end" }, button);
+    const bar = make("ion-buttons", { class: "gds-sync-bar", slot: "end" }, button);
     toolbar.append(bar);
     this.bars = [...this.bars.filter((each) => each.isConnected || this.kept.has(each)), bar];
     drawBar(bar, this.shown);
@@ -108,6 +108,11 @@ export class SyncIcons {
   /** Read how things are, and draw it: as the page starts, after each save, and as it is come back to. */
   look(): Promise<void> {
     return this.watch.look();
+  }
+
+  /** Other records are shown now, as one logbook is changed for another: forget all that was learnt of the last, and read how these are. */
+  otherRecords(): Promise<void> {
+    return this.watch.otherRecords();
   }
 
   /** Make a sync of the application's own (`run`), after any under way, with the icon turning meanwhile. As `SyncHost.sync`, it must leave a damaged copy as it is. */
@@ -120,7 +125,7 @@ export class SyncIcons {
     this.watch.knows(facts);
   }
 
-  /** What was learnt of the sign-in with no sync: a failure, as that it has ended; or null, once somebody has signed in. */
+  /** What was learnt of the sign-in with no sync: a failure, as that it has ended; or null, after every sign-in, in every open window, however the icon came to know that the last had ended. */
   heard(why: Failure | null): void {
     this.watch.heard(why);
   }
@@ -138,6 +143,8 @@ export class SyncIcons {
   /** Close the popover, and what is asked over it: as the records shown are gone, say. */
   close(): void {
     void this.question?.dismiss();
+    // One not yet presented, which Ionic doesn't dismiss, is then not to be (`ask`).
+    this.question = null;
     void this.popup.dismiss();
   }
 
@@ -148,17 +155,21 @@ export class SyncIcons {
 
   private drawPopover({ name, says, button, disabled }: PopoverShown): void {
     this.dialog().setAttribute("aria-label", name);
+    const focused = document.activeElement;
+    const [isOnButton, isOnLink] = [focused === this.action, this.says.contains(focused)];
     const lines = says.map((line) => make("p", {}, ...parts(line)));
     // Left alone where nothing has changed, for a link in it that has the focus.
     if (lines.map((line) => line.outerHTML).join("") !== this.says.innerHTML) this.says.replaceChildren(...lines);
     this.action.hidden = !button;
     // Its words are a span's: Stencil patches an Ionic element's own `textContent`.
     this.words.textContent = button;
-    if (disabled && document.activeElement === this.action) this.hasLostFocus = true;
     this.action.disabled = disabled;
-    if (disabled || !this.hasLostFocus) return;
+    // The browser may say still that what is hidden now has it.
+    const isGone = isOnButton ? !button : isOnLink && !focused!.isConnected;
+    if (isOnButton && disabled) this.hasLostFocus = true;
+    if (!isGone && (!this.hasLostFocus || (disabled && button))) return;
     this.hasLostFocus = false;
-    this.refocus();
+    if (isGone || this.isFocusLost()) this.refocus(isOnLink);
   }
 
   /** What is the dialog to a screen reader: from Ionic 9.1 on an element inside the popover, which takes a name the popover has only as it is first drawn; before, the popover itself, by the role it was made with. */
@@ -166,10 +177,16 @@ export class SyncIcons {
     return this.popup.shadowRoot?.querySelector<HTMLElement>('[role="dialog"]') ?? this.popup;
   }
 
-  private refocus(): void {
-    if (![document.body, this.popup, null].includes(document.activeElement as HTMLElement | null)) return;
-    if (this.action.hidden) this.dialog().focus();
-    else void focusButton(this.action);
+  private isFocusLost(): boolean {
+    return [document.body, this.popup, null].includes(document.activeElement as HTMLElement | null);
+  }
+
+  /** Focus the popover's button; or, where that is gone or disabled, or for the focus that a link had (`toLink`), a link in it; or else the popover. */
+  private refocus(toLink = false): void {
+    const canPress = !this.action.hidden && !this.action.disabled;
+    const link = this.says.querySelector("a");
+    if (canPress && !(toLink && link)) void focusButton(this.action);
+    else (link ?? this.dialog()).focus();
   }
 
   private async ask({ heading, words }: Replaces): Promise<boolean> {
@@ -178,9 +195,10 @@ export class SyncIcons {
     const alert = (this.question = Object.assign(document.createElement("ion-alert") as Alert, { header: heading, message: words, buttons }));
     root().append(alert);
     await frame();
+    if (this.question !== alert) return alert.remove(), false;
     await alert.present();
     const { role } = await alert.onDidDismiss();
-    this.question = null;
+    if (this.question === alert) this.question = null;
     return role === "destructive";
   }
 }

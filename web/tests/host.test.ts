@@ -50,10 +50,10 @@ test("Start again is not offered while an earlier send may still arrive", async 
 test("what waits is of no disagreement where there is none", async () => {
   const host = new MadeUpHost();
   host.saves = ["1"];
-  assert.deepEqual(await readSync(host), { sync: await host.syncState(), before: null, stopped: null, asks: 0, warns: null, repository: true, refused: false, damaged: false });
+  assert.deepEqual(await readSync(host), { sync: await host.syncState(), before: null, stopped: null, asks: 0, warns: null, repository: true, refused: false, damaged: false, copy: "made-up-copy" });
 });
 
-const NOT_KNOWN = { sync: null, before: null, stopped: null, asks: null, warns: null, repository: null, refused: null, damaged: null };
+const NOT_KNOWN = { sync: null, before: null, stopped: null, asks: null, warns: null, repository: null, refused: null, damaged: null, copy: "made-up-copy" };
 
 test("what can’t be read is null, and a connect or disconnect stopped part-way is told from any other reason, as is a copy that can’t be read", async () => {
   const host = new MadeUpHost();
@@ -64,7 +64,10 @@ test("what can’t be read is null, and a connect or disconnect stopped part-way
   host.waiting = () => Promise.reject("no error at all");
   host.syncState = () => Promise.reject("no error at all");
   assert.deepEqual(await readSync(host), NOT_KNOWN);
-  assert.equal((console.error as unknown as { mock: { callCount(): number } }).mock.callCount(), 12);
+  // Nor by a host that throws at once, or can't say which copy is here.
+  for (const call of ["waiting", "syncState", "whichCopy"] as const) host[call] = () => { throw new Error("made up"); };
+  assert.deepEqual(await readSync(host), { ...NOT_KNOWN, copy: null });
+  assert.equal((console.error as unknown as { mock: { callCount(): number } }).mock.callCount(), 15);
 });
 
 const rejects = () => Promise.reject(new Error("made up"));

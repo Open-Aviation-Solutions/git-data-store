@@ -42,6 +42,15 @@ test("the README names each of Ionic's elements and icons that an application is
   for (const name of [...elements, ...icons, "alert-circle"]) assert.ok(readme.includes(`\`${name}\``), name);
 });
 
+test("the package’s own styles hide all that it hides, whatever the application’s, and Ionic’s, which give the bar a `display` by a class", () => {
+  const hiding = /([^{}]*)\{\s*display: none;\s*\}/.exec(read("src/sync-icons.css").replace(/\/\*.*?\*\//gs, ""))![1].split(",").map((one) => one.trim());
+  assert.deepEqual(hiding, ["ion-buttons.gds-sync-bar[hidden]", ".gds-sync-badge[hidden]", ".gds-sync-mark[hidden]", ".gds-sync-says ion-button[hidden]"]);
+  const source = read("src/sync-icons.ts");
+  // The bar, the badge, the mark and the popover's button: another is to be there too.
+  assert.equal(source.match(/\bhidden\b(?:\]|: ""| = (?!\[))/g)!.length, 5);
+  assert.match(source, /make\("ion-buttons", \{ class: "gds-sync-bar"/);
+});
+
 /** The jobs of a workflow that may ask for a token to publish with, and what each runs. */
 const publishing = (workflow: string) => {
   const jobs = read(`../.github/workflows/${workflow}`).split("\njobs:\n")[1].split(/^(?=  [\w-]+:$)/m);

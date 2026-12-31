@@ -21,7 +21,7 @@ const icon = (state: State, counts: Partial<SyncState> = {}, facts: Partial<Sync
   syncIcon(
     {
       sync: { state, waiting: 0, in_question: 0, asks: 0, fetched: 1766000000, backed_up: 1765000000, ...counts } as SyncState,
-      ofOthers: false, before: null, stopped: null, asks: null, warns: state === "disagreement" ? WARNED : null, repository: state !== "on_this_device", refused: false, damaged: false, changed: false, syncing: false, asked: false, busy: false, came: null, ...facts,
+      ofOthers: false, before: null, stopped: null, asks: null, warns: state === "disagreement" ? WARNED : null, repository: state !== "on_this_device", refused: false, damaged: false, copy: "made-up-copy", changed: false, syncing: false, asked: false, busy: false, came: null, ...facts,
     },
     called,
   );
@@ -259,6 +259,7 @@ test("a Refresh over a damaged copy is warned of: what is kept, and what may not
     heading: "Replace the damaged copy of your book?",
     words: "If your book is on GitHub, Refresh can take a new copy from there in its place. With a new copy, anything on this device that isn’t on GitHub is not kept.",
     declined: "Not refreshed: the copy of your book on this device was left as it is.",
+    copy: "made-up-copy",
   });
   assert.equal(
     book("damaged", { waiting: 1 }).replaces!.words,
@@ -298,6 +299,9 @@ test("where it isn’t known whether the copy is damaged, there is no button, an
     assert.ok(it.says.includes(reload), state);
     assert.doesNotMatch(JSON.stringify(it), /try again|sync now|start again/i);
   }
+  // Nor is a damaged copy to be replaced, where nobody can be asked about it by which it is.
+  const which = book("damaged", { backed_up: null }, { copy: null });
+  assert.deepEqual([which.action, which.replaces, which.says], [null, null, ["The copy of your book on this device is damaged.", reload]]);
   // Nor is Start again offered where nobody can be told what it is of.
   assert.equal(book("disagreement", { waiting: 1 }, { warns: null }).action, null);
   // Nor would reloading help where the state can't be read either.

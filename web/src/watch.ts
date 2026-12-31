@@ -9,9 +9,10 @@
 // It syncs nothing by itself: only the popover's button does (`press`), and the
 // application (`during`).
 
-import { cameNeedsYou, failureNeedsYou, following, reached, type Came } from "./failures.ts";
-import { readSync, type Failure, type Sent, type SyncHost, type SyncRead, type SyncState } from "./host.ts";
+import { cameNeedsYou, failureNeedsYou, type Came } from "./failures.ts";
+import { readSync, type Failure, type Sent, type SyncHost, type SyncRead } from "./host.ts";
 import { syncIcon, type SyncIcon } from "./icon.ts";
+import { Learnt } from "./learnt.ts";
 
 /** What only the page knows, told as it changes. */
 export interface PageFacts {
@@ -23,18 +24,6 @@ export interface PageFacts {
   notOffered: string;
 }
 
-/** When the records were last fetched, and last held everything. */
-type Synced = readonly [fetched: number | null, backed_up: number | null];
-
-const syncedAt = (sync: SyncState): Synced => [sync.fetched, sync.backed_up];
-
-/**
- * Whether the records synced between the two: they were fetched, or everything
- * was sent. Each is compared with its own, as a clock may be put back. Dropping
- * the last change waiting is no sync: it brings the second up to the first.
- */
-const syncedSince = (before: Synced, now: Synced): boolean => now[0] !== before[0] || (now[1] !== before[1] && now[1] !== before[0]);
-
 export class SyncWatch {
   private readonly host: SyncHost;
   private readonly draw: (icon: SyncIcon | null, isSaid: boolean) => void;
@@ -43,18 +32,8 @@ export class SyncWatch {
   private read: SyncRead | null = null;
   /** The reading asked for last: an earlier one that ends after it is let go. */
   private reading: Promise<void> = Promise.resolve();
-  private icon: SyncIcon | null = null;
-  /** What the last sync came to, and when the records had last synced as it was over; null until that is read. */
-  private came: Came = null;
-  private cameAt: Synced | null = null;
-  /** The button was pressed since all was synced: why a sync failed is said only then, but where it needs the person. */
-  private pressed = false;
-  /** Start again was refused, as an earlier sync may still arrive, and no sync has answered since. */
-  private refused = false;
-  /** A sync found the copy damaged, and none has fetched since: the state may not say so. */
-  private damaged = false;
-  /** When the records had last synced as they were found changed elsewhere; null where they weren't. */
-  private changedAt: Synced | null = null;
+  /** What was learnt of the records shown: another as others are. */
+  private learnt: Learnt;
   /** The sync under way, and whether the button asked for it. */
   private syncing: { asked: boolean } | null = null;
   /** The last sync asked for, which the next one follows; and how many there were. */
@@ -62,7 +41,7 @@ export class SyncWatch {
   private syncs = 0;
 
   constructor(host: SyncHost, draw: (icon: SyncIcon | null, isSaid: boolean) => void) {
-    [this.host, this.draw] = [host, draw];
+    [this.host, this.draw, this.learnt] = [host, draw, new Learnt(host.called)];
   }
 
   /** The page's own facts, those that changed. */
@@ -71,12 +50,21 @@ export class SyncWatch {
     this.drawn();
   }
 
-  /** Read how things are, and draw it, once no later reading is under way. */
+  /** Other records are shown now: forget what was learnt of the last, and read how these are. No icon is shown until then. */
+  otherRecords(): Promise<void> {
+    [this.learnt, this.read] = [new Learnt(this.host.called), null];
+    this.draw(null, false);
+    return this.look();
+  }
+
+  /** Read how things are, and draw it, once no later reading is under way. Never rejects. */
   async look(): Promise<void> {
-    const mine: Promise<void> = (this.reading = readSync(this.host, this.read).then((read) => {
+    // What was read of others says nothing of how these last were.
+    const last = this.read && this.isShown(this.read) ? this.read : null;
+    const mine: Promise<void> = (this.reading = readSync(this.host, last).then((read) => {
       if (this.reading !== mine) return;
       this.read = read;
-      this.noteSynced(read.sync);
+      if (read.sync && this.isShown(read)) this.learnt.noteRead(read.sync);
       this.drawn();
     }));
     let seen;
@@ -89,21 +77,17 @@ export class SyncWatch {
     return this.follow(run, false);
   }
 
-  /** Do what the button of `icon` says, as it was drawn when pressed. Over a damaged copy, only once the person has `agreed` to what it asks. */
-  press(icon: SyncIcon, agreed = false): Promise<void> {
-    if (!icon.action || (icon.replaces && !agreed)) return Promise.resolve();
-    const { action, warns } = icon;
+  /** Do what the button of `icon` says, as it was drawn when pressed; nothing, where its records are no longer shown once it has its turn. Over a damaged copy, only once the person has `agreed` to what it asks. */
+  press({ action, warns, replaces }: SyncIcon, agreed = false): Promise<void> {
+    if (!action || (replaces && !agreed)) return Promise.resolve();
     if (action === "again") return warns ? this.follow(() => this.host.startAgain(warns), true, true) : Promise.resolve();
     // Mended meanwhile, as by a sync that this one waited for, there is nothing to replace.
-    return this.follow(() => (icon.replaces && this.now()?.replaces ? this.host.replaceDamaged() : this.host.sync()), true);
+    return this.follow(() => (replaces && this.now()?.replaces ? this.host.replaceDamaged(replaces.copy) : this.host.sync()), true);
   }
 
-  /** What was learnt of the sign-in, or of the place on GitHub, with no sync: why nothing can be synced; or null, as that is no longer so, once somebody has signed in, say. */
+  /** What was learnt of the sign-in, or of the place on GitHub, with no sync: why nothing can be synced; or null, as somebody has signed in. */
   heard(why: Failure | null): void {
-    const had = this.came === "unanswered" ? null : this.came;
-    if (!why && !(had?.not_sent && failureNeedsYou(had.not_sent, this.host.called))) return;
-    this.came = { not_sent: why, failed: had?.failed ?? null };
-    this.cameAt = this.read?.sync ? syncedAt(this.read.sync) : null;
+    this.learnt.heard(why, this.syncing !== null);
     this.drawn();
   }
 
@@ -111,101 +95,117 @@ export class SyncWatch {
    * Ask the server whether the records have changed elsewhere, and draw that.
    * When to ask is the application's. An answer of before a sync, or a save, is
    * let go. Answered, the server took the sign-in, so a warning of that goes;
-   * refused, it comes.
+   * refused, it comes; but neither where the page was told of the sign-in since.
    */
   async askElsewhere(): Promise<void> {
-    const [syncs, before] = [this.syncs, this.read?.sync];
+    // What it comes to is of the records shown now, and let go with them.
+    const { learnt, syncs, read } = this;
+    const { told } = learnt;
     const isOld = () => syncs !== this.syncs || this.syncing !== null;
+    // Over no copy, or one damaged, the crate says that nothing changed, with the server not asked.
+    const isAsked = () => !!read?.sync && !["none", "on_this_device", "damaged"].includes(read.sync.state) && read.damaged === false && !learnt.damaged;
     try {
       const changed = await this.host.changedElsewhere();
       if (isOld()) return;
-      // Over a damaged copy it says that nothing changed, with the server not asked.
-      if (changed || (before && before.state !== "damaged" && !this.damaged)) this.heard(null);
+      if (told === learnt.told && (changed || isAsked())) learnt.signInTaken();
+      this.drawn();
       if (!changed) return;
       // This device's own work, as another window's, is never "elsewhere".
       await this.look();
       const now = this.read?.sync;
-      if (isOld() || !now || JSON.stringify(now) !== JSON.stringify(before)) return;
-      this.changedAt = syncedAt(now);
-      this.drawn();
+      if (isOld() || !now || JSON.stringify(now) !== JSON.stringify(read?.sync)) return;
+      learnt.changedElsewhere();
     } catch (error) {
       console.error(error);
       const why = failureOf(error);
-      if (!isOld() && why && failureNeedsYou(why, this.host.called)) this.heard(why);
+      if (isOld() || told !== learnt.told || !why || !failureNeedsYou(why, this.host.called)) return;
+      learnt.learn(why);
     }
+    this.drawn();
   }
 
   private follow(run: () => Promise<Sent>, asked: boolean, isAgain = false): Promise<void> {
-    return (this.last = this.last.then(() => this.sync(run, asked, isAgain)));
+    const { learnt } = this;
+    const turn = async () => {
+      if (!asked || (learnt === this.learnt && this.now())) await this.sync(run, asked, isAgain, learnt);
+    };
+    return (this.last = this.last.then(turn).catch((error) => console.error(error)));
   }
 
-  private async sync(run: () => Promise<Sent>, asked: boolean, isAgain: boolean): Promise<void> {
+  /** Make a sync by `run`, and keep what it came to with what is `learnt` of the records it was asked for. */
+  private async sync(run: () => Promise<Sent>, asked: boolean, isAgain: boolean, learnt: Learnt): Promise<void> {
+    const { told } = learnt;
     this.syncs += 1;
     this.syncing = { asked };
-    this.pressed ||= asked;
+    learnt.pressed ||= asked;
     this.drawn();
-    let now: Came;
     try {
-      now = await run();
-      this.refused = false;
-    } catch (error) {
-      console.error(error);
-      const why = failureOf(error);
-      now = why ? { not_sent: why, failed: null } : "unanswered";
-      // Said with why they disagree.
-      if (isAgain && why?.kind === "in_doubt") [now, this.refused] = [null, true];
-    }
-    const came = following(this.came, now, this.host.called);
-    if (now !== null && now !== "unanswered" && now.not_sent?.kind === "damaged") this.damaged = true;
-    else if (reached(now)) this.damaged = false;
-    // Kept apart, so that it is no longer said once it is mended.
-    this.came = came !== null && came !== "unanswered" && came.not_sent?.kind === "damaged" ? { ...came, not_sent: null } : came;
-    this.cameAt = null;
-    await this.look();
-    this.syncing = null;
-    this.drawn();
-  }
-
-  /** The state was read: what was known of before a sync since, as another window's, is no longer so, but that something can't be read here. */
-  private noteSynced(sync: SyncState | null): void {
-    if (!sync) return;
-    const at = syncedAt(sync);
-    if (this.changedAt && syncedSince(this.changedAt, at)) this.changedAt = null;
-    // Fetched since, whatever waits: the copy was whole, or was replaced.
-    if (this.cameAt && this.cameAt[0] !== at[0]) this.damaged = false;
-    if (!this.cameAt) this.cameAt = at;
-    else if (sync.state === "synced" && syncedSince(this.cameAt, at)) {
-      const failed = this.came === "unanswered" ? null : (this.came?.failed ?? null);
-      [this.came, this.cameAt] = [failed ? { not_sent: null, failed } : null, at];
+      let now: Exclude<Came, null>;
+      let isInDoubt = false;
+      try {
+        now = (await run()) ?? "unanswered";
+        learnt.refused = false;
+      } catch (error) {
+        console.error(error);
+        const why = failureOf(error);
+        now = why ? { not_sent: why, failed: null } : "unanswered";
+        isInDoubt = isAgain && why?.kind === "in_doubt";
+      }
+      // First, so that what it came to is kept as of the fetch it made.
+      await this.look();
+      if (isInDoubt) learnt.refusedInDoubt();
+      else learnt.answered(now, told !== learnt.told);
+    } finally {
+      this.syncing = null;
+      this.drawn();
     }
   }
 
   private now(): SyncIcon | null {
-    const { read, came, syncing } = this;
+    const { read, learnt, syncing } = this;
     if (!read) return null;
-    const isTaken = came === null || (came !== "unanswered" && !came.not_sent && !came.failed);
-    if (read.sync?.state === "on_this_device" || (read.sync?.state === "synced" && isTaken && !syncing)) this.pressed = false;
+    const { came } = learnt;
+    if (read.sync?.state === "on_this_device" || (read.sync?.state === "synced" && !came && !syncing)) learnt.pressed = false;
     return syncIcon(
       {
         ...read,
         ...this.page,
-        refused: this.refused || read.refused,
-        damaged: this.damaged || read.damaged,
-        ofOthers: !this.host.isShown(read),
-        changed: this.changedAt !== null,
+        refused: learnt.refused || read.refused,
+        damaged: learnt.damaged || read.damaged,
+        ofOthers: !this.isShown(read),
+        changed: learnt.changed,
         syncing: syncing !== null,
         asked: !!syncing?.asked,
-        came: this.pressed || cameNeedsYou(came, this.host.called) ? came : null,
+        came: learnt.pressed || cameNeedsYou(came, this.host.called) ? came : null,
       },
       this.host.called,
     );
   }
 
+  /** Draw it, if it was ever read. What the host throws of it is logged, and stops nothing. */
   private drawn(): void {
     if (!this.read) return;
-    this.icon = this.now();
-    this.draw(this.icon, !!this.icon?.leads && !!this.host.isSaid?.(this.icon.leads, this.came));
+    try {
+      const icon = this.now();
+      this.draw(icon, !!icon?.leads && hostSays(() => this.host.isSaid?.(icon.leads, this.learnt.came)));
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  private isShown(read: SyncRead): boolean {
+    return hostSays(() => this.host.isShown(read));
   }
 }
 
 const failureOf = (error: unknown): Failure | null => (error as { failure?: Failure | null } | null)?.failure ?? null;
+
+/** Whether the host says so: not, where it throws, as it may while one logbook is changed for another. */
+function hostSays(ask: () => boolean | undefined): boolean {
+  try {
+    return !!ask();
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+}

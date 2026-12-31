@@ -47,7 +47,7 @@ export type Waiting = Warned & { asks: number; in_doubt: boolean; repository: bo
 export type Called = {
   yours: string;
   many: boolean;
-  /** The words of the host's own kinds of failure, which come before the package's. `replay_failed` needs the person whatever is said here. */
+  /** The host's own kinds of failure, and any of the package's to be said otherwise: what is given of one takes the place of the package's, and the rest of it stands. `replay_failed` needs the person whatever is said here. */
   kinds?: Record<string, KindWords>;
 };
 
@@ -57,6 +57,8 @@ export type KindWords = {
   needsYou?: boolean;
   /** Whether nothing can be synced until the person signs in again: it needs them too, is said before anything else, and no button is offered. */
   signIn?: boolean;
+  /** Whether it comes only once the server was reached: so it took the sign-in, the place on GitHub was as it should be, and the copy was whole or replaced, and a warning of any of these is over. */
+  reached?: boolean;
 };
 
 /**
@@ -69,7 +71,12 @@ export interface SyncHost {
   /** The crate's `sync_state`, unchanged. */
   syncState(): Promise<SyncState>;
   waiting(): Promise<Waiting>;
-  /** Whether the records have changed on the server since they were fetched, with nothing fetched. It asks the server, so `readSync` doesn't wait for it. */
+  /**
+   * Which copy is here, in a word of the host's own, whatever its state: another for each lot of records, and another
+   * each time a copy is put in the place of one. It is what a person who agrees to replace a damaged copy was asked of.
+   */
+  whichCopy(): Promise<string>;
+  /** Whether the records have changed on the server since they were fetched, with nothing fetched. Answered, a warning that the sign-in has ended goes, and no other. It asks the server, so `readSync` doesn't wait for it. */
   changedElsewhere(): Promise<boolean>;
   /**
    * Sync now, and Refresh: fetch, send what waits, and show the records as they
@@ -80,20 +87,22 @@ export interface SyncHost {
    */
   sync(): Promise<Sent>;
   /**
-   * The same, but a damaged copy is replaced by a new one from the server, and
-   * what waits is tried over that. Called only as the person has just agreed
-   * to it, for that once: never remember it for a later sync.
+   * The same, but the damaged `copy` is replaced by a new one from the server,
+   * and what waits is tried over that. Called only as the person has just agreed
+   * to it, for that once: never remember it for a later sync. Refused, as
+   * `copy_changed` with nothing changed, where the copy here is no longer the
+   * one they were asked about, which is `copy` (`whichCopy`).
    */
-  replaceDamaged(): Promise<Sent>;
+  replaceDamaged(copy: string): Promise<Sent>;
   /** Start again from the records as last synced; refused, as `records_changed` with nothing changed, where the saves waiting and the commit the records are at are no longer those the person was `warned` of. */
   startAgain(warned: Warned): Promise<Sent>;
-  /** Whether what was read is of the records that the page shows now, and not of others, as while one logbook is changed for another. Asked each time the icon is drawn; no icon is shown where it isn't. */
+  /** Whether what was read is of the records that the page shows now, and not of others, as while one logbook is changed for another. Asked each time the icon is drawn; no icon is shown where it isn't. Once others are shown, tell the icon so (`SyncIcons.otherRecords`). */
   isShown(read: SyncRead): boolean;
   /** Where the popover's links lead, once it has closed: to Profile, and to the changes that need an answer. */
   toProfile(): unknown;
   toAnswers(): unknown;
-  /** Whether why the icon needs the person is before them already, as in a toast, so that a screen reader is told only its name. `leads` is `SyncIcon.leads`, and `came` what the last sync came to. */
-  isSaid?(leads: string, came: Sent | "unanswered" | null): boolean;
+  /** Whether why the icon needs the person is before them already, as in a toast, so that a screen reader is told only its name. `leads` is `SyncIcon.leads`, and `came` what the last sync came to, `damaged` included, with a warning that it didn't settle in the place of its own reason. */
+  isSaid?(leads: string, came: Sent | null): boolean;
 }
 
 /** What is read of the host for the icon: part of its `SyncFacts`. Null is not known, and never none. */
@@ -113,18 +122,26 @@ export interface SyncRead {
   refused: boolean | null;
   /** Whether the copy is damaged or can't be read, as the host says it (`Waiting.damaged`), or as why it couldn't be asked. The state may say so too. */
   damaged: boolean | null;
+  /** Which copy is here (`SyncHost.whichCopy`), as it was just before the rest was read. */
+  copy: string | null;
 }
 
 /** Read how things are, given what was `last` read. */
 export async function readSync(host: SyncHost, last: SyncRead | null = null): Promise<SyncRead> {
   const kinds: (string | undefined)[] = [];
-  const unread = (error: unknown) => {
-    console.error(error);
-    kinds.push((error as { failure?: Failure | null } | null)?.failure?.kind);
-    return null;
+  const read = async <T>(ask: () => Promise<T>, unread: (kind?: string) => unknown = () => {}): Promise<T | null> => {
+    try {
+      return (await ask()) ?? null;
+    } catch (error) {
+      console.error(error);
+      unread((error as { failure?: Failure | null } | null)?.failure?.kind);
+      return null;
+    }
   };
-  const waiting = await host.waiting().catch(unread);
-  const sync = await host.syncState().catch(unread);
+  // First: a copy put here meanwhile is then never agreed to as the one that the rest is of.
+  const copy = await read(() => host.whichCopy());
+  const waiting = await read(() => host.waiting(), (kind) => kinds.push(kind));
+  const sync = await read(() => host.syncState(), (kind) => kinds.push(kind));
   return {
     sync,
     before: sync ? null : (last?.sync ?? last?.before ?? null),
@@ -135,5 +152,6 @@ export async function readSync(host: SyncHost, last: SyncRead | null = null): Pr
     refused: waiting?.in_doubt ?? null,
     // Over a copy that the disk won't read, the crate's `refresh` puts a new one in its place too.
     damaged: kinds.some((kind) => kind === "damaged" || (kind === "disk" && !sync)) || (waiting?.damaged ?? null),
+    copy,
   };
 }

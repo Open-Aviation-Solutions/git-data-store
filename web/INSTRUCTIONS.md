@@ -9,8 +9,9 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
 - **`src/host.ts`**: what the package asks of the application it is in (`SyncHost`), and the
   crate's spelling of what comes back. **`src/failures.ts`**: why a sync came to nothing, in
   words. **`src/icon.ts`**: `syncIcon`, from the facts to what
-  the icon and its popover show. **`src/watch.ts`**: what the page keeps of its own syncs, and what
-  the button does. **`src/said.ts`**: what a screen reader is told, and when Start again is taken
+  the icon and its popover show. **`src/learnt.ts`**: what the page has learnt of the records it shows, each
+  thing with what it was learnt of. **`src/watch.ts`**: when the host is asked, and what the button
+  does. **`src/said.ts`**: what a screen reader is told, and when Start again is taken
   away. **`src/sync-icons.ts`**: the elements, and nothing decided but where the focus goes.
 - **Ionic is the application's** (a peer dependency, as the ADR has it): nothing of it is imported,
   so that Node can load the package, and its elements are used by name. From 9.1 a popover's dialog
@@ -33,6 +34,11 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   over each damage, and `tests/host.test.ts` holds the icon to it. Damage that only a fetch comes
   upon can't be known here: the host is to keep it from being replaced (`SyncHost.sync`). GitHub may
   have nothing to take in its place, and the crate then keeps it: the words never promise a new one.
+- **Agreeing is for the copy that was asked about** (`SyncHost.whichCopy`, handed back to
+  `replaceDamaged`), as Start again is for what was warned of: the host refuses any other.
+- **What is learnt has an end** (`src/learnt.ts`): which records, which fetch and which sign-in it is
+  of, and it is dropped by what shows that to be over. Add nothing learnt that has none, or outside
+  that file: a warning that outlives its cause can leave the icon with no button.
 - **What isn't known is null, and never none**: the icon says what is known all the same, and
   offers no button that might replace a damaged copy unasked.
 - **The crate's spelling is not typed here by hand.** `tests/from-the-crate.json` is written by

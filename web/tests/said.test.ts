@@ -74,6 +74,30 @@ test("where it needs the person, why is said with its name, as it is first drawn
   assert.deepEqual(heard, [`inside: ${ENDED}`]);
 });
 
+test("while the popover is open, every change under it is said inside, as nothing outside it is heard", async () => {
+  const host = hostWith({ saves: ["1"], isSaid: () => true });
+  const { heard, said, watch, open } = await over(host);
+  await open();
+  await watch.during(() => host.sync());
+  watch.heard({ kind: "sign_in_ended", why: "x" });
+  assert.deepEqual(heard, ["inside: Synced", "inside: Sync needs you. Your sign-in has ended. Sign in on your Profile."]);
+  said.closes();
+  watch.heard(null);
+  assert.equal(heard.at(-1), "page: Synced");
+});
+
+test("a question that can’t be asked is no agreement, and the button still works", async () => {
+  const host = hostWith({ damaged: true });
+  const { it, press, open } = await over(host);
+  await open();
+  it.answer = () => Promise.reject(new Error("made up"));
+  await assert.rejects(press());
+  assert.deepEqual(host.calls, []);
+  it.answer = async () => true;
+  await press();
+  assert.deepEqual(host.calls, ["replaceDamaged"]);
+});
+
 test("what its button came to is said inside, with the focus given back; or from the page, once it was closed", async () => {
   const host = hostWith({ saves: ["1"], fails: { kind: "unreachable", why: "x" } });
   const { it, heard, said, press, open } = await over(host);
