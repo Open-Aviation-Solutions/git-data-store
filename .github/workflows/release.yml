@@ -13,7 +13,7 @@ name: Release
 # The page's package (`web/`) is released the same way by the `ui-` jobs, at
 # its own version: with the crate's minor release, after the crate, or alone
 # for a patch of its own. None of the crate's jobs waits for one of them in the
-# same run; the next push's run does, for 35 minutes at most by their time limits.
+# same run. The next push's run waits for them all: an hour at most, by their time limits.
 # Its first version is published by hand (`web/INSTRUCTIONS.md`, "Publishing"),
 # and until npm has that, they publish nothing.
 #
@@ -36,6 +36,7 @@ env:
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -71,6 +72,7 @@ jobs:
     needs: version
     if: needs.version.outputs.missing != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # GitHub runs this job only on `main`, the one ref the environment allows,
     # and crates.io's trusted publisher accepts only this environment.
     environment: release
@@ -124,6 +126,7 @@ jobs:
   tag:
     needs: [version, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       # To push the version's tag.
       contents: write
@@ -149,8 +152,10 @@ jobs:
           fi
 
   # Whether npm has the page's package at its version yet. A version that isn't
-  # there is to be published only where the package is on npm already.
+  # there is to be published only where the package is on npm already, and reads
+  # of the crate just what the crate on crates.io has.
   ui-version:
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -162,7 +167,26 @@ jobs:
 
       - name: Is the page's package to be published?
         id: version
+        env:
+          CRATE: ${{ needs.version.outputs.version }}
+          CRATE_MISSING: ${{ needs.version.outputs.missing }}
         run: |
+          # A version on npm can't be replaced, so what it reads of the crate is
+          # compared with that at the tag of the crate's version in this commit.
+          # With no tag yet, either this run releases the crate, from this same
+          # commit, or the tag was never made.
+          reads_what_the_crate_has() {
+            tag=$(git ls-remote --tags origin "refs/tags/v$CRATE") || exit 1
+            if [ -z "$tag" ]; then
+              [ -z "$CRATE_MISSING" ] || return 0
+              echo "The crate $CRATE is on crates.io, and its tag v$CRATE isn't there. Re-run the \`tag\` job of the run that published it, then this one."
+              exit 1
+            fi
+            git fetch --quiet --depth 1 origin "refs/tags/v$CRATE" || exit 1
+            git diff --exit-code FETCH_HEAD -- web/tests/from-the-crate.json && return 0
+            echo "What the package reads of the crate (above) is not what the crate $CRATE has. Release the next minor version of both (INSTRUCTIONS.md, Releasing)."
+            exit 1
+          }
           name=$(jq -r .name web/package.json)
           version=$(jq -r .version web/package.json)
           if [ "$(jq -r .private web/package.json)" = true ]; then
@@ -186,7 +210,7 @@ jobs:
           if [ "$status" = 404 ]; then
             ask ""
             case "$status" in
-              200) echo "$name $version is not on npm yet."; echo "missing=$version" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              200) reads_what_the_crate_has; echo "$name $version is not on npm yet."; echo "missing=$version" >> "$GITHUB_OUTPUT"; exit 0 ;;
               404) echo "::warning::$name is not on npm: its first version is published by hand (web/INSTRUCTIONS.md)."; exit 0 ;;
             esac
           fi
@@ -229,13 +253,13 @@ jobs:
           if-no-files-found: error
 
   # Takes what was built, and runs nothing of the repository's or of its packages'.
-  # After the crate, and not where that failed; the crate's job is skipped where
+  # After the crate and its tag, and not where either failed; both are skipped where
   # crates.io has its version already, as for a patch of the package alone.
   ui-publish:
-    needs: [version, publish, ui-version, ui-build]
+    needs: [publish, tag, ui-version, ui-build]
     if: >-
-      !cancelled() && needs.ui-build.result == 'success' && needs.version.result == 'success'
-      && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+      !cancelled() && needs.ui-build.result == 'success'
+      && (needs.tag.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Not the crate's: crates.io's trusted publisher accepts only `release`, and
@@ -271,6 +295,8 @@ jobs:
           case "$status" in
             404) npm publish --access public --ignore-scripts --loglevel verbose ./*.tgz ;;
             200)
+              jq -e --arg version "$VERSION" '.version == $version' "$RUNNER_TEMP/npm.json" > /dev/null \
+                || { echo "npm's answer for $VERSION is not that version."; exit 1; }
               from=$(jq -r '.gitHead // "a commit it does not name"' "$RUNNER_TEMP/npm.json")
               if [ "$from" != "$GITHUB_SHA" ]; then
                 echo "::notice::$VERSION is on npm already, from $from. This run published nothing, and tags nothing."

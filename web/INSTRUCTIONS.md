@@ -85,7 +85,8 @@ a minor release of both.
 **The crate's release publishes it** (`.github/workflows/release.yml`, its `ui-` jobs): each push to
 `main` whose `version` here is not on npm yet, with the crate's minor release or for a patch of this
 package alone. So raising `version` in a pull request is all that a release of it takes. The crate goes
-first, and waits for nothing of the package's. One job builds and checks the package, with no token to publish
+first, with its tag, and waits for nothing of the package's. The package is not published where
+`tests/from-the-crate.json` isn't just what it is at the tag of the crate's version. One job builds and checks the package, with no token to publish
 with; another, in the environment `npm`, publishes what that one built, and runs no other code; a third
 tags the commit `git-data-store-ui-v<version>`, where that is the commit that npm has the version from. **A minor
 release of the crate is not finished until all are green**, or npm has no package for that crate. What to do
@@ -102,17 +103,20 @@ the settings of a package that exists. One thing to do at a time, in this order:
 1. **Check who may publish the crate:** on crates.io, `git-data-store`'s Settings, Trusted Publishing. Right is one
    publisher, with workflow `release.yml` and environment `release`. If it shows no environment, or another, add
    the right one, then remove the wrong one: with no environment named, the package's job could publish the crate.
-2. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it. The package
-   reads what the crate gained after 0.14.0 (git-data-store#59 and #114), so it can't be 0.14.0. You
-   will see that version on crates.io. From this merge until step 8 is done, merge nothing but step 3's pull
-   request (and a mend, if step 5 fails), or the package could read what that crate doesn't have.
+2. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it, as
+   [Releasing](../INSTRUCTIONS.md#releasing) says. The package reads what the crate gained after 0.14.0
+   (git-data-store#59 and #114), so it can't be 0.14.0. It is done when the Release run is green, that
+   version is on crates.io, and the tag `v<version>` is there. Until step 12 is done, leave unmerged any
+   pull request that changes `web/tests/from-the-crate.json`, as steps 4 and 12 would stop at it, or that
+   raises a version, but for step 10's.
 3. **Take `"private": true` out of `package.json`**, in a pull request with nothing else in it, and merge
-   it. That merge is the commit to publish. The Release run is green, with a warning that the package is
-   not on npm.
-4. **Check out that commit**, in a clone with nothing changed in it: `git switch main && git pull`. `git status
-   --short` prints nothing, and `git diff --stat v<version>` names `web/package.json` alone.
+   it. The Release run is green, with a warning that the package is not on npm.
+4. **Check out `main`**, in a clone with nothing changed in it: `git switch main && git pull --tags`. Neither
+   `git status --short` nor `git diff --stat v<version> -- web/tests/from-the-crate.json`, at the root, prints
+   anything. If the second does, the package reads what that crate doesn't have: go back to step 2, with the
+   next minor version, and leave out step 3.
 5. **Run `make check web-browser-test-all`.** It passes, and leaves in `dist/` what is published. If it fails,
-   mend it in a pull request that changes only `web/`, and go back to step 4, which then names its files too.
+   mend it in a pull request that leaves `web/tests/from-the-crate.json` as it is, and go back to step 4.
 6. **Look at what will be published:** `npm pack --dry-run`, in `web/`. It lists `LICENSE`, `README.md`,
    `package.json` and `dist/`, and the version of step 2. If there is anything else, stop.
 7. **Publish it**, in `web/`: `npm login`, then `npm publish --access public`. npm asks for your second
@@ -126,7 +130,7 @@ the settings of a package that exists. One thing to do at a time, in this order:
    it names before anything else.
 9. **Make the environment on GitHub:** the repository's Settings, Environments, New environment, named `npm`.
    Under "Deployment branches" choose "Selected branches and tags", and add the branch `main` alone.
-   Before the next step, as without that rule a workflow on any branch could publish.
+   Before step 11, as without that rule a workflow on any branch could publish.
    If `npm` is there already, GitHub made it with no rule: add the rule to it.
 10. **Have a patch ready to merge:** a pull request that raises only this package's patch (`npm version patch
     --no-git-tag-version`, in `web/`), green and not merged. npm drops a trusted publisher that has published
@@ -136,7 +140,9 @@ the settings of a package that exists. One thing to do at a time, in this order:
     environment `npm`, each spelt just so, as npm checks none of them. Tick that it may publish with `npm
     publish`: without that it may only stage a version for approval.
 12. **Merge the pull request of step 10**, within those 2 days. The Release run's `ui-publish` and
-    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-publish` is refused, read the
+    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-version` stops, as
+    `from-the-crate.json` was changed after all, release the next minor version of both, as in step 2, within
+    the 2 days: that takes the patch's place. If `ui-publish` is refused, read the
     lines with `oidc` in its log, which say why. Where a field of step 11 is wrong, or the 2 days are over,
     delete that trusted publisher and add it again. Then re-run the failed jobs.
 13. **Shut the other way in:** the package's Settings, Publishing access, "Require two-factor authentication and

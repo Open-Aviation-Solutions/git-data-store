@@ -437,14 +437,24 @@ the commit `v<version>`. Don't push version tags by hand: nothing runs on them.
 A run that failed part-way is finished by re-running its failed jobs: the
 publishing job asks crates.io again before publishing and skips a version
 already there, and the tagging job leaves a tag that already names the commit.
+A job over its time limit shows as cancelled, not failed. GitHub doesn't say whether
+"Re-run failed jobs" takes that one in, so re-run it by the icon beside its name: the jobs
+that wait for it run again too. Don't re-run all the jobs, which leaves a version already
+published without its tag.
 Where the package's jobs (`ui-`) fail each time, the fault is real: mend it in a
 pull request that leaves both versions as they are. The push that merges it
 publishes the package, at the version the crate came out with, and nothing of the
 crate's.
 
+**The package is published only where it reads just what the crate on crates.io has**, as a
+version on npm can't be replaced: `ui-version` compares `web/tests/from-the-crate.json` with
+that at the tag of the crate's version in the same commit, and stops where they differ. So
+mend a failed package job before merging a change to that file. After such a change, the
+package next comes out with the next minor version of both.
+
 Runs go one at a time, in the order of the pushes, and none is dropped. The
 crate never waits for the package in its own run, but the next push's run waits
-for the package's jobs of the last to end: up to 35 minutes, by their time limits.
+for all the jobs of the last to end: up to an hour, by their time limits.
 
 Only `main` can release. The crate's publishing job runs in the `release` environment,
 which GitHub allows only on `main`, and crates.io's trusted publisher accepts
