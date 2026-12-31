@@ -47,9 +47,8 @@ export class SyncIcons {
   private readonly action = make("ion-button", { size: "small", fill: "outline", hidden: "" }, this.words) as Button;
   private readonly inside = make("p", { class: "gds-sync-hidden", role: "status" });
   private readonly outside = make("p", { class: "gds-sync-hidden", role: "status" });
-  /** The buttons drawn; and those of them kept for as long as the page is, where a page's own goes with it. */
-  private readonly kept = new Set<HTMLElement>();
-  private bars: HTMLElement[] = [];
+  /** The buttons drawn, each for as long as anything holds it: one not on the page may yet be put there. */
+  private bars: WeakRef<HTMLElement>[] = [];
   private shown: SyncIcon | null = null;
   private question: Alert | null = null;
   /** Its button had the focus as it was disabled. */
@@ -84,10 +83,10 @@ export class SyncIcons {
       // The popover, and the entry it may have in the history, go first.
       void this.popup.dismiss().then(() => (isAnswers ? host.toAnswers() : host.toProfile()));
     });
-    for (const toolbar of toolbars) this.kept.add(this.addTo(toolbar));
+    for (const toolbar of toolbars) this.addTo(toolbar);
   }
 
-  /** Put the icon last in `toolbar`, drawn as the others are: a page's, let go once the page has gone. */
+  /** Put the icon last in `toolbar`, drawn as the others are, whether that is on the page yet or not. */
   addTo(toolbar: HTMLElement): HTMLElement {
     const button = make(
       "ion-button",
@@ -100,7 +99,7 @@ export class SyncIcons {
     button.addEventListener("click", (event) => void this.popup.present(event));
     const bar = make("ion-buttons", { class: "gds-sync-bar", slot: "end" }, button);
     toolbar.append(bar);
-    this.bars = [...this.bars.filter((each) => each.isConnected || this.kept.has(each)), bar];
+    this.bars = [...this.bars.filter((each) => each.deref()), new WeakRef(bar)];
     drawBar(bar, this.shown);
     return bar;
   }
@@ -110,14 +109,14 @@ export class SyncIcons {
     return this.watch.look();
   }
 
-  /** Other records are shown now, as one logbook is changed for another: forget all that was learnt of the last, and read how these are. */
+  /** Other records are shown now, as one logbook is changed for another: read how these are, with no icon until then. What was learnt of the last is kept, for when they are shown again. */
   otherRecords(): Promise<void> {
     return this.watch.otherRecords();
   }
 
-  /** Make a sync of the application's own (`run`), after any under way, with the icon turning meanwhile. As `SyncHost.sync`, it must leave a damaged copy as it is. */
-  during(run: () => Promise<Sent>): Promise<void> {
-    return this.watch.during(run);
+  /** Make a sync of the application's own (`run`), of `records` (the word that `SyncHost.whichRecords` has for them, shown yet or not), after any under way, with the icon turning meanwhile. As `SyncHost.sync`, it must leave a damaged copy as it is. */
+  during(run: () => Promise<Sent>, records: string): Promise<void> {
+    return this.watch.during(run, records);
   }
 
   /** What only the page knows, as it changes. */
@@ -150,7 +149,10 @@ export class SyncIcons {
 
   private drawBars(icon: SyncIcon | null): void {
     this.shown = icon;
-    for (const bar of this.bars) drawBar(bar, icon);
+    for (const each of this.bars) {
+      const bar = each.deref();
+      if (bar) drawBar(bar, icon);
+    }
   }
 
   private drawPopover({ name, says, button, disabled }: PopoverShown): void {
@@ -189,16 +191,18 @@ export class SyncIcons {
     else (link ?? this.dialog()).focus();
   }
 
-  private async ask({ heading, words }: Replaces): Promise<boolean> {
+  private async ask({ heading, words }: Replaces): Promise<boolean | null> {
     const buttons = [{ text: "Cancel", role: "cancel" }, { text: "Refresh", role: "destructive" }];
     // Ionic takes it out of the page again once it has closed.
     const alert = (this.question = Object.assign(document.createElement("ion-alert") as Alert, { header: heading, message: words, buttons }));
     root().append(alert);
     await frame();
-    if (this.question !== alert) return alert.remove(), false;
+    if (this.question !== alert) return alert.remove(), null;
     await alert.present();
     const { role } = await alert.onDidDismiss();
-    if (this.question === alert) this.question = null;
+    // Closed by the page (`close`), nothing was answered.
+    if (this.question !== alert) return null;
+    this.question = null;
     return role === "destructive";
   }
 }

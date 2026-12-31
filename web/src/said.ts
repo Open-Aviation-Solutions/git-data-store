@@ -20,7 +20,7 @@
 //   the person agreed, each time.
 
 import type { Warned } from "./host.ts";
-import { START_AGAIN_REOPEN, SYNC_BUTTON, type Replaces, type SaysLine, type SyncIcon } from "./icon.ts";
+import { lineText, START_AGAIN_REOPEN, SYNC_BUTTON, type Replaces, type SaysLine, type SyncIcon } from "./icon.ts";
 
 /** What the popover shows. */
 export interface PopoverShown {
@@ -46,8 +46,8 @@ export interface Face {
   focusPopover(): void;
   /** Give the focus back to the popover's button, or to the popover where that is gone, if it was lost. */
   refocus(): void;
-  /** Ask it in a dialog over the popover: whether the person agreed. */
-  ask(question: Replaces): Promise<boolean>;
+  /** Ask it in a dialog over the popover: whether the person agreed; null where the page closed it, with nothing answered. */
+  ask(question: Replaces): Promise<boolean | null>;
 }
 
 export class SyncSaid {
@@ -118,6 +118,7 @@ export class SyncSaid {
     let isDeclined = false;
     try {
       const isAgreed = pressed.replaces ? await this.face.ask(pressed.replaces) : false;
+      if (isAgreed === null) return;
       isDeclined = !!pressed.replaces && !isAgreed;
       if (!isDeclined) await act(pressed, isAgreed);
     } finally {
@@ -153,7 +154,8 @@ export class SyncSaid {
     if (!icon) return;
     const isHeld = this.withheld && icon.action === "again";
     // Why it was refused first, as the warning may fill a small screen.
-    const heldSays = [icon.outcome, ...icon.says.filter((line) => line !== icon.outcome), START_AGAIN_REOPEN].filter(Boolean);
+    const isWhy = (line: SaysLine) => lineText(line) === icon.outcome;
+    const heldSays = [...icon.says.filter(isWhy), ...icon.says.filter((line) => !isWhy(line)), START_AGAIN_REOPEN];
     this.face.popover({
       name: icon.name,
       says: isHeld ? heldSays : icon.says,
@@ -164,8 +166,6 @@ export class SyncSaid {
 }
 
 const soFar = ({ name, outcome }: SyncIcon): string => JSON.stringify([name, outcome]);
-
-const lineText = (line: SaysLine): string => (typeof line === "string" ? line : line.slice(0, 3).join(""));
 
 /** Its name, with why it needs the person, where it does. */
 const inFull = ({ name, needsYou, says }: SyncIcon): string => (needsYou ? `${name}. ${lineText(says[0])}` : name);

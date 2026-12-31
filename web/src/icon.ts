@@ -122,11 +122,15 @@ function replacing(copy: string, waiting: number | null, called: Called): Replac
   };
 }
 
-/** Words as a line, with a link to Profile where they name it. */
-function linked(words: string): SaysLine {
+/** Words as a line, with a link to Profile where they name it; and where they are to have one (`isSignIn`), whatever a host says in them. */
+function linked(words: string, isSignIn: boolean): SaysLine {
   const [before, ...after] = words.split("Profile");
-  return after.length ? [before, "Profile", after.join("Profile")] : words;
+  if (after.length) return [before, "Profile", after.join("Profile")];
+  return isSignIn ? [`${words} Go to your `.trimStart(), "Profile", "."] : words;
 }
+
+/** A line's words, those of its link among them. */
+export const lineText = (line: SaysLine): string => (typeof line === "string" ? line : line.slice(0, 3).join(""));
 
 /**
  * What the sync icon shows: the first that holds of not connected, syncing,
@@ -197,7 +201,7 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const inDoubt = state === "in_doubt" ? `A sync from this device may have arrived without being noted.${action === "sync" ? " Sync now finds out." : ""}` : "";
   const were = !sync && before ? before.waiting + before.in_question - before.asks : 0;
   const lastRead = were > 0 ? `When last read, ${were === 1 ? "1 change was" : `${were} changes were`} not synced yet.` : "";
-  const whyFailed = linked(failed);
+  const whyFailed = linked(failed, signedOut);
   const needs = [signedOut ? whyFailed : "", held, notShown, !signedOut && cameNeedsYou(why, called) ? whyFailed : "", answers, inDoubt].filter(Boolean);
   const leads = !needs.length ? "" : needs[0] === whyFailed ? "came" : held && damaged && !copyUnread ? "damaged" : (held && !copyUnread) || needs[0] === inDoubt ? state : "";
   const onlyHere = !sync && nowhere && !damaged;
@@ -214,7 +218,7 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
     waiting ? `${waiting === 1 ? "1 change" : `${waiting} changes`} not synced yet` : "",
     asks ? `${asks} ${waiting ? "more" : asks === 1 ? "change" : "changes"} to settle` : "",
   ].filter(Boolean).join(", ");
-  const drawn = { ...plain, action, disabled: busy, warns: warnsOf, replaces, outcome: failed, badge: waiting ? String(waiting) : "", says, leads };
+  const drawn = { ...plain, action, disabled: busy, warns: warnsOf, replaces, outcome: lineText(whyFailed), badge: waiting ? String(waiting) : "", says, leads };
   if (needs.length) return { ...drawn, icon: "cloud-outline", name: [NEEDS_YOU, counted].filter(Boolean).join(". "), needsYou: true };
   if (onlyHere) return { ...drawn, icon: "cloud-offline-outline", name: "Not synced with GitHub" };
   if (!sync) return { ...drawn, icon: "cloud-outline", name: "Sync can’t be checked" };

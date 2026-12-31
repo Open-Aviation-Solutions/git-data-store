@@ -59,6 +59,16 @@ test("a change waits, and Sync now finds the copy damaged; Refresh asks before i
   await set(page, { shown: false });
   await tell(page);
   await expect(page.locator(".gds-sync")).toBeHidden();
+  // Two toolbars given the icon before either is on the page, as of two pages just made: both are drawn once they are.
+  await page.evaluate(() => {
+    const { host, icons } = window as unknown as { host: MadeUpHost; icons: SyncIcons };
+    const toolbars = [0, 1].map(() => document.createElement("ion-toolbar"));
+    for (const toolbar of toolbars) icons.addTo(toolbar);
+    document.querySelector("ion-header")!.append(...toolbars);
+    host.shown = true;
+    icons.knows({});
+  });
+  await expect(button(page, "Synced")).toHaveCount(3);
 });
 
 test("by the keyboard alone, the focus is never lost", { tag: "@release" }, async ({ page }) => {

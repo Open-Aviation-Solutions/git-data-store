@@ -32,8 +32,9 @@ export class MadeUpHost implements SyncHost {
   fails: Failure | null = null;
   /** Why neither the state nor what waits can be read. */
   unread: Failure | null = null;
-  /** What was read is of the records shown. */
+  /** What was read is of the records shown; and which those are. */
   shown = true;
+  records: string | null = "made-up-notes";
   /** Each call that syncs, or leads somewhere, as it was made. */
   readonly calls: string[] = [];
   private backedUp = DAY;
@@ -49,6 +50,10 @@ export class MadeUpHost implements SyncHost {
   async waiting(): Promise<Waiting> {
     this.readable();
     return { saves: [...this.saves], at: this.at, asks: this.asked.length, in_doubt: this.inDoubt, repository: true, damaged: this.damaged };
+  }
+
+  whichRecords(): string | null {
+    return this.records;
   }
 
   async whichCopy(): Promise<string> {
@@ -67,8 +72,8 @@ export class MadeUpHost implements SyncHost {
   async replaceDamaged(copy: string): Promise<Sent> {
     this.calls.push("replaceDamaged");
     if (copy !== this.copy) throw refusal("copy_changed");
-    // Out of reach, the damaged one is left.
-    if (!this.fails) [this.damaged, this.unread, this.disagreement, this.copy] = [false, null, "", `${copy}, replaced`];
+    // Out of reach, the damaged one is left; and one that is whole is only synced.
+    if (!this.fails && (this.damaged || this.unread || this.disagreement)) [this.damaged, this.unread, this.disagreement, this.copy] = [false, null, "", `${copy}, replaced`];
     return this.synced();
   }
 
@@ -85,12 +90,12 @@ export class MadeUpHost implements SyncHost {
   }
 
   private synced(): Sent {
-    if (this.fails) return { not_sent: this.fails, failed: null };
-    if (this.damaged) return { not_sent: { kind: "damaged", why: "made up" }, failed: null };
-    if (this.disagreement) return { not_sent: { kind: "disagreement", why: this.disagreement }, failed: null };
+    if (this.fails) return { not_sent: this.fails, failed: null, fetched: false };
+    if (this.damaged) return { not_sent: { kind: "damaged", why: "made up" }, failed: null, fetched: false };
+    if (this.disagreement) return { not_sent: { kind: "disagreement", why: this.disagreement }, failed: null, fetched: true };
     this.saves = [...this.asked];
     [this.changed, this.inDoubt, this.backedUp] = [false, false, this.saves.length ? this.backedUp : DAY + 86_400];
-    return { not_sent: null, failed: null };
+    return { not_sent: null, failed: null, fetched: true };
   }
 
   async startAgain(warned: Warned): Promise<Sent> {

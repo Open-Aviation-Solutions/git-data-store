@@ -2,93 +2,112 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// What the page has learnt of the records it shows, beside what is read of the
-// host: why a sync came to nothing, that the sign-in has ended, that the copy
-// is damaged, that the records changed elsewhere. One rule for all of it: **each
-// is kept with what it was learnt of, and dropped by what shows that to be over.**
+// What the page has learnt of one lot of records, beside what is read of the
+// host: each thing is of something, and one or two things show it to be over.
+// Until one of them does, it stays: too long is better than lost.
 //
-// - **Which records:** a `Learnt` is of one lot of records, and is let go, whole,
-//   as others are shown (`SyncWatch.otherRecords`).
-// - **Which fetch:** each is as of when the records had last synced (`Synced`),
-//   and a later read says whether they have since (`noteRead`).
-// - **Which sign-in:** what was asked before the page was told of the sign-in
-//   (`heard`) says nothing of that.
+// A sync "fetched" where the host says so (`Sent.fetched`), and that is of this
+// page's own syncs alone. What was asked of the server before a thing was
+// learnt never shows it to be over.
+//
+// - **The sign-in has ended** is of the person's sign-in. Over once the page is
+//   told that somebody signed in, or the server takes the sign-in: a sync
+//   fetched, or the server said that the records changed elsewhere.
+// - **The records aren't private**, or another thing that is the person's to put
+//   right, is of the place on GitHub. Over once a sync fetched.
+// - **The copy is damaged** is of that copy, by its word, asked for before the
+//   sync that found it. Over once another copy is here, or a sync fetched. With
+//   no word it is of no copy that can be named, so none may be replaced for it.
+// - **Changes that can't be read** by this version are of the records. Over once a
+//   sync gets through: it fetched, and nothing was kept back.
+// - **Any other failure** is of the last sync. Over with the next, or once nothing
+//   waits and the records were seen to sync since, as by another window.
+// - **The records changed elsewhere** is of when they were last fetched. Over once
+//   they are fetched again, by any window.
+// - **Start again was refused**, as an earlier sync may still arrive. Over once a
+//   sync fetched.
+//
+// `tests/learnt.test.ts` holds this to a second statement of the same.
 
-import { failureNeedsYou, needsSignIn, reached, type Came } from "./failures.ts";
-import type { Called, Failure, Sent, SyncState } from "./host.ts";
-
-/** When the records were last fetched, and last held everything. */
-type Synced = readonly [fetched: number | null, backed_up: number | null];
-
-/**
- * Whether the records synced between the two: they were fetched, or everything
- * was sent. Each is compared with its own, as a clock may be put back. Dropping
- * the last change waiting is no sync: it brings the second up to the first.
- */
-const syncedSince = (before: Synced, now: Synced): boolean => now[0] !== before[0] || (now[1] !== before[1] && now[1] !== before[0]);
+import { failureNeedsYou, needsSignIn } from "./failures.ts";
+import type { Called, Failure, Sent, SyncState, Unsent } from "./host.ts";
 
 /** Why, of a call that answered nothing. */
 const UNANSWERED: Failure = { kind: "unanswered", why: "" };
+
+/** What stood as something was asked of the server, which alone its answer can end; and how often somebody had signed in. */
+export type Known = Readonly<Pick<Learnt, "signIn" | "theirs" | "signedIn">>;
 
 export class Learnt {
   private readonly called: Called;
   /** The button was pressed since all was synced: why a sync failed is said only then, but where it needs the person. */
   pressed = false;
-  /** Start again was refused, as an earlier sync may still arrive, and no sync has answered since. */
   refused = false;
-  /** How often the page was told of the sign-in, so that what was asked before the last can be told. */
-  told = 0;
-  /** Why nothing syncs until somebody signs in; what else only the person can put right, as that the records are not private; and why else the last sync came to nothing. */
-  private signIn: Failure | null = null;
-  private theirs: Failure | null = null;
+  /** The copy that a sync found damaged, by its word, null where that wasn't known. */
+  damage: { why: Failure; copy: string | null } | null = null;
+  signIn: Failure | null = null;
+  signedIn = 0;
+  /** What else only the person can put right. */
+  theirs: Failure | null = null;
   private last: Failure | null = null;
-  /** What this version can't read, by the last sync that answered. */
   private failed: string | null = null;
-  /** When the records had last synced, as last read; and as those four were learnt, null until it is next read. */
-  private at: Synced | null = null;
-  private learntAt: Synced | null = null;
-  /** A sync found the copy damaged, which the state may not say, as of then. */
-  private damage: { at: Synced | null } | null = null;
-  /** When the records had last synced as they were found changed elsewhere; null where they weren't. */
-  private changedAt: Synced | null = null;
+  /** When the records had last synced, as first read after `last` was learnt; null until then. */
+  private lastAt: string | null = null;
+  /** When they were last fetched, as they were found changed elsewhere. */
+  private changedAt: { fetched: number | null } | null = null;
 
   constructor(called: Called) {
     this.called = called;
-  }
-
-  get damaged(): boolean {
-    return this.damage !== null;
   }
 
   get changed(): boolean {
     return this.changedAt !== null;
   }
 
-  /** What the last sync came to, but that a warning it didn't settle is in the place of its own reason. */
-  get came(): Sent | null {
-    // Mended since, that it was damaged is no longer so.
-    const last = this.last?.kind === "damaged" && !this.damage ? null : this.last;
-    const not_sent = this.signIn ?? this.theirs ?? last;
+  /** What is said of the syncs: the first that stands, in this order. */
+  get came(): Unsent | null {
+    const not_sent = this.signIn ?? this.theirs ?? this.last ?? this.damage?.why ?? null;
     return not_sent || this.failed ? { not_sent, failed: this.failed } : null;
   }
 
-  /** A sync came to `now`, once how things are was read after it; `isOld` where the page was told of the sign-in meanwhile. */
-  answered(now: Exclude<Came, null>, isOld: boolean): void {
-    const sent = now === "unanswered" ? null : now;
-    const isReached = reached(now, this.called);
-    if (isReached) [this.theirs, this.damage] = [null, null];
-    if (isReached && !isOld) this.signIn = null;
-    if (sent) this.failed = sent.failed ?? null;
-    this.learn(sent ? (sent.not_sent ?? null) : UNANSWERED, isOld);
+  /** To be asked for just before the server is asked anything. */
+  known(): Known {
+    return { signIn: this.signIn, theirs: this.theirs, signedIn: this.signedIn };
   }
 
-  /** The page was told of the sign-in, or of the place on GitHub: why nothing can be synced; or null, as somebody has signed in, which settles nothing else. */
-  heard(why: Failure | null, isSyncing: boolean): void {
-    this.told += 1;
-    if (why) this.learn(why);
-    else this.signIn = null;
-    // Not of before the fetch of a sync under way, which the next read tells of.
-    if (isSyncing) this.learntAt = null;
+  /** A sync over `copy` came to `sent`, null where it answered nothing. */
+  answered(sent: Sent | null, copy: string | null, before: Known): void {
+    [this.last, this.lastAt] = [null, null];
+    if (sent?.fetched) {
+      this.signInTaken(before);
+      if (this.theirs === before.theirs) this.theirs = null;
+      [this.damage, this.changedAt, this.refused] = [null, null, false];
+      if (!sent.not_sent) this.failed = null;
+    }
+    this.failed = sent?.failed || this.failed;
+    const why = sent ? sent.not_sent : UNANSWERED;
+    // It may go through with the sign-in there is now.
+    if (why) this.learn(needsSignIn(why, this.called) && before.signedIn !== this.signedIn ? UNANSWERED : why, copy);
+  }
+
+  /** Why nothing is synced; and over which `copy`, of a sync. */
+  learn(why: Failure, copy?: string | null): void {
+    // Each a new one, though it says the same: what was asked before it is told by that.
+    if (needsSignIn(why, this.called)) this.signIn = { ...why };
+    // Known with no sync, the host says it as it is read, with its word (`Waiting.damaged`).
+    else if (why.kind === "damaged") this.damage = copy === undefined ? this.damage : { why, copy };
+    else if (why.kind === "replay_failed") this.failed ??= why.why || why.kind;
+    else if (failureNeedsYou(why, this.called)) this.theirs = { ...why };
+    else this.last = why;
+  }
+
+  signInTaken(before: Known): void {
+    if (this.signIn === before.signIn) this.signIn = null;
+  }
+
+  someoneSignedIn(): void {
+    this.signIn = null;
+    this.signedIn += 1;
   }
 
   /** Start again was refused, as an earlier sync may still arrive: said with why they disagree. */
@@ -96,40 +115,18 @@ export class Learnt {
     [this.refused, this.last] = [true, null];
   }
 
-  /** The server answered, so it took the sign-in. */
-  signInTaken(): void {
-    this.signIn = null;
+  /** The records were found changed elsewhere, when they had last been `fetched`. */
+  changedElsewhere(fetched: number | null): void {
+    this.changedAt = { fetched };
   }
 
-  /** The records were found changed elsewhere, just as they were last read. */
-  changedElsewhere(): void {
-    this.changedAt = this.at;
-  }
-
-  /** Why nothing was synced. A warning stays until another is in its place, or it is settled. */
-  learn(why: Failure | null, isOld = false): void {
-    this.learntAt = this.at;
-    this.last = why;
-    if (!why || !failureNeedsYou(why, this.called)) return;
-    if (why.kind === "damaged") return void (this.damage = { at: this.at });
-    this.last = null;
-    const isSignIn = needsSignIn(why, this.called);
-    if (!isSignIn) this.theirs = why;
-    if (!isOld) this.signIn = isSignIn ? why : null;
-    // Of the sign-in before: tried again, it may go through.
-    else if (isSignIn) this.last = UNANSWERED;
-  }
-
-  /** The state was read: what is over by it is dropped, as by another window's sync, but that something can't be read here. */
-  noteRead(sync: SyncState): void {
-    const now: Synced = (this.at = [sync.fetched, sync.backed_up]);
-    if (this.changedAt && syncedSince(this.changedAt, now)) this.changedAt = null;
-    // Fetched since, whatever became of the changes: the copy was whole, or was replaced.
-    if (this.damage?.at?.[0] !== now[0]) this.damage = null;
-    this.learntAt ??= now;
-    const isSynced = sync.state === "synced" && syncedSince(this.learntAt, now);
-    // So too was the sign-in taken. A copy that can't be read says of no fetch.
-    if (isSynced || (now[0] !== null && now[0] !== this.learntAt[0])) this.signIn = null;
-    if (isSynced) [this.theirs, this.last, this.learntAt] = [null, null, now];
+  /** The records were read: which copy is here, and their state, each null where it can't be told. */
+  noteRead(copy: string | null, sync: SyncState | null): void {
+    if (copy !== null && this.damage?.copy != null && this.damage.copy !== copy) this.damage = null;
+    if (!sync) return;
+    if (this.changedAt && this.changedAt.fetched !== sync.fetched) this.changedAt = null;
+    const at = JSON.stringify([sync.fetched, sync.backed_up]);
+    this.lastAt ??= at;
+    if (sync.state === "synced" && this.lastAt !== at) this.last = null;
   }
 }

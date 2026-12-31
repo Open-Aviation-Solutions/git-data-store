@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-import { START_AGAIN_REOPEN, type Replaces } from "../src/index.ts";
+import { lineText, START_AGAIN_REOPEN, type Replaces } from "../src/index.ts";
 import { SyncSaid, type Face, type PopoverShown } from "../src/said.ts";
 import { SyncWatch } from "../src/watch.ts";
 import { hostWith, MadeUpHost } from "./made-up-host.ts";
@@ -22,7 +22,7 @@ const OFFLINE = "You are offline, or your notes can’t be synced just now. Chec
 async function over(host: MadeUpHost) {
   const heard: string[] = [];
   const asked: string[] = [];
-  const it = { popover: null as PopoverShown | null, answer: async (_: Replaces) => false, isShown: false, isClosed: false, focused: [] as string[], inside: "" };
+  const it = { popover: null as PopoverShown | null, answer: async (_: Replaces): Promise<boolean | null> => false, isShown: false, isClosed: false, focused: [] as string[], inside: "" };
   const face: Face = {
     icon: (icon) => void (it.isShown = !!icon),
     popover: (shown) => void (it.popover = shown),
@@ -48,7 +48,7 @@ test("neither the first drawing is said, nor the same again, nor a sync that nob
   const { heard, watch } = await over(host);
   await watch.look();
   assert.deepEqual(heard, []);
-  await watch.during(() => host.sync());
+  await watch.during(() => host.sync(), "made-up-notes");
   assert.deepEqual(heard, ["page: Synced"]);
   // Nor what a save under way disables.
   host.saves = ["2"];
@@ -78,7 +78,7 @@ test("while the popover is open, every change under it is said inside, as nothin
   const host = hostWith({ saves: ["1"], isSaid: () => true });
   const { heard, said, watch, open } = await over(host);
   await open();
-  await watch.during(() => host.sync());
+  await watch.during(() => host.sync(), "made-up-notes");
   watch.heard({ kind: "sign_in_ended", why: "x" });
   assert.deepEqual(heard, ["inside: Synced", "inside: Sync needs you. Your sign-in has ended. Sign in on your Profile."]);
   said.closes();
@@ -209,4 +209,30 @@ test("the popover is closed as other records come to be shown, and nothing is dr
   host.shown = false;
   watch.knows({});
   assert.deepEqual([it.isShown, it.isClosed], [false, true]);
+});
+
+test("a question that the page closed, as other records are shown, was not declined: nothing is said of it, nor done", async () => {
+  const host = hostWith({ damaged: true });
+  const { it, heard, watch, press, open } = await over(host);
+  await open();
+  const before = heard.length;
+  it.answer = async () => (Object.assign(host, { records: "others", damaged: false }), await watch.otherRecords(), null);
+  await press();
+  assert.deepEqual([host.calls, heard.slice(before).filter((words) => /Not refreshed/.test(words))], [[], []]);
+  it.answer = async () => false;
+  host.damaged = true;
+  await open();
+  await press();
+  assert.match(heard.at(-1)!, /Not refreshed/);
+});
+
+test("where Start again is taken away, why the sync came to nothing is said once, first, with its link", async () => {
+  const host = hostWith({ saves: ["1"] });
+  const { it, press, open } = await over(host);
+  await open();
+  host.sync = async () => ((host.disagreement = "made up"), { not_sent: { kind: "repository_public", why: "x" }, failed: null, fetched: false });
+  await press();
+  const lines = it.popover!.says.map(lineText);
+  assert.deepEqual([it.popover!.button, new Set(lines).size, lines.at(-1)], ["", lines.length, START_AGAIN_REOPEN]);
+  assert.deepEqual(it.popover!.says[0], ["Your notes on GitHub are not private, so nothing is synced. Your ", "Profile", " says what to do."]);
 });

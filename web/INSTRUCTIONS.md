@@ -35,10 +35,15 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   upon can't be known here: the host is to keep it from being replaced (`SyncHost.sync`). GitHub may
   have nothing to take in its place, and the crate then keeps it: the words never promise a new one.
 - **Agreeing is for the copy that was asked about** (`SyncHost.whichCopy`, handed back to
-  `replaceDamaged`), as Start again is for what was warned of: the host refuses any other.
-- **What is learnt has an end** (`src/learnt.ts`): which records, which fetch and which sign-in it is
-  of, and it is dropped by what shows that to be over. Add nothing learnt that has none, or outside
-  that file: a warning that outlives its cause can leave the icon with no button.
+  `replaceDamaged`), as Start again is for what was warned of: the host refuses any other, and
+  replaces none that is whole. The README has the host's steps, and what the crate would have to
+  give for the promise to be kept whole.
+- **What is learnt has an end** (`src/learnt.ts`, whose first lines are the rules): what it is of, and
+  the one or two things that show it to be over. Until then it stays. Where a rule would need the
+  time of something, ask the host for the plain fact (`Sent.fetched`). Add nothing learnt outside that
+  file, and none without a rule there, an entry in the README's table, and a line in
+  `tests/learnt.test.ts`, which holds the icon to a second statement of the rules over every short
+  run of what can come (about 5 seconds).
 - **What isn't known is null, and never none**: the icon says what is known all the same, and
   offers no button that might replace a damaged copy unasked.
 - **The crate's spelling is not typed here by hand.** `tests/from-the-crate.json` is written by
@@ -59,7 +64,8 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
 builds `dist/` and runs the tests. In `web/`, once it is built, `npm test` runs the tests alone.
 
 `make web-browser-test`, part of `make check` too, runs the browser tests but those for a release,
-in a Chromium that it downloads where there is none. **Before the package is published, and after
+in a Chromium that it downloads where there is none, over a page served at a port that is free. It
+runs `make web-check` first, as each builds `dist/` afresh. **Before the package is published, and after
 Ionic is updated, run `make web-browser-test-all`**, which runs every one.
 
 ## Publishing

@@ -6,10 +6,22 @@
 // (`browser-tests/page/`). How many there may be, and which run at a release
 // only (`@release`): `tests/browser-tests.test.ts`.
 
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
+
 import { defineConfig, devices } from "@playwright/test";
 
-import { PORT } from "./browser-tests/page/vite.config.ts";
+/** A port that is free, so that two checkouts can run these at once. */
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  return port;
+}
 
+// Each worker reads this file again, and is to have the port that the run began with; so is the page's server.
+const PORT = Number((process.env.GDS_PAGE_PORT ??= String(await freePort())));
 const [vite, page] = ["node_modules/.bin/vite", "browser-tests/page"];
 
 export default defineConfig({

@@ -27,8 +27,18 @@ export type SyncState = {
 /** A failure: its kind, a word of the crate's (`Error::kind`), of signing in's or of the host's own, which is worded; and why, for logs. */
 export type Failure = { kind: string; why: string };
 
-/** What a sync came to: why the changes waiting were not sent, and why one could not be replayed, as this version of the application can't read it; null for each that is not so. */
-export type Sent = { not_sent: Failure | null; failed: string | null };
+/** Why the changes waiting were not sent, and why one could not be replayed, as this version of the application can't read it; null for each that is not so. */
+export type Unsent = { not_sent: Failure | null; failed: string | null };
+
+/**
+ * What a sync came to: that, and whether it `fetched`. It did where this very
+ * sync reached the server, was let in, found the place on GitHub to be as it
+ * should, and brought the records here up to date from it, whatever then became
+ * of the changes. That is what ends a warning of the sign-in, of the place or of
+ * a damaged copy, so false where it isn't known. One that rejects is taken not
+ * to have.
+ */
+export type Sent = Unsent & { fetched: boolean };
 
 /** What a person was told of before they start again: the ids of the saves waiting, and the commit the records are at, null where the copy can't say. */
 export type Warned = { saves: string[]; at: string | null };
@@ -53,12 +63,10 @@ export type Called = {
 
 export type KindWords = {
   says: string;
-  /** Whether only the person can put it right, so that the icon warns of it whoever asked for the sync. */
+  /** Whether only the person can put it right, so that the icon warns of it whoever asked for the sync, until one has fetched. */
   needsYou?: boolean;
-  /** Whether nothing can be synced until the person signs in again: it needs them too, is said before anything else, and no button is offered. */
+  /** Whether nothing can be synced until the person signs in again: it needs them too, is said before anything else, with a link to Profile and no button. */
   signIn?: boolean;
-  /** Whether it comes only once the server was reached: so it took the sign-in, the place on GitHub was as it should be, and the copy was whole or replaced, and a warning of any of these is over. */
-  reached?: boolean;
 };
 
 /**
@@ -71,12 +79,16 @@ export interface SyncHost {
   /** The crate's `sync_state`, unchanged. */
   syncState(): Promise<SyncState>;
   waiting(): Promise<Waiting>;
+  /** Which records the page shows now, in a word of the host's own, as the repository's address; null while it shows none. Asked each time the icon is drawn. What is learnt of records is kept with this word, and is said while they are shown. */
+  whichRecords(): string | null;
   /**
-   * Which copy is here, in a word of the host's own, whatever its state: another for each lot of records, and another
-   * each time a copy is put in the place of one. It is what a person who agrees to replace a damaged copy was asked of.
+   * Which copy is here, in a word of the host's own that is **never used twice**, whatever the copy's state: another
+   * for each lot of records, and another for each copy that comes to be here. The README has how to make one. It is
+   * what a person who agrees to replace a damaged copy was asked of. The copy of `records` (`whichRecords`), or, with
+   * none given, of those that the other calls answer of.
    */
-  whichCopy(): Promise<string>;
-  /** Whether the records have changed on the server since they were fetched, with nothing fetched. Answered, a warning that the sign-in has ended goes, and no other. It asks the server, so `readSync` doesn't wait for it. */
+  whichCopy(records?: string | null): Promise<string>;
+  /** Whether the records have changed on the server since they were fetched, with nothing fetched. Where they have, the server took the sign-in, and a warning that it has ended goes. That they haven't shows nothing, as the crate says so of a copy it doesn't ask about. */
   changedElsewhere(): Promise<boolean>;
   /**
    * Sync now, and Refresh: fetch, send what waits, and show the records as they
@@ -89,9 +101,11 @@ export interface SyncHost {
   /**
    * The same, but the damaged `copy` is replaced by a new one from the server,
    * and what waits is tried over that. Called only as the person has just agreed
-   * to it, for that once: never remember it for a later sync. Refused, as
-   * `copy_changed` with nothing changed, where the copy here is no longer the
-   * one they were asked about, which is `copy` (`whichCopy`).
+   * to it, for that once: never remember it for a later sync. **Under the lock
+   * that the replacing is made under**, it is refused, as `copy_changed` with
+   * nothing changed, where the copy here is no longer the one they were asked
+   * about, which is `copy` (`whichCopy`); and where that is no longer damaged,
+   * and can be read, it is only synced, as `sync` does. The README has the steps.
    */
   replaceDamaged(copy: string): Promise<Sent>;
   /** Start again from the records as last synced; refused, as `records_changed` with nothing changed, where the saves waiting and the commit the records are at are no longer those the person was `warned` of. */
@@ -101,8 +115,8 @@ export interface SyncHost {
   /** Where the popover's links lead, once it has closed: to Profile, and to the changes that need an answer. */
   toProfile(): unknown;
   toAnswers(): unknown;
-  /** Whether why the icon needs the person is before them already, as in a toast, so that a screen reader is told only its name. `leads` is `SyncIcon.leads`, and `came` what the last sync came to, `damaged` included, with a warning that it didn't settle in the place of its own reason. */
-  isSaid?(leads: string, came: Sent | null): boolean;
+  /** Whether why the icon needs the person is before them already, as in a toast, so that a screen reader is told only its name. `leads` is `SyncIcon.leads`, and `came` what the last sync came to, `damaged` included, with a warning that still stands in the place of its own reason. */
+  isSaid?(leads: string, came: Unsent | null): boolean;
 }
 
 /** What is read of the host for the icon: part of its `SyncFacts`. Null is not known, and never none. */

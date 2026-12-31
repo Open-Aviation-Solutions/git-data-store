@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vite";
 
-/** The port the page is served at, for the browser tests alone. */
-export const PORT = 4198;
+/** The port the page is served at, for the browser tests alone: a free one, which `playwright.config.ts` finds for each run. */
+export const PORT = Number(process.env.GDS_PAGE_PORT);
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),

@@ -7,10 +7,10 @@
 // Nothing here says send, fetch, git or repository, which the person need not
 // know; nor what the records are, which the host says.
 
-import type { Called, Failure, KindWords, Sent } from "./host.ts";
+import type { Called, Failure, KindWords, Unsent } from "./host.ts";
 
-/** What the last sync came to: null where nothing is to be said of it, "unanswered" where the call answered nothing. */
-export type Came = Sent | "unanswered" | null;
+/** What the last sync came to, or what stands of those before it: null where nothing is to be said of it, "unanswered" where the call answered nothing. */
+export type Came = Unsent | "unanswered" | null;
 
 /** The words that go with what the records are called. */
 export function calledIn({ yours, many }: Called) {
@@ -77,7 +77,7 @@ export function disagreementWords(why: string, called: Called): string {
 const worded = (kind: string, called: Called): Partial<KindWords> => ({ ...kindsWorded(called)[kind], ...called.kinds?.[kind] });
 
 /** Whether something can't be read by this version of the application: told beside why nothing was sent (`failed`), or as why (the crate's `replay_failed`). */
-const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.kind === "replay_failed";
+const cantRead = ({ not_sent, failed }: Unsent): boolean => !!failed || not_sent?.kind === "replay_failed";
 
 /**
  * What a sync came to, where only the person can put it right: a sign-in,
@@ -87,7 +87,7 @@ const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.
 export const cameNeedsYou = (came: Came, called: Called): boolean =>
   came !== null && came !== "unanswered" && (cantRead(came) || kindNeedsYou(came, called));
 
-const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && failureNeedsYou(not_sent, called);
+const kindNeedsYou = ({ not_sent }: Unsent, called: Called): boolean => !!not_sent && failureNeedsYou(not_sent, called);
 
 /** Whether only the person can put a failure right. */
 export const failureNeedsYou = (why: Failure, called: Called): boolean => !!worded(why.kind, called).needsYou || needsSignIn(why, called);
@@ -97,10 +97,6 @@ export const needsSignIn = ({ kind }: Failure, called: Called): boolean => !!wor
 
 /** Whether that is what a sync came to: said before anything else, with no button. */
 export const signInEnded = (came: Came, called: Called): boolean => came !== null && came !== "unanswered" && !!came.not_sent && needsSignIn(came.not_sent, called);
-
-/** Whether a sync that came to this fetched from the server: with no reason, or with one found only after. A refused token too is `not_taken`, where it was met in sending. */
-export const reached = (came: Came, called: Called): boolean =>
-  came !== null && came !== "unanswered" && (!came.not_sent || came.not_sent.kind === "moved_on" || !!worded(came.not_sent.kind, called).reached);
 
 /**
  * What a sync came to, beside the button there is to try it again by, or with

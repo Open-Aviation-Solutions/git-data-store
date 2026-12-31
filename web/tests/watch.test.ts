@@ -8,15 +8,17 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-import type { Called, Came, Sent, SyncIcon, SyncRead } from "../src/index.ts";
-import { Learnt } from "../src/learnt.ts";
+import type { Came, Sent, SyncIcon, SyncRead } from "../src/index.ts";
 import { SyncWatch } from "../src/watch.ts";
 import { DAY, hostWith, MadeUpHost, NOTES, refusal } from "./made-up-host.ts";
 
 // What fails is logged, as here on purpose.
 beforeEach(() => void mock.method(console, "error", () => {}));
 
-const sent = (kind: string | null = null, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed });
+/** What a sync came to: by itself, with no reason, one that fetched. */
+const sent = (kind: string | null = null, failed: string | null = null, fetched = !kind): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed, fetched });
+/** The records shown, as the made-up host has them. */
+const HERE = "made-up-notes";
 const OFFLINE = "You are offline, or your notes can’t be synced just now. Check your connection, then try again.";
 
 /** The icon over `host`, once it has been read, and each name it had. */
@@ -48,7 +50,7 @@ test("Sync now syncs: the icon turns meanwhile, and says why it failed, once it 
   const host = hostWith({ saves: ["1"], fails: { kind: "unreachable", why: "x" } });
   const { watch, names, now, press } = await over(host);
   // The page's own, that nobody asked for: nothing is said of being offline.
-  await watch.during(() => host.sync());
+  await watch.during(() => host.sync(), HERE);
   assert.deepEqual([now().outcome, now().says.includes(OFFLINE)], ["", false]);
   names.length = 0;
   await press();
@@ -58,7 +60,7 @@ test("Sync now syncs: the icon turns meanwhile, and says why it failed, once it 
   assert.deepEqual([now().name, now().outcome], ["Synced", ""]);
   // All synced since: another that nobody asked for says nothing again.
   Object.assign(host, { saves: ["2"], fails: { kind: "unreachable", why: "x" } });
-  await watch.during(() => host.sync());
+  await watch.during(() => host.sync(), HERE);
   assert.deepEqual([now().name, now().outcome], ["1 change not synced yet", ""]);
 });
 
@@ -82,7 +84,7 @@ test("one sync is made at a time, in the order they were asked for", async () =>
   const { watch, now } = await over(host);
   const made: string[] = [];
   const slow = (name: string) => async () => (made.push(`${name} begins`), await new Promise((done) => setTimeout(done, 5)), made.push(`${name} ends`), sent());
-  await Promise.all([watch.during(slow("first")), watch.during(slow("second"))]);
+  await Promise.all([watch.during(slow("first"), HERE), watch.during(slow("second"), HERE)]);
   assert.deepEqual(made, ["first begins", "first ends", "second begins", "second ends"]);
   assert.equal(now().turning, false);
 });
@@ -117,7 +119,7 @@ test("a damaged copy is replaced only by a Refresh that was agreed to, once, and
   assert.deepEqual([host.calls, now().action, !!now().replaces, now().outcome], [["replaceDamaged"], "refresh", true, OFFLINE]);
   // The page's own leaves it, and the agreement was for that once.
   host.fails = null;
-  await watch.during(() => host.sync());
+  await watch.during(() => host.sync(), HERE);
   assert.ok(host.damaged && now().replaces);
   await press(true);
   assert.deepEqual([host.calls.at(-1), host.damaged, now().name], ["replaceDamaged", false, "Synced"]);
@@ -126,17 +128,16 @@ test("a damaged copy is replaced only by a Refresh that was agreed to, once, and
 test("damage that only a sync came upon is asked about until one has fetched, whatever came between", async () => {
   const host = hostWith({ saves: ["1"] });
   const { watch, now } = await over(host);
-  await watch.during(async () => sent("damaged"));
+  await watch.during(async () => sent("damaged"), HERE);
   for (const kind of [null, "unreachable", "disk"]) {
-    if (kind) await watch.during(async () => sent(kind));
+    if (kind) await watch.during(async () => sent(kind), HERE);
     assert.deepEqual([now().action, !!now().replaces, now().needsYou], ["refresh", true, true], String(kind));
   }
-  await watch.during(async () => sent("moved_on"));
+  await watch.during(async () => sent("moved_on", null, true), HERE);
   assert.deepEqual([now().action, now().replaces], ["sync", null]);
-  // Or another window's has.
-  await watch.during(async () => sent("damaged"));
-  const state = await host.syncState();
-  host.syncState = async () => ({ ...state, fetched: DAY + 60 });
+  // Or another window has put a new copy in its place.
+  await watch.during(async () => sent("damaged"), HERE);
+  host.copy = "another";
   await watch.look();
   assert.deepEqual([now().action, now().replaces], ["sync", null]);
 });
@@ -144,7 +145,7 @@ test("damage that only a sync came upon is asked about until one has fetched, wh
 test("agreed to over a copy mended meanwhile, by a sync it waited for, it only syncs", async () => {
   const host = hostWith({ damaged: true });
   const { watch, press } = await over(host);
-  const mending = watch.during(async () => ((host.damaged = false), sent()));
+  const mending = watch.during(async () => ((host.damaged = false), sent()), HERE);
   await Promise.all([mending, press(true)]);
   assert.deepEqual(host.calls, ["sync"]);
 });
@@ -169,7 +170,7 @@ test("Start again hands over the saves and the commit that were shown; refused, 
 test("Start again hands over what was shown as it was pressed, though what is there was read again before its turn", async () => {
   const host = hostWith({ saves: ["1"], disagreement: "made up" });
   const { watch, now, press } = await over(host);
-  const saving = watch.during(async () => ((host.saves = ["1", "2"]), sent("disagreement")));
+  const saving = watch.during(async () => ((host.saves = ["1", "2"]), sent("disagreement")), HERE);
   await Promise.all([saving, press()]);
   assert.deepEqual([host.calls, host.saves, now().action], [["startAgain"], ["1", "2"], "again"]);
   assert.match(now().outcome, /^It did not start again/);
@@ -181,7 +182,7 @@ test("Start again refused as an earlier sync may still arrive is not offered unt
   const { startAgain } = host;
   host.startAgain = () => Promise.reject(refusal("in_doubt"));
   // Nor is why one before it failed said any more.
-  await watch.during(async () => sent("unreachable"));
+  await watch.during(async () => sent("unreachable"), HERE);
   await press();
   assert.deepEqual([now().action, now().outcome], ["sync", ""]);
   assert.match(now().says[0] as string, /so it can’t start again yet/);
@@ -197,20 +198,24 @@ test("a sign-in that has ended is said until somebody signs in, or the server ta
   const ENDED = { kind: "sign_in_ended", why: "x" };
   watch.heard(ENDED);
   assert.ok(isSignedOut());
-  await watch.during(async () => sent("unreachable"));
+  await watch.during(async () => sent("unreachable"), HERE);
   assert.ok(isSignedOut());
   watch.heard(null);
   assert.equal(now().action, "sync");
   watch.heard(ENDED);
+  // The crate says that nothing changed of a copy that it doesn't ask about.
+  await watch.askElsewhere();
+  assert.ok(isSignedOut());
+  host.changed = true;
   await watch.askElsewhere();
   assert.equal(now().action, "sync");
   host.changedElsewhere = () => Promise.reject(refusal("token_refused"));
   await watch.askElsewhere();
   assert.match(JSON.stringify(now().says[0]), /refused/);
-  await watch.during(async () => sent());
+  await watch.during(async () => sent(), HERE);
   assert.equal(now().action, "sync");
   // An answer of before a sync that was refused since says nothing of that.
-  host.changedElsewhere = async () => (await watch.during(async () => sent("sign_in_ended")), false);
+  host.changedElsewhere = async () => (await watch.during(async () => sent("sign_in_ended"), HERE), true);
   await watch.askElsewhere();
   assert.ok(isSignedOut());
   watch.heard(null);
@@ -223,21 +228,6 @@ test("a sign-in that has ended is said until somebody signs in, or the server ta
   await watch.press(now());
   watch.heard(null);
   assert.equal(now().outcome, OFFLINE);
-});
-
-test("over a damaged copy, that nothing changed elsewhere says nothing of the sign-in, as the server wasn’t asked", async () => {
-  const host = hostWith({ damaged: true });
-  const { watch, now } = await over(host);
-  await watch.during(() => host.sync());
-  watch.heard({ kind: "sign_in_ended", why: "x" });
-  await watch.askElsewhere();
-  assert.equal(now().action, null);
-  // Nor where only a sync came upon the damage.
-  const met = await over(new MadeUpHost());
-  await met.watch.during(async () => sent("damaged"));
-  met.watch.heard({ kind: "sign_in_ended", why: "x" });
-  await met.watch.askElsewhere();
-  assert.equal(met.now().action, null);
 });
 
 test("changed elsewhere is said until the records have synced since; and an answer of before a sync, or a save, is let go", async () => {
@@ -253,7 +243,7 @@ test("changed elsewhere is said until the records have synced since; and an answ
   assert.equal(now().name, "Synced");
   host.syncState = syncState;
   await watch.look();
-  for (const meanwhile of [() => watch.during(async () => sent()), async () => void (host.saves = ["1"])]) {
+  for (const meanwhile of [() => watch.during(async () => sent(), HERE), async () => void (host.saves = ["1"])]) {
     host.changedElsewhere = async () => (await meanwhile(), true);
     await watch.askElsewhere();
     assert.doesNotMatch(JSON.stringify(now().says), /changed elsewhere/);
@@ -292,30 +282,7 @@ test("the host is asked whether why it needs the person is before them already, 
   const { watch, all } = await over(Object.assign(host, { isSaid: (leads: string, came: Came) => (asked.push([leads, came]), true) }));
   assert.deepEqual([asked, all.at(-1)!.isSaid], [[], false]);
   watch.heard({ kind: "sign_in_ended", why: "x" });
-  assert.deepEqual([asked, all.at(-1)!.isSaid], [[["came", sent("sign_in_ended")]], true]);
-});
-
-test("what a sync came to follows what the last did: a warning stays until it is settled", () => {
-  const after = (before: Exclude<Came, null>, now: Exclude<Came, null>, called: Called = NOTES) => {
-    const learnt = new Learnt(called);
-    for (const came of [before, now]) learnt.answered(came, false);
-    return learnt.came;
-  };
-  const ended = sent("sign_in_ended");
-  // A token refused in sending is `not_taken`.
-  for (const now of [sent("unreachable"), sent("disk"), sent("damaged"), sent("not_taken"), sent("no_author"), "unanswered"] as const) assert.deepEqual(after(ended, now), ended);
-  assert.equal(after(ended, sent()), null);
-  for (const now of [sent("moved_on"), sent("repository_public")]) assert.deepEqual(after(ended, now), now);
-  // One of the host's own may say that the server was reached.
-  const called = { ...NOTES, kinds: { no_author: { says: "Say who you are.", reached: true } } };
-  for (const warned of [ended, sent("repository_public")]) assert.deepEqual(after(warned, sent("no_author"), called), sent("no_author"));
-  // Why a Refresh over a damaged copy failed is said.
-  assert.deepEqual(after(sent("damaged"), sent("unreachable")), sent("unreachable"));
-  assert.deepEqual(after(sent("unreachable"), sent("disk")), sent("disk"));
-  assert.equal(after(sent("unreachable"), "unanswered")!.not_sent!.kind, "unanswered");
-  // That something can't be read stays where nothing was answered of it, and no longer.
-  assert.deepEqual(after(sent(null, "x"), "unanswered"), { not_sent: { kind: "unanswered", why: "" }, failed: "x" });
-  assert.equal(after(sent(null, "x"), sent()), null);
+  assert.deepEqual([asked, all.at(-1)!.isSaid], [[["came", { not_sent: { kind: "sign_in_ended", why: "x" }, failed: null }]], true]);
 });
 
 /** Another window's fetch, or one that a sync made before it came to nothing. */
@@ -328,37 +295,21 @@ test("a copy replaced by a sync whose changes were then not sent is no longer ca
   for (const kind of ["unreachable", "disagreement", "no_author"]) {
     const host = hostWith({ saves: ["1"] });
     const { watch, now, press } = await over(host);
-    await watch.during(async () => sent("damaged"));
-    host.replaceDamaged = async () => (fetched(host, DAY + 60), sent(kind));
+    await watch.during(async () => sent("damaged"), HERE);
+    host.replaceDamaged = async () => (fetched(host, DAY + 60), sent(kind, null, true));
     await press(true);
     assert.deepEqual([now().replaces, now().action], [null, "sync"], kind);
   }
-});
-
-test("a sign-in is taken where the records were fetched since the warning, though what waits was not sent; a copy that can’t be read says nothing of it", async () => {
-  const host = hostWith({ saves: ["1"] });
-  const { watch, now } = await over(host);
-  watch.heard({ kind: "sign_in_ended", why: "x" });
-  const { syncState } = host;
-  host.syncState = async () => ({ state: "damaged", waiting: 0, in_question: 0, asks: 0, fetched: null, backed_up: null });
-  await watch.look();
-  assert.equal(now().action, null);
-  host.syncState = syncState;
-  await watch.during(async () => (fetched(host, DAY + 60), sent("a later kind")));
-  assert.equal(now().action, "sync");
-  // But not by the fetch of a sync that it was then refused in.
-  await watch.during(async () => (fetched(host, DAY + 120), sent("token_refused")));
-  assert.equal(now().action, null);
 });
 
 test("what was asked before the page was told of the sign-in says nothing of it: neither that it is taken, nor that it is refused", async () => {
   const [ENDED, host] = [{ kind: "sign_in_ended", why: "x" }, hostWith({ saves: ["1"] })];
   const { watch, now, press } = await over(host);
   // It ended while the server was asked, or a sync was made.
-  host.changedElsewhere = async () => (watch.heard(ENDED), false);
+  host.changedElsewhere = async () => (watch.heard(ENDED), true);
   await watch.askElsewhere();
   assert.equal(now().action, null);
-  await watch.during(async () => (watch.heard(ENDED), fetched(host, DAY + 60), sent()));
+  await watch.during(async () => (watch.heard(ENDED), fetched(host, DAY + 60), sent()), HERE);
   assert.equal(now().action, null);
   // Somebody signed in while the one before was refused.
   host.changedElsewhere = async () => (watch.heard(null), Promise.reject(refusal("token_refused")));
@@ -369,20 +320,10 @@ test("what was asked before the page was told of the sign-in says nothing of it:
   assert.deepEqual([now().action, now().needsYou, now().outcome], ["sync", false, "Your changes could not be synced. Try again."]);
 });
 
-test("with no copy, or one that the host says is damaged, or none that could be read, that nothing changed elsewhere says nothing of the sign-in", async () => {
-  const none = { state: "none", waiting: 1, in_question: 0, asks: 0, fetched: null, backed_up: null } as const;
-  for (const facts of [{ syncState: async () => none }, { damaged: true }, { unread: { kind: "other", why: "x" } }]) {
-    const { watch, now } = await over(hostWith(facts));
-    watch.heard({ kind: "sign_in_ended", why: "x" });
-    await watch.askElsewhere();
-    assert.deepEqual([now().action, now().leads], [null, "came"]);
-  }
-});
-
 test("that the records are not private is said until a sync settles it, whoever signs in, and whatever else is asked", async () => {
   const { watch, now } = await over(hostWith({ saves: ["1"] }));
   const isSaid = () => /not private/.test(JSON.stringify(now().says[0]));
-  await watch.during(async () => sent("repository_public"));
+  await watch.during(async () => sent("repository_public"), HERE);
   watch.heard(null);
   await watch.askElsewhere();
   assert.ok(isSaid());
@@ -391,14 +332,14 @@ test("that the records are not private is said until a sync settles it, whoever 
   assert.ok(!isSaid());
   watch.heard(null);
   assert.ok(isSaid());
-  await watch.during(async () => sent());
+  await watch.during(async () => sent(), HERE);
   assert.equal(now().needsYou, false);
 });
 
 test("agreed to over one damaged copy, no other is replaced: the host is told which it was, and refuses, which is said", async () => {
   const host = hostWith({ damaged: true });
   const { watch, now, press } = await over(host);
-  const other = watch.during(async () => ((host.copy = "another"), sent("damaged")));
+  const other = watch.during(async () => ((host.copy = "another"), sent("damaged")), HERE);
   await Promise.all([other, press(true)]);
   assert.deepEqual([host.calls, host.damaged, now().replaces!.copy], [["replaceDamaged"], true, "another"]);
   assert.equal(now().outcome, "It did not refresh, as the copy on this device has changed since you were asked. Nothing was replaced.");
@@ -406,10 +347,10 @@ test("agreed to over one damaged copy, no other is replaced: the host is told wh
   assert.deepEqual([host.damaged, now().name], [false, "Synced"]);
 });
 
-test("as other records are shown, nothing learnt of the last is said of them, nor done to them by a press that waited", async () => {
+test("as other records are shown, nothing learnt of the last is said of them, nor done to them by a press that waited; and it is said once they are shown again", async () => {
   const learn: ((watch: SyncWatch, host: MadeUpHost) => unknown)[] = [
-    (watch) => watch.during(async () => sent(null, "x")),
-    (watch) => watch.during(async () => sent("damaged")),
+    (watch) => watch.during(async () => sent(null, "x"), HERE),
+    (watch) => watch.during(async () => sent("damaged"), HERE),
     (watch) => watch.heard({ kind: "not_for_repository", why: "x" }),
     (watch, host) => ((host.changed = true), watch.askElsewhere()),
   ];
@@ -417,20 +358,25 @@ test("as other records are shown, nothing learnt of the last is said of them, no
     const host = new MadeUpHost();
     const { watch, names, now } = await over(host);
     await each(watch, host);
-    assert.notEqual(now().name, "Synced");
+    const name = now().name;
+    assert.notEqual(name, "Synced");
+    host.records = "others";
     const shown = watch.otherRecords();
     assert.equal(names.at(-1), undefined);
     await shown;
     assert.deepEqual([now().name, now().action, now().says.length], ["Synced", "refresh", 1]);
+    host.records = HERE;
+    await watch.otherRecords();
+    assert.equal(now().name, name);
   }
   const host = hostWith({ damaged: true });
   const { watch, now, press } = await over(host);
   // A sync of the last, which comes to nothing once these are shown.
-  const late = watch.during(async () => (await watch.otherRecords(), sent("sign_in_ended")));
+  const late = watch.during(async () => ((host.records = "others"), await watch.otherRecords(), sent("sign_in_ended")), HERE);
   await Promise.all([late, press(true)]);
   assert.deepEqual([host.calls, now().action, now().needsYou], [[], "refresh", true]);
   // Nor where the icon has gone, with nothing said of others.
-  const hidden = watch.during(async () => ((host.shown = false), sent()));
+  const hidden = watch.during(async () => ((host.shown = false), sent()), HERE);
   await Promise.all([hidden, press(true)]);
   assert.deepEqual(host.calls, []);
 });
@@ -456,13 +402,13 @@ test("whatever the host throws, or answers nothing, the icon stops turning, and 
     const { watch, all, now, press } = await over(host);
     const whole = Object.fromEntries(Object.keys(broken).map((name) => [name, host[name as "sync"]]));
     Object.assign(host, broken);
-    await watch.during(() => host.sync());
+    await watch.during(() => host.sync(), HERE);
     if (now()) await press();
     watch.knows({ busy: false });
     assert.ok(!all.at(-1)!.icon?.turning, String(Object.keys(broken)));
     if ("sync" in broken) assert.equal(now().outcome, "Your changes could not be synced. Try again.");
     Object.assign(host, whole, { asked: [] });
-    await watch.during(() => host.sync());
+    await watch.during(() => host.sync(), HERE);
     assert.equal(now().name, "Synced");
   }
 });
@@ -470,6 +416,88 @@ test("whatever the host throws, or answers nothing, the icon stops turning, and 
 test("the host is told that a sync found the copy damaged, as any other reason", async () => {
   const asked: unknown[] = [];
   const { watch } = await over(hostWith({ isSaid: (leads, came) => (asked.push([leads, came?.not_sent?.kind]), true) }));
-  await watch.during(async () => sent("damaged"));
+  await watch.during(async () => sent("damaged"), HERE);
   assert.deepEqual(asked, [["damaged", "damaged"]]);
+});
+
+test("what a sync came to goes with the records it was of, whether it is asked for before they are shown or after", async () => {
+  for (const isFirst of [true, false]) {
+    const host = new MadeUpHost();
+    const words: (string | null | undefined)[] = [];
+    host.whichCopy = async (records?: string | null) => (words.push(records), `${records ?? host.records}, copy`);
+    const { watch, now } = await over(host);
+    const change = () => ((host.records = "others"), watch.otherRecords());
+    const sync = () => watch.during(async () => sent("damaged"), "others");
+    await Promise.all(isFirst ? [sync(), change()] : [change(), sync()]);
+    assert.equal(now().replaces?.copy, "others, copy");
+    // Its word was asked for as that of its own records.
+    assert.ok(words.includes("others"));
+    host.records = HERE;
+    await watch.otherRecords();
+    assert.equal(now().name, "Synced");
+  }
+});
+
+test("damage found where it can’t be told which copy it was is said, with no button to replace one by, until a sync has fetched", async () => {
+  const host = new MadeUpHost();
+  const { whichCopy } = host;
+  const { watch, now } = await over(host);
+  // Told with no sync, it is the host's to say as it is read.
+  watch.heard({ kind: "damaged", why: "x" });
+  assert.equal(now().name, "Synced");
+  host.whichCopy = async () => { throw new Error("made up"); };
+  await watch.during(async () => sent("damaged"), HERE);
+  host.whichCopy = whichCopy;
+  await watch.look();
+  assert.deepEqual([now().leads, now().action, now().replaces], ["damaged", null, null]);
+  await watch.during(async () => sent(), HERE);
+  assert.equal(now().name, "Synced");
+});
+
+test("agreed to over a copy that can be read again, though the page doesn’t know it yet, nothing is replaced", async () => {
+  const host = hostWith({ unread: { kind: "disk", why: "x" } });
+  const { now, press } = await over(host);
+  assert.ok(now().replaces);
+  host.unread = null;
+  await press(true);
+  assert.deepEqual([host.calls, host.copy, now().name], [["replaceDamaged"], "made-up-copy", "Synced"]);
+});
+
+test("of other failures, one that nobody asked for is said only while an earlier press counts, and a kind of the host’s own is settled by a fetch", async () => {
+  const host = hostWith({ saves: ["1"], called: { ...NOTES, kinds: { no_author: { says: "Say who you are.", needsYou: true } } } });
+  const { watch, now, press } = await over(host);
+  await watch.during(async () => sent("no_author"), HERE);
+  assert.deepEqual([now().says[0], now().action], ["Say who you are.", "sync"]);
+  await watch.during(async () => sent("disk", null, true), HERE);
+  assert.deepEqual([now().needsYou, now().outcome], [false, ""]);
+  host.fails = { kind: "disk", why: "x" };
+  await press();
+  await watch.during(async () => sent("unreachable"), HERE);
+  assert.equal(now().outcome, OFFLINE);
+});
+
+test("somebody signing in ends the warning for every logbook, shown or not; and a read that a change of logbook overtook settles nothing", async () => {
+  const host = hostWith({ whichCopy: async (records?: string | null) => `${records ?? host.records}, copy` });
+  const { watch, now } = await over(host);
+  watch.heard({ kind: "sign_in_ended", why: "x" });
+  host.records = "others";
+  await watch.otherRecords();
+  watch.heard(null);
+  await watch.during(async () => sent("damaged"), "others");
+  // The page has gone back to the first by the time that it is asked which copy is here.
+  const { whichCopy } = host;
+  host.whichCopy = () => ((host.records = HERE), whichCopy());
+  await watch.look();
+  assert.deepEqual([now().name, now().action], ["Synced", "refresh"]);
+  Object.assign(host, { whichCopy, records: "others" });
+  await watch.otherRecords();
+  assert.equal(now().replaces?.copy, "others, copy");
+});
+
+test("changed elsewhere is over once a sync fetched, though within the second of the last fetch", async () => {
+  const { watch, now } = await over(hostWith({ changed: true }));
+  await watch.askElsewhere();
+  assert.equal(now().name, "Changed elsewhere");
+  await watch.during(async () => sent("not_taken", null, true), HERE);
+  assert.equal(now().name, "Synced");
 });

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { syncIcon, type Called, type SaysLine, type Sent, type SyncFacts, type SyncIcon, type SyncState, type Warned } from "../src/index.ts";
+import { syncIcon, type Called, type SaysLine, type Unsent, type SyncFacts, type SyncIcon, type SyncState, type Warned } from "../src/index.ts";
 import { BOOK, NOTES } from "./made-up-host.ts";
 
 type State = SyncState["state"];
@@ -26,7 +26,7 @@ const icon = (state: State, counts: Partial<SyncState> = {}, facts: Partial<Sync
     called,
   );
 const text = (line: SaysLine): string => (typeof line === "string" ? line : line.slice(0, 3).join(""));
-const came = (kind: string | null, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed });
+const came = (kind: string | null, failed: string | null = null): Unsent => ({ not_sent: kind ? { kind, why: "x" } : null, failed });
 const [FETCHED, BACKED_UP] = [/^Last synced 1[78] December 2025 at \d+:\d\d [ap]m\.$/, /^Last synced [67] December 2025 at \d+:\d\d [ap]m\.$/];
 const OFFLINE = came("unreachable");
 const SIGN_IN = ["token_refused", "no_token", "sign_in_ended", "not_kept", "not_for_repository"];
@@ -425,4 +425,15 @@ test("where the host offers no sync, there is no button to sync changes with, an
   // What needs the person is said still.
   assert.match(book("waiting", { waiting: 1 }, { notOffered, came: came(null, "x") }).outcome, /it is to be put right there\.$/);
   assert.doesNotMatch(JSON.stringify(book("in_doubt", { waiting: 1 }, { notOffered })), /Sync now/);
+});
+
+test("a sign-in that has ended always has a link to Profile, whatever words the host gives it", () => {
+  for (const [says, line] of [
+    ["Your sign-in has run out.", ["Your sign-in has run out. Go to your ", "Profile", "."]],
+    ["See your Profile, please.", ["See your ", "Profile", ", please."]],
+    ["", ["Go to your ", "Profile", "."]],
+  ] as const) {
+    const shown = icon("synced", {}, { came: came("lapsed") }, { ...NOTES, kinds: { lapsed: { says, signIn: true } } })!;
+    assert.deepEqual([shown.says[0], shown.action, shown.outcome], [line, null, line.join("")]);
+  }
 });
