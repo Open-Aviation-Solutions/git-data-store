@@ -392,6 +392,14 @@ page's release was tested with, so that cargo has one choice for each crate
     read** (git-data-store#92), as one that lost its branch, which lists no files: it is refused,
     and the copy kept, but for a copy that holds no ref of the server's branch either. Nothing
     in the API or stored changed.
+- **Unreleased**, breaking nothing:
+  - **A damaged copy that is replaced is kept** (git-data-store#59), whole, in `kept-damaged` beside
+    the new one, where it was removed. **New**: `GitStore::take_replaced`, which says after a call
+    whether it replaced one, with `Replaced`; and `GitStore::keeps_damaged_copy`. One is kept at a
+    time, until `forget_copy`, or until another is replaced and it holds nothing more than the new
+    copy. It takes up to the room of a whole copy. No call answers otherwise than it did, and an
+    application that asks nothing still keeps it. An earlier version leaves it where it is, and its
+    `forget_copy` does not remove it.
 
 ## Releasing
 

@@ -101,7 +101,9 @@ others are journaled ("A write stopped part-way", below).
   (`a_commit_off_every_ref_is_still_read_after_packing`). A save's `read_at` rests on it
   (ADR 0001). **The one exception is a copy fetched again** after damage (`replace`): it
   holds only what the server sent, so a commit only the old copy had (a save made here, or
-  one the server has since dropped) is gone with it, and `files_at` answers none for it.
+  one the server has since dropped) is gone from it, and `files_at` answers none for it. The
+  damaged copy it took the place of is kept beside it ("A damaged copy is kept", below), and
+  nothing reads that one.
   Keep it so: anything that removed objects (a `gc`, a prune, packing that left out what no
   ref reaches) would lose what saves were read at.
 - **One process to a directory.** Within it every use of the copy waits for the others
@@ -447,7 +449,7 @@ into its settings in the same step, and reads the copy through a store with it f
   waiting: nothing of the copy started here waits or is sent, and `fetched` and `backed_up`
   are when it was fetched. Its history goes with it, as the person chose.
 - The copy is put in place as any copy fetched again is (`Place::replace`: set aside, renamed
-  into place, then removed), with nothing to journal, as nothing waits. A kill before it is in
+  into place, then removed; or kept, where the one started here is damaged), with nothing to journal, as nothing waits. A kill before it is in
   place leaves the copy started here (`Place::enter` puts one set aside back); after, the
   repository's with nothing waiting, `waiting.json` written or not
   (`a_take_over_a_copy_started_here_killed_once_it_is_replaced_leaves_the_repositorys`).
@@ -455,7 +457,8 @@ into its settings in the same step, and reads the copy through a store with it f
 ## Damage, and an app killed during a write
 
 `Place::enter` clears up first: a copy set aside with none in its place is put back, one
-that was replaced or was being fetched is removed, and so are git's `.lock` files.
+that was replaced is removed, or kept where it was set aside as damaged, one that was being
+fetched is removed, and so are git's `.lock` files.
 
 Damage is met by fetching the repository again beside the copy and putting it in its place,
 which `refresh` does when git fails at what is here (`Error::Damaged`), and not at something
@@ -492,6 +495,49 @@ cuts in half and flips a bit of each file of a copy with two saves waiting, one 
 its own and one loose. No read hangs, none is taken for the system's fault, and refreshing
 mends each, with each save sent, or replayed and sent, once. A cut-off object is read to
 its end and refused by gitoxide (`loose/find.rs`, and a pack's own checks), not read for ever.
+
+### A damaged copy is kept (git-data-store#59)
+
+**A damaged copy that is replaced is never destroyed**, by the owner's decision of 22 December
+2026: it is renamed to `kept-damaged`, beside the copy, byte for byte, but for objects that a
+fetch had added to its storage before it met the damage. It holds nothing that it didn't as the
+copy, so no token. Nothing reads it, and nothing here gets anything out of it.
+
+| What replaces a copy (`GitStore::replace`, `Place::replace`) | Keeps the old one |
+|---|---|
+| `refresh`, `refresh_if`, `refresh_if_replacing_started` and the refresh in each round of `replay_apart`, where the fetch into the copy met damage (`update`) | Always |
+| The same, over a copy they don't fetch into: noted as damaged, unreadable, of no known repository, another repository's, or started here (`refresh_if_replacing_started` alone) | Unless it `is_whole` |
+| `start` | There is none to replace |
+
+Nothing else replaces one: `start_again`, `connect`, `disconnect`, `put`, `apply` and `send` move
+refs or files of the copy in place. **`is_whole` takes what it can't tell for damage**: another
+repository's copy is whole only where `waiting.json` names the address that it does, as an address cut
+short reads as another's. The history behind the last commit is not read for it.
+
+- **The caller is told by `GitStore::take_replaced`**, once, by the `GitStore` that the call was made
+  through: `Replaced { kept }`. It is no part of what a call answers, as no answer of theirs can gain it
+  without breaking its callers, and a `replay_apart` that failed after it replaced the copy answers only
+  an error. `keeps_damaged_copy` says whether one is kept, whoever replaced it, for an app closed before
+  it told the person.
+- **One is kept at a time** (`Place::keep`). **The earlier stays while it holds a file or a directory that
+  the new copy doesn't, or may** (`repository::holds_more`), and the later is then removed, and told as not
+  kept. What only the earlier holds was lost to the copy with its first replacing, and the person was
+  told that it is kept; the later is of what was fetched since, whose saves are in `waiting.json` too.
+  Once the earlier has nothing more (its saves were sent, or it is a mere shell), the later takes its place.
+  Commits alone count for nothing: a save sent after a replace is another commit of the same files.
+- **It goes** then, or with `forget_copy`, which removes it before the copy; never with time, a sync or
+  `disconnect`, which keeps the records here too.
+- **It is only renamed, so keeping it needs no room**, and no refresh fails for that. A new copy needs its
+  own, as before: with none for it, the fetch fails (`Error::Disk`), and the damaged copy stays in place,
+  as does one kept earlier. That one is not given up for the room.
+- **Stopped anywhere, neither is lost.** The damaged copy is set aside as `replaced-damaged`, a name that says
+  what to do with it, as nothing is written in it: with no copy in place it is put back, and with one it
+  is kept by the next use. The one to go is renamed to `replaced` before it is removed, so that one part
+  removed is never taken for the one kept (`a_kill_as_a_damaged_copy_is_replaced_loses_neither`).
+- **Known, and left**: a copy replaced as another repository's, with damage only in its history, is
+  removed; one brought here by an app killed before `waiting.json` was written, and replaced at once by
+  another repository's, is kept for nothing; one of which every ref and object is gone reads as an
+  empty repository's, and is removed.
 
 **What saves leave loose is packed now and then** (`packing.rs`), so that the copy stays
 well under Android's 25 MB for an app's backup (pilot-logbook#120): a save leaves each

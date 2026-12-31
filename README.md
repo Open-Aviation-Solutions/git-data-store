@@ -110,6 +110,10 @@ still replace a later correction unasked. `SyncState` gains the field `asks`, ho
 the person's answer, and `Error::kind` says a failure's kind as a word. The
 [0.14.0 entry](INSTRUCTIONS.md#releases) has all of it.
 
+Not released yet: a damaged copy that a call replaces is kept beside the new one, and no longer
+removed. After any call that fetches, whatever it answered, `GitStore::take_replaced` says whether
+it replaced one, for the application to tell the person. `forget_copy` removes the one kept.
+
 ## Reporting a problem, and contributing
 
 Report a problem, or propose a change, in this repository's

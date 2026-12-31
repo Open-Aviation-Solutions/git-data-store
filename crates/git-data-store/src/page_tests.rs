@@ -229,7 +229,17 @@ fn over_a_damaged_copy() -> Vec<Value> {
                 assert_eq!(known.get_or_insert(now.clone()), &now);
                 fs::write(copy.join("the old one"), "").unwrap();
                 let _ = make(&store);
-                if !copy.join("the old one").exists() {
+                // Kept wherever it was replaced, and the call can be asked.
+                let replaced = !copy.join("the old one").exists();
+                let kept = root.path().join("kept-damaged/the old one").exists();
+                let told = store.take_replaced().map(|replaced| json!(replaced));
+                assert_eq!(kept, replaced, "{damage}, {call}");
+                assert_eq!(
+                    told,
+                    replaced.then(|| json!({"kept": true})),
+                    "{damage}, {call}"
+                );
+                if replaced {
                     replaced_by.push(call);
                 }
             }

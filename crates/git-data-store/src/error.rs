@@ -22,7 +22,8 @@ pub enum Error {
     /// The server's certificate does not hold: it was reached, and may not be
     /// the one it says it is. Nothing was sent to it.
     Certificate(String),
-    /// git could not use the copy here. A refresh fetches another in its place.
+    /// git could not use the copy here. A refresh fetches another in its
+    /// place, and keeps this one beside it (`GitStore::take_replaced`).
     Damaged(String),
     /// The settings name no repository, as for a copy started on the device
     /// (`GitStore::start`): there is no server to ask, and nothing was sent.

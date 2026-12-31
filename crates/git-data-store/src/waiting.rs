@@ -333,6 +333,17 @@ impl Record {
         }
     }
 
+    /// Whose repository's the file at `path` says its saves are, if it can be
+    /// read.
+    pub fn repository_at(path: &Path) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Written {
+            repository: String,
+        }
+        let written: Written = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Some(written.repository)
+    }
+
     /// The repository a `connect` stopped part-way was making the copy's,
     /// from the file at `path`, read whoever's it is: None where there is no
     /// such journal, or the file can't be read.

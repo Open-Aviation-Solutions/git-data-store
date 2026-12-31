@@ -98,6 +98,12 @@ impl Repository {
         Ok(!rewritten(&self.config()?, url, "pushInsteadOf"))
     }
 
+    /// The address its configuration names, if it can be read and names one.
+    pub fn address(&self) -> Option<String> {
+        let origin = self.config().ok()?.raw_value_by("remote", "origin", "url");
+        String::from_utf8(origin.ok()?.to_vec()).ok()
+    }
+
     /// Whether the copy's own configuration can be read and names no
     /// address: as `start` left it.
     pub fn has_no_address(&self) -> bool {
@@ -390,6 +396,59 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
             .any(|name| name == SERVER_REFS.as_bytes())
     });
     addressed || packed || shows_a_file(&directory.join(SERVER_REFS))
+}
+
+/// The ids of all that a copy's storage holds, by its files' names and its
+/// packs' indexes, whether each can be read or not. An error where some can't
+/// be told, as of a pack whose index is gone.
+fn stored(directory: &Path) -> Result<Vec<ObjectId>> {
+    let untold = |error: &dyn std::fmt::Display| Error::Damaged(error.to_string());
+    let objects = directory.join("objects");
+    let mut ids = Vec::new();
+    if !objects.try_exists()? {
+        return Ok(ids);
+    }
+    for id in gix_odb::loose::Store::at(&objects, SHA1).iter() {
+        ids.push(id.map_err(|error| untold(&error))?);
+    }
+    let packs = objects.join("pack");
+    if packs.try_exists()? {
+        for file in fs::read_dir(packs)? {
+            let path = file?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "pack")
+            {
+                let index = gix_pack::index::File::at(path.with_extension("idx"), SHA1)
+                    .map_err(|error| untold(&error))?;
+                ids.extend(index.iter().map(|entry| entry.oid));
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Whether a copy's storage is known to hold nothing at all.
+pub(crate) fn holds_nothing(directory: &Path) -> bool {
+    stored(directory).is_ok_and(|ids| ids.is_empty())
+}
+
+/// Whether a copy holds a file or a directory of files, of any commit, that
+/// `other` doesn't, or it can't be told: what one that is removed would lose. A
+/// commit alone is none, as a save that waited is sent as another.
+pub(crate) fn holds_more(directory: &Path, other: &Path) -> bool {
+    let holds = || -> Result<bool> {
+        let mut only_here = stored(directory)?;
+        let other = Repository::open(other)?;
+        only_here.retain(|id| !other.has(*id));
+        if only_here.is_empty() {
+            return Ok(false);
+        }
+        let here = Repository::open(directory)?;
+        let is_commit = |id: &ObjectId| matches!(here.has_commit(*id), Ok(true));
+        Ok(!only_here.iter().all(is_commit))
+    };
+    holds().unwrap_or(true)
 }
 
 /// Whether a directory, or one in it, shows a file: an entry that can't be
