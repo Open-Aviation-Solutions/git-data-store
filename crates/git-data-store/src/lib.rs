@@ -43,6 +43,10 @@ mod disconnect_tests;
 #[cfg(test)]
 mod driver_tests;
 #[cfg(test)]
+mod kept_rule_tests;
+#[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
 mod older_tests;
 #[cfg(test)]
 mod page_tests;
@@ -60,6 +64,7 @@ mod undoes_tests;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use gix_hash::ObjectId;
 
@@ -75,6 +80,7 @@ pub use sync_state::{SyncState, SyncStateKind};
 pub use three_way::{three_way, Base, Compared, Comparison, FieldClash};
 
 use copies::Place;
+use files::Reading;
 use protocol::{Answer, Refs};
 use repository::Repository;
 use transport::{Connection, Service};
@@ -173,6 +179,19 @@ pub struct WaitingSave {
 pub struct GitStore {
     settings: Settings,
     place: Place,
+    /// What `take_replaced` answers next.
+    replaced: Mutex<Option<Replaced>>,
+}
+
+/// What became of a damaged copy that a call put a new one in the place of
+/// (`GitStore::take_replaced`). Spelled so for a host: `{"kept": true}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct Replaced {
+    /// Whether it is kept, whole, beside the new one: always true in this version,
+    /// and said so that a later one can answer otherwise. It is kept until another
+    /// damaged one is replaced, which takes its place, or `forget_copy`.
+    pub kept: bool,
 }
 
 /// A file inside the copy, there when a save failed at what the copy holds. A
@@ -193,7 +212,39 @@ impl GitStore {
         GitStore {
             settings,
             place: Place::new(root.as_ref()),
+            replaced: Mutex::new(None),
         }
+    }
+
+    /// Whether a call made through this `GitStore` put a new copy in a damaged
+    /// one's place, and what became of that one (git-data-store#59): for a host
+    /// to tell the person, who was not asked. Any call that fetches may have,
+    /// `replay_apart` in a fetch of its own among them, and one that then failed
+    /// too: so ask after each, whatever it answered. Answered once: the next
+    /// time it is None, until another is replaced. None too for a copy brought
+    /// up to date where it was, or replaced for another reason than damage.
+    pub fn take_replaced(&self) -> Option<Replaced> {
+        let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        replaced.take()
+    }
+
+    /// Whether a damaged copy that was replaced is kept here, whichever
+    /// `GitStore` replaced it, and however long ago: as an app that was closed
+    /// before it told the person can ask. It is in `kept-damaged`, beside the
+    /// copy, and nothing of the store's reads it. It stays until `forget_copy`,
+    /// or until another damaged copy is replaced, which takes its place, whatever
+    /// only this one held. An error where the disk won't say, or from within
+    /// another call over the copy, as `copy_here` is.
+    ///
+    /// **An application leaves both `kept-damaged` and `replaced-damaged`, which
+    /// it may be in for a while, out of its backups** (a phone's, say). It can be
+    /// as large as the copy, and stays for months. Android backs up nothing at all
+    /// of an app over 25 MB, and so not the saves in `waiting.json` either, which
+    /// a lost phone would then lose.
+    pub fn keeps_damaged_copy(&self) -> Result<bool> {
+        self.not_from_within()?;
+        let _held = self.place.enter();
+        Ok(self.place.keeps_one()?)
     }
 
     fn files(&self) -> Files {
@@ -259,7 +310,7 @@ impl GitStore {
                 repository::sync(&apart.join(directory))?;
             }
             step("start: made apart");
-            self.place.replace()?;
+            self.place.replace(false)?;
             repository::sync(root)
         })();
         made.inspect_err(|_| self.drop_apart())
@@ -907,6 +958,9 @@ impl GitStore {
     /// relies on one client using the copy at a time, which refreshes, reads
     /// and saves in one go; nothing here enforces it.
     ///
+    /// A damaged copy that is replaced is kept beside the new one, whole, and
+    /// `take_replaced` says so. No room for a new copy leaves the damaged one.
+    ///
     /// Saves waiting here are never dropped. They stay shown, on the records
     /// they were made on, until they are sent or `start_again`; but those the
     /// server turns out to have already are shown as its. A copy that is
@@ -919,7 +973,8 @@ impl GitStore {
         let _held = self.place.enter();
         self.not_started_here()?;
         self.not_disconnecting()?;
-        if self.is_usable() && self.update(token, on_progress)? {
+        let usable = self.is_usable();
+        if usable && self.update(token, on_progress)? {
             return Ok(());
         }
         self.clone_apart(token, on_progress)?;
@@ -931,7 +986,7 @@ impl GitStore {
             self.drop_apart();
             return Err(no_commit());
         }
-        self.replace()
+        self.replace(usable)
     }
 
     /// Refresh, but only if `accept` takes what was fetched: it is given the
@@ -998,7 +1053,8 @@ impl GitStore {
             false => self.not_started_here()?,
         }
         self.not_disconnecting()?;
-        if self.is_usable() && self.update(token, on_progress)? {
+        let usable = self.is_usable();
+        if usable && self.update(token, on_progress)? {
             return accept(&self.files());
         }
         self.clone_apart(token, on_progress)?;
@@ -1008,7 +1064,7 @@ impl GitStore {
             false => Err(no_commit().into()),
         };
         match taken {
-            Ok(()) => Ok(self.replace()?),
+            Ok(()) => Ok(self.replace(usable)?),
             Err(refused) => {
                 self.drop_apart();
                 Err(refused)
@@ -1518,7 +1574,11 @@ impl GitStore {
     /// (`Record::settle`): finished, or undone, with the file as it was. So
     /// the old copy's journal is never finished on the new copy, and is
     /// carried, to be put right on the old one if that is still in place.
-    fn replace(&self) -> Result<()> {
+    ///
+    /// The old copy is kept where it is damaged, by the rule in `copies.rs`: a
+    /// fetch into it found it so (`met_damage`), or it is not `is_whole`.
+    fn replace(&self, met_damage: bool) -> Result<()> {
+        let damaged = met_damage || !self.is_whole();
         let noted = (|| -> Result<(Record, Option<Record>, bool)> {
             let mut record = Record::read(&self.place.waiting, self.url()?)?;
             let original = record.clone();
@@ -1571,14 +1631,22 @@ impl GitStore {
             Ok((record, Some(original), settled))
         })();
         let (mut record, original, settled) = noted.inspect_err(|_| self.drop_apart())?;
-        if let Err(error) = self.place.replace() {
-            // The old copy stays, and so does the file as it was with it.
-            if let Some(original) = original {
-                if let Err(error) = original.write(&self.place.waiting) {
-                    log::warn!("could not undo the saves noted; the next use will: {error}");
-                }
+        match self.place.replace(damaged) {
+            Ok(false) => {}
+            Ok(kept) => {
+                log::warn!("a damaged copy was replaced, and is kept");
+                let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+                *replaced = Some(Replaced { kept });
             }
-            return Err(error.into());
+            Err(error) => {
+                // The old copy stays, and so does the file as it was with it.
+                if let Some(original) = original {
+                    if let Err(error) = original.write(&self.place.waiting) {
+                        log::warn!("could not undo the saves noted; the next use will: {error}");
+                    }
+                }
+                return Err(error.into());
+            }
         }
         step("replace: copy replaced");
         // The new copy's ref is where the server's branch is. Not before it is
@@ -1601,6 +1669,39 @@ impl GitStore {
             }
             None => matches!(self.what_is_here(), Ok(CopyHere::Started)),
         }
+    }
+
+    /// Whether the copy here is known to be whole, so that it is replaced for
+    /// another reason than damage, and not kept: one of an empty repository,
+    /// which holds nothing; or, with every file of it read, one started here, or
+    /// another repository's than the settings'. That is one where what is beside
+    /// it names the address that it does, as an address cut short in it reads as
+    /// another's too; and that shows no commit but what was fetched, or it may be
+    /// all that holds a save that `waiting.json` doesn't name. What can't be told
+    /// is taken for damage, as a copy kept for nothing costs only its room. The
+    /// history behind it is not read for damage.
+    fn is_whole(&self) -> bool {
+        let copy = &self.place.copy;
+        if !matches!(copy.join(DAMAGED).try_exists(), Ok(false)) {
+            return false;
+        }
+        if let Ok(Reading::AtNone) = self.files().reading() {
+            return repository::holds_nothing(copy) && matches!(self.can_be_read(), Ok(true));
+        }
+        let whose = match self.what_is_here() {
+            Ok(CopyHere::Started) => true,
+            Ok(CopyHere::Repository) => Repository::open(copy).is_ok_and(|repo| {
+                let is_anothers = repo.address().is_some_and(|address| {
+                    let is = |url: &str| waiting::same_repository(&address, url);
+                    let beside = Record::repository_at(&self.place.waiting);
+                    beside.is_some_and(|url| is(&url))
+                        && !self.settings.repo_url.as_deref().is_some_and(is)
+                });
+                is_anothers && matches!(shows_what_was_fetched(&repo), Ok(true))
+            }),
+            _ => false,
+        };
+        whose && self.files().read("**").is_ok()
     }
 
     fn is_usable(&self) -> bool {
@@ -1733,7 +1834,8 @@ impl GitStore {
     }
 }
 
-/// Remove the copy under `root`, whichever repository's it is: what signing
+/// Remove the copy under `root`, whichever repository's it is, with the saves
+/// waiting in it and any damaged copy that was replaced and kept: what signing
 /// out does to it.
 pub fn forget_copy(root: impl AsRef<Path>) -> Result<()> {
     let place = Place::new(root.as_ref());
@@ -1981,6 +2083,18 @@ fn step(point: &str) {
 #[cfg(not(test))]
 fn step(_: &str) {}
 
+/// A rename or a removal of what is beside the copy, which the tests can have
+/// fail, or be killed at.
+#[cfg(test)]
+fn disk_fails(at: &Path, removes: bool) -> std::io::Result<()> {
+    testing::disk_fails(at, removes)
+}
+
+#[cfg(not(test))]
+fn disk_fails(_: &Path, _: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn waiting_save(save: &Entry) -> WaitingSave {
     WaitingSave {
         id: save.id.clone(),
@@ -1996,6 +2110,15 @@ fn waiting_save(save: &Entry) -> WaitingSave {
 /// Whether a commit is `from` or behind it.
 fn reaches(repo: &Repository, from: ObjectId, commit: ObjectId) -> Result<bool> {
     Ok(!reached(repo, from, &BTreeSet::from([commit]), None)?.is_empty())
+}
+
+/// Whether the copy's branch is where the server's was last fetched, or behind.
+fn shows_what_was_fetched(repo: &Repository) -> Result<bool> {
+    let branch = repo.branch()?;
+    match (repo.at(&branch)?, repo.at_ref(&server_ref(&branch))?) {
+        (Some(at), Some(there)) => reaches(repo, there, at),
+        _ => Ok(false),
+    }
 }
 
 /// Of these commits, those that are `from` or behind it. What is behind

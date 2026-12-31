@@ -10,7 +10,7 @@
 // application (`during`).
 
 import { failureNeedsYou, needsSignIn } from "./failures.ts";
-import { readSync, type Failure, type Sent, type SyncHost, type SyncRead } from "./host.ts";
+import { readSync, type Failure, type Replaced, type Sent, type SyncHost, type SyncRead } from "./host.ts";
 import { syncIcon, type SyncIcon } from "./icon.ts";
 import { Learnt } from "./learnt.ts";
 
@@ -65,7 +65,11 @@ export class SyncWatch {
     const mine: Promise<void> = (this.reading = readSync(this.host, last).then((read) => {
       if (this.reading !== mine) return;
       this.read = read;
-      if (records === this.records() && this.isShown(read)) this.learnt(records).noteRead(read.sync);
+      if (records === this.records() && this.isShown(read)) {
+        this.learnt(records).noteRead(read.sync);
+        // Of whichever were removed, as the page names none by then.
+        if (records === null && read.sync?.state === "none") for (const learnt of this.learntOf.values()) learnt.replaced = null;
+      }
       this.drawn();
     }));
     let seen;
@@ -131,6 +135,11 @@ export class SyncWatch {
       learnt.learn(why);
     }
     this.drawn();
+  }
+
+  /** A popover that told of a copy that was replaced has closed: that is over with the next sync of its records, shown still or not. */
+  popoverClosed(told: Replaced | null): void {
+    if (told) for (const learnt of this.learntOf.values()) learnt.toldOf(told);
   }
 
   /** Whether the copy was read to be whole, as where it was mended by a sync that a press waited for: a read that failed doesn't show it, and the host looks again. */
@@ -205,6 +214,7 @@ export class SyncWatch {
         syncing: syncing !== null,
         asked: !!syncing?.asked,
         came: learnt.told,
+        replaced: learnt.replaced,
       },
       this.host.called,
     );

@@ -98,6 +98,12 @@ impl Repository {
         Ok(!rewritten(&self.config()?, url, "pushInsteadOf"))
     }
 
+    /// The address its configuration names, if it can be read and names one.
+    pub fn address(&self) -> Option<String> {
+        let origin = self.config().ok()?.raw_value_by("remote", "origin", "url");
+        String::from_utf8(origin.ok()?.to_vec()).ok()
+    }
+
     /// Whether the copy's own configuration can be read and names no
     /// address: as `start` left it.
     pub fn has_no_address(&self) -> bool {
@@ -390,6 +396,11 @@ pub(crate) fn shows_a_repository(directory: &Path) -> bool {
             .any(|name| name == SERVER_REFS.as_bytes())
     });
     addressed || packed || shows_a_file(&directory.join(SERVER_REFS))
+}
+
+/// Whether a copy's storage is known to hold nothing at all.
+pub(crate) fn holds_nothing(directory: &Path) -> bool {
+    matches!(holds_a_file(&directory.join("objects")), Ok(false))
 }
 
 /// Whether a directory, or one in it, shows a file: an entry that can't be

@@ -17,7 +17,7 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   so that Node can load the package, and its elements are used by name. From 9.1 a popover's dialog
   is an element inside it, and before that the popover itself: `SyncIcons.dialog` is which.
 - **The package syncs nothing by itself**, and replaces no copy known to be damaged without a press and
-  a question. An application may take it only once git-data-store#59 is released and said here, and its
+  a question. An application may take it only once git-data-store#59 is in a release of the crate, and its
   own syncs leave a copy known to be damaged and answer `damaged` (README).
 - **Every state, wording and decision is a Node test**, over the made-up host where a host is
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import. That host syncs
@@ -37,8 +37,9 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   `tests/from-the-crate.json` has what the crate does over each damage, and `tests/host.test.ts`
   holds the icon to it. GitHub may have nothing to take in its place, and the crate then keeps it:
   the words never promise a new one.
-- **Where only a fetch comes upon the damage**, the crate replaces the copy in that same fetch. It is
-  to keep the damaged one, and the person to be told afterwards (#59): neither is built yet.
+- **Where only a fetch comes upon the damage**, the crate replaces the copy in that same fetch, and keeps
+  the damaged one (#59). The person is told afterwards, whoever asked for the sync (`Sent.replaced`,
+  `SyncIcon.tells`). Nothing here gets anything out of the one kept, so no words promise it.
 - **Agreeing is for the records that were asked about, and for that once** (`SyncWatch.pressed`), and the
   host replaces no copy that is whole by then. A copy has no name here: another damaged one that has
   come in its place meanwhile would be replaced, and kept.

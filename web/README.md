@@ -33,10 +33,10 @@ Ionic's elements, and `sync-icons.css`.
 
 **No application is to take this package before
 [#59](https://github.com/Open-Aviation-Solutions/git-data-store/issues/59) is in a release of the
-crate, and this package tells the person of it.** Where only a sync's own fetch comes upon damage,
-the crate puts a new copy in the old one's place in that same fetch, with nobody asked. Today it
-removes the old one, with whatever only that held. With #59 the damaged copy is kept, and the
-person is to be told afterwards that it was replaced and kept, which nothing here says yet.
+crate, and its syncs answer `replaced` from it.** Where only a sync's own fetch comes upon damage,
+the crate puts a new copy in the old one's place in that same fetch, with nobody asked. Up to 0.14.0 it
+removes the old one, with whatever only that held. With #59 the damaged copy is kept, and with
+`replaced` (below) the person is told afterwards that it was replaced, and is kept.
 
 **Nor before its `sync` and `startAgain` leave a copy that is known to be damaged, or whose state
 can't be read, as it is, and answer why.** So must each sync of its own, on a timer or as the page
@@ -58,7 +58,7 @@ the person was asked. The package asks, but it can't stop a call that has alread
 | `toProfile()`, `toAnswers()` | Go to where the person signs in, and to the changes that need an answer. The popover has closed by then. |
 | `isSaid(leads, came)` | May be left out. Whether why the icon needs the person is before them already, as in a toast, so that a screen reader isn't told it twice. `leads` is what the reason is of: `damaged` or another state, or `came`, for `came.not_sent` and `came.failed`. `came` is what the last sync came to, with a warning that still stands in the place of its own reason. |
 
-A sync answers three things:
+A sync answers four things, of which the last may be left out:
 
 - `not_sent`: why nothing was sent, or null;
 - `failed`: why something can't be read by this version of the application, or null;
@@ -68,10 +68,13 @@ A sync answers three things:
   should, and the records here were brought up to date, or a new copy taken. With `not_taken`, or
   with nobody entered to send the changes, it can well be true; offline, or refused, it is false.
   Where you can't tell, answer false: the warning then stays until a sync that can.
+- `replaced`: **that this very sync put a new copy in a damaged one's place**, as `{ kept }`, or null. It
+  is the crate's `take_replaced`, unchanged. The person is told, whether or not they asked for the
+  sync; left out, they are not.
 
 A call that comes to nothing rejects, with an error whose `failure` is `{ kind, why }`; a sync that
-rejects is taken not to have fetched, so one that did is to answer. An error thrown by any of these
-is logged, and stops no later sync; but one that never answers holds up every later one.
+rejects is taken not to have fetched, so one that did is to answer, as is one that `replaced`. An
+error thrown by any of these is logged, and stops no later sync; but one that never answers holds up every later one.
 
 ### `sync`, `replaceDamaged` and `startAgain`, step by step
 
@@ -94,9 +97,20 @@ syncs takes, in every window: the crate lets go of its lock between its calls.
    with `fetched` false.
 3. Where changes wait, call `replay_apart`. Answer what it came to, with `fetched` true.
 
+Whatever 2 and 3 came to, a failure too, then ask `take_replaced` of the crate's `GitStore` that they were
+called through, and answer that as `replaced`. It answers once, and each `GitStore` for its own calls:
+where a sync makes more than one, ask each, and answer the last that isn't null.
+
+**Whatever else may fetch, as a save that refreshes first, or the taking of a copy**, may replace a damaged
+copy too, so ask `take_replaced` after each such call of the crate's, whatever it answered, before its
+`GitStore` is dropped. It is handed on by making the whole of it, the save too, through `during` (below), as
+a sync that answers `replaced`; or, where what it came to isn't null, once it is over, by
+`during(async () => sent, records)`, with what it came to in `sent`. `look()` tells nothing of it. A copy
+known to be damaged is left as it is here too, by `sync`'s step 1.
+
 **`replaceDamaged()`**: where the copy is still known to be damaged, go on from `sync`'s step 2.
 Otherwise do as `sync` does, from its step 1: another window may have replaced the copy meanwhile.
-`refresh` puts a new copy in the damaged one's place, but in two cases:
+`refresh` puts a new copy in the damaged one's place, and keeps that one, but in two cases:
 
 - where no new one can be taken, it fails, and leaves the damaged one;
 - where the damage is only in a file of a change waiting, it doesn't meet it. The send in step 3 does,
@@ -108,8 +122,10 @@ Otherwise do as `sync` does, from its step 1: another window may have replaced t
 2. Unless `sync_state` still says `disagreement`, and the ids that `waiting` answers now, in their
    order, and the commit are those of `warned`, change nothing and reject with `records_changed`.
 3. Call the crate's `start_again`. Where it fails with `other`, it has lost where the server's branch
-   was: call `refresh`, then `start_again` once more. Where any other failure comes of these, reject
-   with it. On `in_doubt`, as an earlier send may still arrive, Sync now is then offered in its place.
+   was: call `refresh`, then `start_again` once more. **Once `refresh` was called, reject with nothing:**
+   where it, or the second `start_again`, fails, answer why, with `fetched` true if the refresh got through,
+   and with `replaced` as `sync` does, as a rejection can't carry it. Reject with any other failure of the
+   first. On `in_doubt`, as an earlier send may still arrive, Sync now is then offered in its place.
 4. Go on from `sync`'s step 2.
 
 Steps 2 and 3 are there only until
@@ -139,7 +155,9 @@ and see.
 The package syncs nothing by itself: only the popover's button does.
 
 - `addTo(toolbar)`: one more toolbar, as of a page just made, whether it is on the page yet or not.
-- `look()`: as the page starts, after each save, and as the page is come back to.
+- `look()`: as the page starts, after each save, as the page is come back to, and once the copy was
+  removed from the device (the crate's `forget_copy`), which ends what was said of it, though
+  `whichRecords` answers null by then.
 - `otherRecords()`: **as soon as the page shows other records**, as one logbook changed for
   another, and `whichRecords` answers so. It reads again, and there is no icon until it has. What
   was learnt of the last is kept with them, and said again only once they are shown again. What it
@@ -172,6 +190,10 @@ the server before it came shows nothing of it.
 | Something can't be read by this version | A sync of this page fetched, and nothing was kept back |
 | Why the last sync failed | The next sync; or nothing waits, and another window has synced since |
 | Changed elsewhere | The records are fetched, by any window |
+| A damaged copy was replaced | The popover that said so has closed, and a sync of this page has fetched since; or another is replaced; or there is read to be no copy here |
+
+The last is no warning, and is kept no longer than the page is open: an application that wants to say it
+later can ask the crate's `keeps_damaged_copy`. It is said in the window that synced alone.
 
 So where another window syncs, or replaces a damaged copy, this one may warn until it syncs too, or
 is told. A Refresh agreed to over a copy that is whole by then only syncs.

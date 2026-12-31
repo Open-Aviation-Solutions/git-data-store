@@ -678,3 +678,75 @@ pub fn stopped_at<T>(point: &'static str, write: impl FnOnce() -> T) {
     let never = STOP_AT.with(|stop| stop.take()).is_some();
     assert!(ran.is_err() && !never, "it never came to {point}");
 }
+
+/// What becomes of a rename, or a removal, of what is beside the copy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Disk {
+    /// The app is killed at it.
+    Killed,
+    /// It fails, and those after it don't.
+    Fails,
+    /// It fails, and so does each after it.
+    FailsFromThen,
+}
+
+thread_local! {
+    /// What the disk does on this thread, once so many more were let through.
+    static DISK: std::cell::Cell<Option<(Disk, usize)>> = const { std::cell::Cell::new(None) };
+    /// Whether it came to that.
+    static CAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The directory that is held (`hold`).
+    static HELD: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Have this directory held on this thread until None is, as by another program
+/// with a file of it open: what is or comes there can't be renamed or removed.
+pub fn hold(directory: Option<PathBuf>) {
+    HELD.with(|held| held.replace(directory));
+}
+
+/// Run `run` with the disk doing this after so many renames and removals: what
+/// it answered, None where it was killed, and whether it came to that.
+pub fn on_a_disk<T>(does: Disk, after: usize, run: impl FnOnce() -> T) -> (Option<T>, bool) {
+    DISK.with(|disk| disk.set(Some((does, after))));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    DISK.with(|disk| disk.take());
+    let came = CAME.with(|came| came.replace(false));
+    let ran = match ran {
+        Err(panic) if !panic.is::<Disk>() => std::panic::resume_unwind(panic),
+        ran => ran.ok(),
+    };
+    (ran, came)
+}
+
+/// Fail, or be killed, if this is where `on_a_disk` said, or what is renamed or
+/// removed `at` this is held: with a removal of a directory begun, and its `HEAD`
+/// gone.
+pub fn disk_fails(at: &Path, removes: bool) -> io::Result<()> {
+    let begin = || {
+        if removes {
+            let _ = std::fs::remove_file(at.join("HEAD"));
+        }
+        Err(io::Error::other("made up: the disk fails"))
+    };
+    let is_held = |held: &PathBuf| held.starts_with(at) && held.exists();
+    if HELD.with(|held| held.borrow().as_ref().is_some_and(is_held)) {
+        return begin();
+    }
+    let Some((does, after)) = DISK.with(|disk| disk.take()) else {
+        return Ok(());
+    };
+    if after > 0 || does == Disk::FailsFromThen {
+        DISK.with(|disk| disk.set(Some((does, after.saturating_sub(1)))));
+    }
+    if after > 0 {
+        return Ok(());
+    }
+    CAME.with(|came| came.set(true));
+    let failed = begin();
+    match does {
+        Disk::Killed => std::panic::resume_unwind(Box::new(does)),
+        _ => failed,
+    }
+}

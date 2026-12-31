@@ -10,10 +10,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { kindsWorded } from "../src/failures.ts";
-import { syncIcon, type SyncState } from "../src/index.ts";
+import { syncIcon, type Replaced, type SyncState } from "../src/index.ts";
 import { NOTES } from "./made-up-host.ts";
 
-const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { sync_states: SyncState[]; error_kinds: string[] };
+const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { sync_states: SyncState[]; replaced: Replaced[]; error_kinds: string[] };
 
 // The compiler holds each of these to the type, whole: the tests hold them to the crate.
 const FIELDS: { [Field in Exclude<keyof SyncState, "state">]: SyncState[Field] extends number ? ["number"] : ["number", "null"] } = {
@@ -33,6 +33,11 @@ test("the sync state is the crate's, in its states, its fields and what each hol
     const held = new Set(crate.sync_states.map((sync) => typeOf(sync[field as keyof typeof FIELDS])));
     assert.deepEqual([...held].sort(), [...types].sort(), field);
   }
+});
+
+test("what became of a copy that was replaced is the crate's, whole", () => {
+  const all: Required<Replaced>[] = [{ kept: true }];
+  assert.deepEqual(crate.replaced, all);
 });
 
 test("each state the crate answers has an icon, where changes wait", () => {

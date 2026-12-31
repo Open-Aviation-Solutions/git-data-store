@@ -7,7 +7,7 @@
 // here. It began as pilot-training's, with pilot-logbook's cases.
 
 import { calledIn, cameNeedsYou, cameWords, COPY_UNREAD, disagreementWords, signInEnded, type Came } from "./failures.ts";
-import type { Called, SyncRead, Warned } from "./host.ts";
+import type { Called, Replaced, SyncRead, Warned } from "./host.ts";
 
 /** The words of the popover's button. */
 export const SYNC_BUTTON = { sync: "Sync now", again: "Start again", refresh: "Refresh" } as const;
@@ -54,6 +54,8 @@ export interface SyncIcon {
   asked: boolean;
   /** What is said once a sync asked for is over: why it failed, which `says` holds too; "" where it didn't, or where the state says why. */
   outcome: string;
+  /** That a damaged copy was replaced, which `says` holds too: said whether or not a sync was asked for, as the person may not have been; null where none was. `of` is the very answer it is of, which tells it from another in the same words. */
+  tells: { words: string; of: Replaced } | null;
 }
 
 /** What the icon is drawn from: what was read of the host (`readSync`), and what the page knows of its own syncs. */
@@ -74,6 +76,8 @@ export interface SyncFacts extends SyncRead {
   busy: boolean;
   /** What the last sync came to, once one was asked for by its button, or where it needs the person (`cameNeedsYou`); or what is known with none tried, as that the sign-in has ended. */
   came: Came;
+  /** What became of a damaged copy that a sync replaced, until the person was told (`learnt.ts`). */
+  replaced?: Replaced | null;
 }
 
 /** "15 December 2026 at 9:30 am", in the device's time zone. */
@@ -111,12 +115,19 @@ const NOT_KEPT = `${FITS_NO_LONGER} Anything else on this device that isn’t on
  */
 function replacing(waiting: number | null, called: Called): Replaces {
   const { yours, are } = calledIn(called);
-  const [tries, notKept] = waiting !== 0 ? [`, and try ${waiting ? "each" : "any"} change waiting here over it. ${FITS_NO_LONGER}`, "anything else"] : [".", "anything"];
+  const [tries, only] = waiting !== 0 ? [`, and try ${waiting ? "each" : "any"} change waiting here over it. ${FITS_NO_LONGER}`, "anything else"] : [".", "anything"];
   return {
     heading: `Replace the damaged copy of ${yours}?`,
-    words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${notKept} on this device that isn’t on GitHub is not kept.`,
+    words: `If ${yours} ${are} on GitHub, Refresh can take a new copy from there in its place${tries} With a new copy, ${only} on this device that isn’t on GitHub will no longer be in ${yours}. The damaged copy is kept on this device, but can’t be opened here.`,
     declined: `Not refreshed: the copy of ${yours} on this device was left as it is.`,
   };
+}
+
+/** That a damaged copy was replaced, and that it is kept, where it is: never that anything can be got out of it, as there is no way here. */
+function replacedWords({ kept }: Replaced, called: Called): string {
+  const { yours } = calledIn(called);
+  const it = kept ? " The damaged one is kept on this device, but can’t be opened here." : "";
+  return `The copy of ${yours} on this device was damaged, and a new one from GitHub was put in its place.${it}`;
 }
 
 /** Words as a line, with a link to Profile where they name it; and where they are to have one (`isSignIn`), whatever a host says in them. */
@@ -153,7 +164,7 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   if (facts.ofOthers || (state === "none" && !all)) return null;
   // The two read of different records, as between two reads of a connect or a disconnect. With no copy, or one damaged, the state says nothing of a repository.
   if (repository !== null && sync && state !== "none" && state !== "damaged" && (state === "on_this_device") === repository) return null;
-  const plain = { badge: "", turning: false, needsYou: false, disabled: false, warns: null, replaces: null, asked: false, outcome: "", leads: "" };
+  const plain = { badge: "", turning: false, needsYou: false, disabled: false, warns: null, replaces: null, asked: false, outcome: "", tells: null, leads: "" };
   const notShownHere = `${Yours} could not be read, so ${they} ${are} not shown.`;
   if (state === "on_this_device") return { ...plain, icon: "cloud-offline-outline", name: "Not synced with GitHub", says: [onThisDevice(called), ...(unread ? [notShownHere] : [])], action: null };
   if (stopped) {
@@ -209,13 +220,14 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
   const found = sync?.state === "disagreement" && !damaged ? disagreementWords(sync.why, called) : "";
   // Where the state can't be read either, that may well last, and reloading would not mend it.
   const noButton: SaysLine = !cantTell || nowhere || signedOut ? "" : sync ? "What can be done here can’t be read just now. Reload the page." : ["What can be done here can’t be read. Your ", "Profile", " says more."];
-  const rest = [count, notInCopy, found, lastRead, changed ? `${Yours} ${have} changed elsewhere.` : "", last, notOffered, noButton, needs.includes(whyFailed) ? "" : whyFailed];
+  const tells = facts.replaced ? { words: replacedWords(facts.replaced, called), of: facts.replaced } : null;
+  const rest = [tells?.words, count, notInCopy, found, lastRead, changed ? `${Yours} ${have} changed elsewhere.` : "", last, notOffered, noButton, needs.includes(whyFailed) ? "" : whyFailed];
   const says = [...needs, ...rest].filter((line): line is SaysLine => !!line);
   const counted = [
     waiting ? `${waiting === 1 ? "1 change" : `${waiting} changes`} not synced yet` : "",
     asks ? `${asks} ${waiting ? "more" : asks === 1 ? "change" : "changes"} to settle` : "",
   ].filter(Boolean).join(", ");
-  const drawn = { ...plain, action, disabled: busy, warns: warnsOf, replaces, outcome: lineText(whyFailed), badge: waiting ? String(waiting) : "", says, leads };
+  const drawn = { ...plain, action, disabled: busy, warns: warnsOf, replaces, outcome: lineText(whyFailed), tells, badge: waiting ? String(waiting) : "", says, leads };
   if (needs.length) return { ...drawn, icon: "cloud-outline", name: [NEEDS_YOU, counted].filter(Boolean).join(". "), needsYou: true };
   if (onlyHere) return { ...drawn, icon: "cloud-offline-outline", name: "Not synced with GitHub" };
   if (!sync) return { ...drawn, icon: "cloud-outline", name: "Sync can’t be checked" };

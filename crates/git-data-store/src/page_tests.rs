@@ -14,7 +14,7 @@ use std::{env, fs};
 use serde_json::{json, Value};
 
 use crate::testing::{fetched, git, keep, refresh, writes, Server, MAY_WRITE};
-use crate::{Error, Files, GitStore, Replay, Replayed, SyncState, SyncStateKind};
+use crate::{Error, Files, GitStore, Replaced, Replay, Replayed, SyncState, SyncStateKind};
 
 /// One of each variant. A new one stops this compiling until it is listed,
 /// and each listed is to be of the variant it is listed for.
@@ -229,7 +229,17 @@ fn over_a_damaged_copy() -> Vec<Value> {
                 assert_eq!(known.get_or_insert(now.clone()), &now);
                 fs::write(copy.join("the old one"), "").unwrap();
                 let _ = make(&store);
-                if !copy.join("the old one").exists() {
+                // Kept wherever it was replaced, and the call can be asked.
+                let replaced = !copy.join("the old one").exists();
+                let kept = root.path().join("kept-damaged/1/the old one").exists();
+                let told = store.take_replaced().map(|replaced| json!(replaced));
+                assert_eq!(kept, replaced, "{damage}, {call}");
+                assert_eq!(
+                    told,
+                    replaced.then(|| json!({"kept": true})),
+                    "{damage}, {call}"
+                );
+                if replaced {
                     replaced_by.push(call);
                 }
             }
@@ -256,15 +266,18 @@ fn the_page_package_reads_what_this_crate_spells() {
         })
         .map(|state| json!(state))
         .collect();
+    // Never false, by this version.
+    let replaced = [Replaced { kept: true }];
     let kinds: Vec<&str> = every_error().iter().map(Error::kind).collect();
     let lines = |rows: Vec<Value>| {
         let rows: Vec<String> = rows.iter().map(Value::to_string).collect();
         rows.join(",\n    ")
     };
     let spelled = format!(
-        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"disagreements\": {},\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
+        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"replaced\": {},\n  \"disagreements\": {},\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
         json!(kinds),
         lines(states),
+        json!(replaced),
         json!(disagreements()),
         lines(over_a_damaged_copy())
     );

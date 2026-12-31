@@ -37,8 +37,17 @@ export type Unsent = { not_sent: Failure | null; failed: string | null };
  * of the changes. That is what ends a warning of the sign-in, of the place or of
  * a damaged copy, so false where it isn't known. One that rejects is taken not
  * to have.
+ *
+ * `replaced` is the crate's `take_replaced`, asked of the store that synced once
+ * it has, whatever that came to: that this very sync put a new copy in a damaged
+ * one's place, which the person is then told, as they may not have been asked.
+ * Left out, or null, nothing is said. A call that failed once it had fetched
+ * answers it with why, as one that rejects can't.
  */
-export type Sent = Unsent & { fetched: boolean };
+export type Sent = Unsent & { fetched: boolean; replaced?: Replaced | null };
+
+/** The crate's `Replaced`: whether the damaged copy that was replaced is kept on this device, as each is by the crate as it is now. */
+export type Replaced = { kept: boolean };
 
 /** What a person was told of before they start again: the ids of the saves waiting, and the commit the records are at, null where the copy can't say. */
 export type Warned = { saves: string[]; at: string | null };
@@ -89,7 +98,7 @@ export interface SyncHost {
    * nothing was sent**: the crate's `refresh` and `replay_apart` would put a new
    * one in its place, which is only to be once the person was asked. So too of
    * `startAgain`. Where only the fetch comes upon the damage, the crate replaces
-   * the copy in it. The README has the steps of each.
+   * the copy in it: answer that as `replaced`. The README has the steps of each.
    */
   sync(): Promise<Sent>;
   /**

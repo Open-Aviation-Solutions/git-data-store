@@ -26,13 +26,20 @@
 //   waits and the records were seen to sync since, as by another window.
 // - **The records changed elsewhere** is of when they were last fetched. Over once
 //   they are fetched again, by any window.
+// - **A damaged copy was replaced**, by a sync of this page, and that it is kept,
+//   is of the copy that was here. It is for the person to be told of, asked or not,
+//   so nothing read or fetched shows it to be over by itself. Over once the popover
+//   that said it has closed, and a sync has fetched since; or another is replaced,
+//   which is then said in its place; or there is read to be no copy here, as once
+//   it was removed from the device, and the one kept with it. Read while the page
+//   shows no records, that is of all of them (`SyncWatch.look`).
 // - **Start again was refused**, as an earlier sync may still arrive. Over once a
 //   sync fetched.
 //
 // `tests/learnt.test.ts` holds this to a second statement of the same.
 
 import { failureNeedsYou, needsSignIn } from "./failures.ts";
-import type { Called, Failure, Sent, SyncState, Unsent } from "./host.ts";
+import type { Called, Failure, Replaced, Sent, SyncState, Unsent } from "./host.ts";
 
 /** Why, of a call that answered nothing. */
 const UNANSWERED: Failure = { kind: "unanswered", why: "" };
@@ -51,6 +58,9 @@ export class Learnt {
   signedIn = 0;
   /** What else only the person can put right. */
   theirs: Failure | null = null;
+  /** What became of the damaged copy that a sync replaced; and the last of these that a popover said before it closed. */
+  replaced: Replaced | null = null;
+  private replacedTold: Replaced | null = null;
   private last: Failure | null = null;
   private failed: string | null = null;
   /** When the records had last synced, as first read after `last` was learnt; null until then. */
@@ -92,7 +102,10 @@ export class Learnt {
       if (this.theirs === before.theirs) this.theirs = null;
       [this.damage, this.changedAt, this.refused] = [null, null, false];
       if (!sent.not_sent) this.failed = null;
+      if (this.replacedTold === this.replaced) this.replaced = null;
     }
+    // Each a new one, though it says the same.
+    if (sent?.replaced) this.replaced = { ...sent.replaced };
     this.failed = sent?.failed || this.failed;
     const why = sent ? sent.not_sent : UNANSWERED;
     // It may go through with the sign-in there is now.
@@ -107,6 +120,11 @@ export class Learnt {
     else if (why.kind === "replay_failed") this.failed ??= why.why || why.kind;
     else if (failureNeedsYou(why, this.called)) this.theirs = { ...why };
     else this.last = why;
+  }
+
+  /** The popover that said this of a copy that was replaced, if it was one of these, has closed. */
+  toldOf(replaced: Replaced): void {
+    if (replaced === this.replaced) this.replacedTold = replaced;
   }
 
   signInTaken(before: Known): void {
@@ -131,6 +149,7 @@ export class Learnt {
   /** The records were read, and are in the state `sync`, null where it can't be told. */
   noteRead(sync: SyncState | null): void {
     if (!sync) return;
+    if (sync.state === "none") this.replaced = null;
     if (this.changedAt && this.changedAt.fetched !== sync.fetched) this.changedAt = null;
     const at = JSON.stringify([sync.fetched, sync.backed_up]);
     this.lastAt ??= at;

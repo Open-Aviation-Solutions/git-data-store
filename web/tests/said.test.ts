@@ -253,3 +253,95 @@ test("where Start again is taken away, why the sync came to nothing is said once
   assert.deepEqual([it.popover!.button, new Set(lines).size, lines.at(-1)], ["", lines.length, START_AGAIN_REOPEN]);
   assert.deepEqual(it.popover!.says[0], ["Your notes on GitHub are not private, so nothing is synced. Your ", "Profile", " says what to do."]);
 });
+
+test("that a damaged copy was replaced is said once: by a sync nobody asked for, after what a press came to, and beside why it failed", async () => {
+  const TOLD = "The copy of your notes on this device was damaged, and a new one from GitHub was put in its place. The damaged one is kept on this device, but can’t be opened here.";
+  // Come upon by the sync's own fetch, by the page or by the button, with the popover open or not.
+  const damaged = () => hostWith({ row: { damage: "made up", state: "synced", unread: null, waiting_unread: null, saves: 0, commit_read: true, may_disconnect: null, replaced_by: ["refresh"] } });
+  for (const isOpen of [false, true]) {
+    for (const isPressed of [false, true]) {
+      const host = damaged();
+      const { it, heard, said, watch, press, open } = await over(host);
+      if (isOpen) await open();
+      await (isPressed ? press() : watch.during(() => host.sync(), "made-up-notes"));
+      const told = () => heard.filter((words) => words.includes(TOLD));
+      assert.deepEqual([told(), heard.at(-1)], [[`${isOpen ? "inside" : "page"}: Synced. ${TOLD}`], told()[0]]);
+      await watch.look();
+      assert.equal(told().length, 1);
+      if (!isOpen) await open();
+      assert.ok(it.popover!.says.includes(TOLD));
+      // Until the popover that said it has closed, and a sync has fetched since.
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.ok(it.popover!.says.includes(TOLD));
+      watch.popoverClosed(said.closes());
+      await open();
+      assert.ok(it.popover!.says.includes(TOLD));
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.ok(!it.popover!.says.includes(TOLD));
+      assert.equal(told().length, 1);
+      // Another is said too, though in the same words; and none again as others were shown between.
+      host.row = damaged().row;
+      await watch.during(() => host.sync(), "made-up-notes");
+      assert.deepEqual([told().length, heard.at(-1)], [2, `inside: Synced. ${TOLD}`]);
+      said.closes();
+      said.show(null);
+      await watch.look();
+      assert.equal(told().length, 2);
+    }
+  }
+  // Read, and closed, as another sync turns, or as others are shown: it was told all the same.
+  for (const isTurning of [true, false]) {
+    const host = damaged();
+    const { it, said, watch, open } = await over(host);
+    const sync = (run = () => host.sync()) => watch.during(run, "made-up-notes");
+    await sync();
+    await open();
+    assert.ok(it.popover!.says.includes(TOLD));
+    if (isTurning) await sync(async () => (assert.ok(said.icon!.turning), watch.popoverClosed(said.closes()), { not_sent: null, failed: null, fetched: false }));
+    else {
+      host.records = "others";
+      const others = watch.otherRecords();
+      assert.equal(said.icon, null);
+      watch.popoverClosed(said.closes());
+      await others;
+      host.records = "made-up-notes";
+      await watch.otherRecords();
+    }
+    await sync();
+    await open();
+    assert.ok(!it.popover!.says.includes(TOLD));
+  }
+  // Nothing could be sent, too: both are said, why first.
+  const host = damaged();
+  const synced = host.sync.bind(host);
+  host.sync = async () => ({ ...(await synced()), not_sent: { kind: "not_taken", why: "x" } });
+  const { heard, press, open } = await over(host);
+  await open();
+  await press();
+  assert.deepEqual(heard.slice(-1), [`inside: Your changes were not taken. Try again. ${TOLD}`]);
+});
+
+test("a copy replaced while Refresh asks, whose question is then closed, or that then does nothing, is said to have been all the same", async () => {
+  const TOLD = /^(page|inside): Sync needs you\. .* was damaged, and a new one from GitHub was put in its place\. /;
+  for (const isOpen of [false, true]) {
+    for (const closes of [true, false]) {
+      const host = hostWith({ damaged: true });
+      const { it, heard, said, watch, open } = await over(host);
+      if (isOpen) await open();
+      let isReplaced = false;
+      it.answer = async () => {
+        await watch.during(async () => ({ not_sent: { kind: "repository_public", why: "x" }, failed: null, fetched: true, replaced: { kept: true } }), "made-up-notes");
+        isReplaced = !!said.icon!.tells;
+        assert.ok(!heard.some((words) => TOLD.test(words)));
+        return closes ? null : true;
+      };
+      // It does nothing, as where others were shown by its turn.
+      await said.press(async () => false);
+      assert.ok(isReplaced);
+      assert.equal(heard.filter((words) => TOLD.test(words)).length, 1, heard.join("\n"));
+      await watch.look();
+      assert.equal(heard.filter((words) => TOLD.test(words)).length, 1);
+      assert.equal(it.focused.includes("button"), isOpen && !closes);
+    }
+  }
+});

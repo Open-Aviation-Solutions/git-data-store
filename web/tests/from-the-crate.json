@@ -10,6 +10,7 @@
     {"asks":1,"backed_up":null,"fetched":1765800000,"in_question":2,"state":"waiting","waiting":1},
     {"asks":1,"backed_up":1765800000,"fetched":null,"in_question":2,"state":"synced","waiting":1}
   ],
+  "replaced": [{"kept":true}],
   "disagreements": ["the copy here can't be read, so the saves waiting here can't be checked against it","the copy does not show the saves waiting here as they were kept","where the server's branch was last fetched is not known","the copy shows commits that no save waiting here names"],
   "over_a_damaged_copy": [
     {"commit_read":false,"damage":"the branch is lost","may_disconnect":"other","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":0,"state":"damaged","unread":null,"waiting_unread":null},

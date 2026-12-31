@@ -56,6 +56,13 @@ fn is_the_servers(root: &Path, server: &Server) {
         .is_empty());
 }
 
+/// That a damaged copy that was replaced is kept beside the new one
+/// (git-data-store#59); and remove it, so that no more is beside the copy
+/// than where none was damaged.
+fn kept_beside(root: &Path) {
+    fs::remove_dir_all(root.join("kept-damaged")).unwrap();
+}
+
 /// A save that fails, and leaves the copy as it was: one file new, and one
 /// changed to another text of the same length.
 fn fails(store: &GitStore, token: &str) -> Error {
@@ -273,6 +280,7 @@ fn only_the_settings_address_is_asked() {
     fails(&store, MAY_WRITE);
     refresh(&store).unwrap();
     assert_eq!(fs::read_to_string(&config).unwrap(), first);
+    kept_beside(root.path());
     is_the_servers(root.path(), &server);
     assert!(heard.lock().unwrap().is_empty());
 }
@@ -416,6 +424,8 @@ fn forgetting_removes_the_copy_and_what_is_beside_it() {
     let (store, root) = fetched(&server.url());
     fs::create_dir(root.path().join("replaced")).unwrap();
     fs::create_dir(root.path().join("candidate")).unwrap();
+    fs::create_dir(root.path().join("replaced-damaged")).unwrap();
+    fs::create_dir(root.path().join("kept-damaged")).unwrap();
     forget_copy(root.path()).unwrap();
     assert!(!store.exists());
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
@@ -795,6 +805,32 @@ fn a_full_disk_leaves_the_copy_as_it_was() {
     is_the_servers(root.path(), &server);
 }
 
+/// With no room for a new copy, the damaged one stays in place, and one kept
+/// earlier is not given up for it (git-data-store#59).
+#[test]
+fn a_full_disk_loses_neither_a_damaged_copy_nor_one_kept() {
+    let name = "a_full_disk_loses_neither_a_damaged_copy_nor_one_kept";
+    if let Some(store) = to_be_killed() {
+        let error = refresh(&store).unwrap_err();
+        assert!(matches!(error, Error::Disk(_)), "{error:?}");
+        assert_eq!(store.take_replaced(), None);
+        return;
+    }
+    let server = Server::start();
+    let (store, root) = fetched(&server.url());
+    let damage = || fs::write(root.path().join("copy").join(crate::DAMAGED), "").unwrap();
+    damage();
+    refresh(&store).unwrap();
+    damage();
+    let before = snapshot(root.path());
+    Server::change(&server.repo(), &[("large.json", &digits(500_000))]);
+    let ran = on_a_full_disk(name, root.path(), &server, false);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(store.read(ALL).unwrap().len(), 3);
+    assert!(snapshot(root.path()) == before);
+    assert!(store.keeps_damaged_copy().unwrap());
+}
+
 /// The disk is full only once it comes to the commit itself, which is made too
 /// large here by its message.
 #[test]
@@ -936,6 +972,7 @@ fn a_damaged_copy_is_replaced_with_a_fresh_one() {
         store.refresh("unknown", &mut |_| {}).unwrap_err();
         assert!(root.path().join("copy/objects").exists(), "{what}");
         refresh(&store).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        kept_beside(root.path());
         is_the_servers(root.path(), &server);
         store
             .apply(MAY_WRITE, &writes(&[(what, "")]), what)
@@ -1018,6 +1055,7 @@ fn damage_that_a_save_finds_is_mended_by_the_next_refresh() {
     }
     refresh(&store).unwrap();
     save("3").unwrap();
+    kept_beside(root.path());
     is_the_servers(root.path(), &server);
 }
 
@@ -1035,6 +1073,7 @@ fn a_record_that_cant_be_read_is_mended_by_the_next_refresh() {
     assert!(matches!(error, Error::Damaged(_)), "{error:?}");
     refresh(&store).unwrap();
     assert_eq!(store.read("a.json").unwrap(), save.writes);
+    kept_beside(root.path());
     is_the_servers(root.path(), &server);
 }
 
@@ -1077,6 +1116,7 @@ fn a_record_that_cant_be_read_is_mended_once_changed_elsewhere() {
     Server::change(&server.repo(), &[("big.json", &changed)]);
     refresh(&store).unwrap();
     assert_eq!(store.read("big.json").unwrap()[0].text, changed);
+    kept_beside(root.path());
     is_the_servers(root.path(), &server);
 }
 
@@ -1746,6 +1786,7 @@ fn a_replace_stopped_is_undone_or_finished_by_where_the_copy_is() {
             assert_eq!(acts(&store), [("act".to_string(), false)]);
         }
         replayed_and_sent(&store, &server, "kept.json", &first);
+        kept_beside(root.path());
         is_the_servers(root.path(), &server);
     }
 }
@@ -2098,6 +2139,7 @@ fn a_replace_stopped_never_finishes_the_old_copys_journal_on_the_new() {
     assert_eq!(git(&copy, &["rev-parse", "main"]), reset);
     assert_eq!(git(&copy, &["rev-parse", "origin/main"]), reset);
     replayed_and_sent(&store, &server, "dropped.json", &reset);
+    kept_beside(root.path());
     is_the_servers(root.path(), &server);
 }
 
@@ -2183,6 +2225,7 @@ fn saves_waiting_beside_a_copy_that_cant_be_read_are_said() {
         refresh(&store).unwrap();
         assert_eq!(acts(&store), [("act".to_string(), false)]);
         replayed_and_sent(&store, &server, "kept.json", &first);
+        kept_beside(root.path());
         is_the_servers(root.path(), &server);
     }
 }
@@ -2714,6 +2757,7 @@ fn a_replace_stopped_keeps_the_old_copys_unfinished_journal() {
         );
         assert_eq!(file.lines().count(), 1, "{point}: sent twice");
         assert!(sent_since(&server, &first) != "0");
+        kept_beside(root.path());
         is_the_servers(root.path(), &server);
     }
 }
@@ -2847,12 +2891,25 @@ fn damage_to_any_file_of_the_copy_is_mended_with_the_saves_kept() {
 
             let (told, heard) = mpsc::channel();
             let (at, url) = (root.path().to_path_buf(), server.url());
-            thread::spawn(move || told.send(mended(&self::store(&at, &url))));
+            thread::spawn(move || {
+                let store = self::store(&at, &url);
+                let mended = mended(&store);
+                told.send(mended.map(|()| store.take_replaced().is_some()))
+            });
             let mended = match heard.recv_timeout(Duration::from_secs(60)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => Err("it hangs".to_string()),
                 heard => heard.unwrap_or_else(|_| Err("it panicked".to_string())),
             };
-            mended.unwrap_or_else(|why| panic!("{case}: {why}"));
+            // Kept wherever it was replaced, and the caller can tell.
+            let replaced = mended.unwrap_or_else(|why| panic!("{case}: {why}"));
+            assert_eq!(
+                root.path().join("kept-damaged").exists(),
+                replaced,
+                "{case}"
+            );
+            if replaced {
+                kept_beside(root.path());
+            }
             let sent = sent_since(&server, &first);
             assert_eq!(sent, "2", "{case}");
             is_the_servers(root.path(), &server);
