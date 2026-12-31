@@ -17,7 +17,7 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   so that Node can load the package, and its elements are used by name. From 9.1 a popover's dialog
   is an element inside it, and before that the popover itself: `SyncIcons.dialog` is which.
 - **The package syncs nothing by itself**, and replaces no copy known to be damaged without a press and
-  a question. An application may take it only once git-data-store#59 is in a release of the crate, and its
+  a question. An application may take it only with the crate at 0.15.0 or later (git-data-store#59), and once its
   own syncs leave a copy known to be damaged and answer `damaged` (README).
 - **Every state, wording and decision is a Node test**, over the made-up host where a host is
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import. That host syncs
@@ -92,64 +92,77 @@ tags the commit `git-data-store-ui-v<version>`, where that is the commit that np
 release of the crate is not finished until all are green**, or npm has no package for that crate. What to do
 where one failed is in the [root instructions](../INSTRUCTIONS.md#releasing).
 
-**Until the first version is on npm, no merge publishes anything.** While `package.json` says `"private":
-true`, the workflow doesn't even ask npm; and where npm has no such package, it only warns.
+### The first version
 
-### The first version, by hand
+0.15.0 goes out with the crate's 0.15.0, by the workflow. npm takes a trusted publisher only in the settings
+of a package that exists, so a placeholder with nothing in it, 0.0.0, is published by hand first. Done once, by
+a person who may publish for the npm organisation, one thing at a time, in this order. Steps 1 to 3 can be done
+at any time before the merge. **Steps 4 to 6 are to be within 2 days:** npm lets a trusted publisher that has
+published nothing in that time expire
+([its documentation](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry), read on
+31 December 2026).
 
-Once, by a person who may publish for the npm organisation, as npm takes a trusted publisher only in
-the settings of a package that exists. One thing to do at a time, in this order:
+1. **Check who may publish the crate** (done, 31 December 2026): on crates.io, `git-data-store`'s Settings, Trusted
+   Publishing. Right is one publisher, with workflow `release.yml` and environment `release`. With no environment
+   named there, the package's job could publish the crate.
+2. **Make the environment on GitHub** (done, 31 December 2026): the repository's Settings, Environments, `npm`, with
+   "Deployment branches" at "Selected branches and tags", and the branch `main` alone. Without that rule a workflow on
+   any branch could publish.
+3. **Publish the placeholder.** In a terminal, as a whole:
 
-1. **Check who may publish the crate:** on crates.io, `git-data-store`'s Settings, Trusted Publishing. Right is one
-   publisher, with workflow `release.yml` and environment `release`. If it shows no environment, or another, add
-   the right one, then remove the wrong one: with no environment named, the package's job could publish the crate.
-2. **Release the crate's next minor version, 0.15.0 or later**, raising `version` here with it, as
-   [Releasing](../INSTRUCTIONS.md#releasing) says. The package reads what the crate gained after 0.14.0
-   (git-data-store#59 and #114), so it can't be 0.14.0. It is done when the Release run is green, that
-   version is on crates.io, and the tag `v<version>` is there. Until step 12 is done, leave unmerged any
-   pull request that changes `web/tests/from-the-crate.json`, as steps 4 and 12 would stop at it, or that
-   raises a version, but for step 10's.
-3. **Take `"private": true` out of `package.json`**, in a pull request with nothing else in it, and merge
-   it. The Release run is green, with a warning that the package is not on npm.
-4. **Check out `main`**, in a clone with nothing changed in it: `git switch main && git pull --tags`. Neither
-   `git status --short` nor `git diff --stat v<version> -- web/tests/from-the-crate.json`, at the root, prints
-   anything. If the second does, the package reads what that crate doesn't have: go back to step 2, with the
-   next minor version, and leave out step 3.
-5. **Run `make check web-browser-test-all`.** It passes, and leaves in `dist/` what is published. If it fails,
-   mend it in a pull request that leaves `web/tests/from-the-crate.json` as it is, and go back to step 4.
-6. **Look at what will be published:** `npm pack --dry-run`, in `web/`. It lists `LICENSE`, `README.md`,
-   `package.json` and `dist/`, and the version of step 2. If there is anything else, stop.
-7. **Publish it**, in `web/`: `npm login`, then `npm publish --access public`. npm asks for your second
-   factor, and ends with `+ @open-aviation-solutions/git-data-store-ui@<version>`. If it says:
-   - `EPRIVATE`: step 3 is not in this checkout.
-   - 403 or 404: that account may not publish for the organisation. An owner of it on npm can allow it.
-   - Anything else, or nothing: look with `npm view @open-aviation-solutions/git-data-store-ui version`
-     before trying again, as a version can be published only once.
-8. **Tag the commit:** `git tag git-data-store-ui-v<version>`, then `git push origin
-   git-data-store-ui-v<version>`. It starts no workflow. If the push is refused, that tag exists already: see what
-   it names before anything else.
-9. **Make the environment on GitHub:** the repository's Settings, Environments, New environment, named `npm`.
-   Under "Deployment branches" choose "Selected branches and tags", and add the branch `main` alone.
-   Before step 11, as without that rule a workflow on any branch could publish.
-   If `npm` is there already, GitHub made it with no rule: add the rule to it.
-10. **Have a patch ready to merge:** a pull request that raises only this package's patch (`npm version patch
-    --no-git-tag-version`, in `web/`), green and not merged. npm drops a trusted publisher that has published
-    nothing within 2 days, so the first release by the workflow follows at once, and shows that it works.
-11. **Add the trusted publisher on npm:** the package's Settings, Trusted Publisher, GitHub Actions.
-    Organisation `Open-Aviation-Solutions`, repository `git-data-store`, workflow `release.yml`,
-    environment `npm`, each spelt just so, as npm checks none of them. Tick that it may publish with `npm
-    publish`: without that it may only stage a version for approval.
-12. **Merge the pull request of step 10**, within those 2 days. The Release run's `ui-publish` and
-    `ui-tag` go green, and npm shows the new version, with its provenance. If `ui-version` stops, as
-    `from-the-crate.json` was changed after all, release the next minor version of both, as in step 2, within
-    the 2 days: that takes the patch's place. If `ui-publish` is refused, read the
-    lines with `oidc` in its log, which say why. Where a field of step 11 is wrong, or the 2 days are over,
-    delete that trusted publisher and add it again. Then re-run the failed jobs.
-13. **Shut the other way in:** the package's Settings, Publishing access, "Require two-factor authentication and
-    disallow tokens". The workflow uses no token, and goes on working.
-14. **Say that it is published**, in one pull request:
-    - here: take out "Until the first version is on npm", and these steps but for 9, 11 and 13;
-    - the root `INSTRUCTIONS.md` ("The page's package" and "Releasing"), the root `README.md` ("The page's
-      package") and the first lines of `release.yml`: that it is on npm, and no longer "not yet" or "by hand";
-    - `ui-version` in `release.yml`: where npm has no such package, an error in place of the warning, and
-      `exit 1`. Its case in `tests/package.test.ts` then expects `false`.
+   ```sh
+   cd "$(mktemp -d)"
+   cat > package.json <<'END'
+   {
+     "name": "@open-aviation-solutions/git-data-store-ui",
+     "version": "0.0.0",
+     "description": "A placeholder with nothing in it. Use 0.15.0 or later.",
+     "license": "MPL-2.0",
+     "repository": {
+       "type": "git",
+       "url": "git+https://github.com/Open-Aviation-Solutions/git-data-store.git",
+       "directory": "web"
+     }
+   }
+   END
+   npm pack --dry-run
+   ```
+
+   It lists `package.json` and nothing else. Then, there too:
+
+   ```sh
+   npm login
+   npm publish --access public
+   ```
+
+   npm asks for your second factor, and ends with `+ @open-aviation-solutions/git-data-store-ui@0.0.0`. If it says
+   403 or 404, that account may not publish for the organisation: an owner of it on npm can allow it. If anything
+   else, or nothing, look with `npm view @open-aviation-solutions/git-data-store-ui version` before trying again, as a
+   version can be published only once.
+4. **Add the trusted publisher on npm:** the package's page, Settings, Trusted Publisher, GitHub Actions.
+   Organisation `Open-Aviation-Solutions`, repository `git-data-store`, workflow `release.yml`, environment `npm`,
+   each spelt just so, capitals too, as npm checks none of them. **Under "Allowed actions", allow `npm publish`:** without
+   that it may only stage a version, for a person to approve.
+5. **Shut the other way in:** the package's Settings, Publishing access, "Require two-factor authentication and
+   disallow tokens", then Update Package Settings. The workflow uses no token of that kind, and goes on working.
+6. **Merge the release**, within 2 days of step 4. The Release run publishes the crate and tags it, then
+   the package: `ui-publish` and `ui-tag` go green, and `npm view
+   @open-aviation-solutions/git-data-store-ui version` says `0.15.0`.
+7. **Say on npm what the placeholder is**, if you like: `npm deprecate
+   @open-aviation-solutions/git-data-store-ui@0.0.0 "A placeholder with nothing in it. Use 0.15.0 or later."`
+
+**If a job of the package's fails once the crate is out**, nothing is lost: the crate is published and stays so, and only
+the package is missing. Don't re-run all the jobs, only the failed ones. By the job:
+
+- **`ui-publish` is refused:** the lines with `oidc` in its log say why. A trusted publisher can't be changed: where
+  a field of step 4 is wrong, or the 2 days are over, delete it and add it again. Then re-run the failed jobs, within
+  2 days of that.
+- **`ui-version` only warns that the package is not on npm**, and the run is green: step 3 was not done. Do steps 3 to 5,
+  then re-run the `ui-version` job by the icon beside its name, which runs those that wait for it too.
+- **`ui-build` fails each time:** mend it in a pull request that leaves both versions and
+  `web/tests/from-the-crate.json` as they are. Its merge publishes the package at 0.15.0. Merge no change to that file
+  before then. If the 2 days run out meanwhile, delete the trusted publisher and add it again just before that merge.
+
+**Once 0.15.0 is on npm**, in one pull request: take these steps out, but for what 2, 4 and 5 set up; and in
+`ui-version` in `release.yml`, where npm has no such package, have an error in place of the warning, with
+`exit 1`. Its case in `tests/package.test.ts` then expects `false`.

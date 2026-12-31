@@ -66,7 +66,7 @@ Keep it that way.
 
 **`@open-aviation-solutions/git-data-store-ui`** (`web/`), in TypeScript: the
 page's side of the store, written once for every application
-([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). It is not published yet.
+([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). It is on npm from 0.15.0 on.
 Its own [`INSTRUCTIONS.md`](web/INSTRUCTIONS.md) says how it is built, tested and
 published. It shares its major and minor version with the crate, and each has
 its own patch: a test in `web/` holds them together. A change to how the crate
@@ -392,29 +392,41 @@ page's release was tested with, so that cargo has one choice for each crate
     read** (git-data-store#92), as one that lost its branch, which lists no files: it is refused,
     and the copy kept, but for a copy that holds no ref of the server's branch either. Nothing
     in the API or stored changed.
-- **Unreleased**, breaking nothing:
+- **0.15.0** (git-data-store#59 and #114), breaking only by the letter of the rule above, as what is
+  beside the copy on the device changes. No caller stops compiling, `waiting.json` is as 0.14.0 writes
+  it, still version 3, and each save makes the commits it did.
   - **A damaged copy that is replaced is kept** (git-data-store#59), whole, in `kept-damaged` beside
-    the new one, where it was removed. **New**: `GitStore::take_replaced`, which says after a call
-    whether it replaced one, with `Replaced`; and `GitStore::keeps_damaged_copy`. **The latest is
-    always kept, and takes the place of any kept before it**, until `forget_copy`. What that can
-    lose: something that only the earlier kept copy held; and on a failing disk the later copy may
-    hold less than the earlier. The architect decided this in the owner's absence, and the owner can
-    change it. **An application should leave `kept-damaged` and `replaced-damaged`, both beside the
-    copy, out of its backups**, as in Android's `backup_rules.xml` and `data_extraction_rules.xml`:
-    they take up to the room of a whole copy, for months, and Android backs up nothing at all of an
-    app over 25 MB, so that the saves in `waiting.json` would not be backed up either. `forget_copy`
-    removes it too, and now drops the saves waiting only with the copy. No call answers otherwise
-    than it did, and an application that asks nothing still keeps it. An earlier version leaves it
-    where it is, and its `forget_copy` does not remove it.
+    the new one, where it was removed. **New**: `GitStore::take_replaced`, which says after any call
+    that may fetch whether it replaced one, with `Replaced`; and `GitStore::keeps_damaged_copy`. An
+    application that asks neither still keeps it. **The latest is always kept, and takes the place of
+    any kept before it.** What that can lose: something that only the earlier kept copy held; and on a
+    failing disk the later copy may hold less than the earlier.
+    - **An application should leave `kept-damaged` and `replaced-damaged`, both beside the copy, out
+      of its backups**, as in Android's `backup_rules.xml` and `data_extraction_rules.xml`: they take
+      up to the room of a whole copy, for months, and Android backs up nothing at all of an app over
+      25 MB, so that the saves in `waiting.json` would not be backed up either.
+    - **`forget_copy` removes it too**, and now drops the saves waiting only with the copy. Nothing
+      else does but the next one kept: `disconnect`, and moving to another repository, leave it, and
+      no call removes it alone. An earlier version leaves it where it is, its `forget_copy` too.
   - **Start again only from what the person was warned of** (git-data-store#114). **New**:
     `GitStore::start_again_as_warned`, given the ids of the saves waiting and the commit that were
     shown, which checks that they are still those and starts again under one hold of the copy, with
     `StartedAgain`: `Again`, or `NotAsWarned` with nothing changed. Where the server's ref is lost, or
-    there is no copy, it is refused as `Error::Disagreement`: refresh first, and don't call it again unasked. Over a copy
-    known to be damaged it is refused as `Error::Damaged`. `start_again` stays as it was. Where the
-    server's ref is lost, `Waiting::disagreement` now says so whatever else they disagree over; it
-    said the other reason first. With nothing waiting, and the server's branch having all that is
-    shown, the refresh that finds that ref again now shows what it fetched, where it took another.
+    there is no copy, it is refused as `Error::Disagreement`: refresh first, and don't call it again
+    unasked. Over a copy known to be damaged it is refused as `Error::Damaged`. `start_again` stays as
+    it was.
+    - **Where the server's ref is lost**, `Waiting::disagreement` now says so whatever else they
+      disagree over; it said the other reason first. With nothing waiting, and the server's branch
+      having all that is shown, the refresh that finds that ref again now shows what it fetched, where
+      it only noted the ref.
+    - **The words of `Error::Disagreement`** say to refresh first where starting again would be
+      refused.
+    - **Known, and left**: three states that a sync doesn't get out of by itself, all older than this
+      ([#116](https://github.com/Open-Aviation-Solutions/git-data-store/pull/116)). For one of them, an
+      application calls `refresh` before `replay_apart` where a push is in doubt.
+  - **The page's package** (`web/`, git-data-store#97 and #98) is at 0.15.0 too, its first version, and
+    is published to npm by this release, after the crate. The steps that come before that are in
+    [its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#the-first-version).
 
 ## Releasing
 
@@ -424,9 +436,9 @@ where the two differ in major or minor, so CI refuses that pull request. **Befor
 `make web-browser-test-all` on it**, where `web/`'s version changes: CI leaves out the browser tests for a
 release, and the package isn't published where one fails, though the crate is. Merging it is the
 crate's release, and then the page's package's, by jobs of its own after the
-crate's, once the owner has published the package's first version by hand
-([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then nothing of it
-is published, and an application that takes the new crate finds no package to match it.
+crate's ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). **The first of them, 0.15.0, has
+steps of the owner's before the merge** ([there](web/INSTRUCTIONS.md#the-first-version)): without them
+the crate is published, and the package is not.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds
