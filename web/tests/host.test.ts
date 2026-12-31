@@ -76,7 +76,7 @@ test("what waits not being read is not that nothing does, nor that there is no r
   assert.deepEqual([repository, refused, damaged], [null, null, null]);
   host.syncState = async () => ({ state: "damaged", waiting: 0, in_question: 0, asks: 0, fetched: null, backed_up: null });
   const it = await drawn(host);
-  assert.deepEqual([it.action, it.says], [null, ["The copy of your notes on this device is damaged.", "What can be done here can’t be read just now. Reload the page."]]);
+  assert.deepEqual([it.action, !!it.replaces, it.says], ["refresh", true, ["The copy of your notes on this device is damaged. Refresh takes a new one from GitHub in its place."]]);
 });
 
 test("the changes that need an answer are as the host reads them now, with the state or without, and as last read only where neither can be", async () => {
@@ -113,8 +113,8 @@ const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta
 test("no button would have the crate replace a damaged copy unasked, but where only a fetch comes upon the damage", async () => {
   const unasked: string[] = [];
   for (const { damage, state, unread, waiting_unread, saves, commit_read, may_disconnect, replaced_by } of crate.over_a_damaged_copy) {
-    // What replaces it is what a Refresh, a Sync now or a Start again comes to, and nothing else a host calls.
-    assert.deepEqual(replaced_by.filter((call) => call !== "refresh" && call !== "replay_apart"), []);
+    // What replaces it is what a Refresh, a Sync now or a Start again comes to, or what a host accepts, and nothing else it calls.
+    assert.deepEqual(replaced_by.filter((call) => !["refresh", "refresh_if", "refresh_if_replacing_started", "replay_apart"].includes(call)), []);
     assert.ok(replaced_by.includes("refresh"), damage);
     const host = new MadeUpHost();
     const failed = (kind: string) => Promise.reject(Object.assign(new Error("made up"), { failure: { kind, why: "made up" } }));
@@ -123,7 +123,8 @@ test("no button would have the crate replace a damaged copy unasked, but where o
     host.waiting = () => (waiting_unread === null ? Promise.resolve(waiting) : failed(waiting_unread));
     const { action, replaces } = await drawn(host);
     if (action && !replaces) unasked.push(damage);
-    else assert.equal(action, waiting_unread === null ? "refresh" : null, damage);
+    // Only what can't be told from any other failure has no button.
+    else assert.equal(action, unread === "other" ? null : "refresh", damage);
   }
   assert.deepEqual(unasked, ["only a fetch meets it", "only a fetch meets it"]);
 });

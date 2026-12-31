@@ -47,4 +47,6 @@ test("the host's own kinds are worded in its words, before the package's", () =>
   assert.equal(cameWords(came("no_author"), "", called), "Say who you are first.");
   assert.equal(cameWords(came("not_taken"), "Sync now", called), "Not taken.");
   assert.ok(cameNeedsYou(came("no_author"), called));
+  const its: Called = { ...NOTES, kinds: { replay_failed: { says: "Can’t be read." } } };
+  for (const one of [came("replay_failed"), came(null, "x")]) assert.deepEqual([cameWords(one, "", its), cameNeedsYou(one, its)], ["Can’t be read.", true]);
 });

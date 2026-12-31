@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Why a sync came to nothing, in words, by its kind, never by its `why`.
+// Why a sync came to nothing, in words, by its kind, never by its `why`; and
+// why the changes and the copy disagree, which the crate gives no kind.
 // Nothing here says send, fetch, git or repository, which the person need not
 // know; nor what the records are, which the host says.
 
@@ -50,6 +51,24 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
   };
 }
 
+/** The crate's reason for a disagreement where the copy can't be read: Refresh is its way out, as for any copy that can't be. */
+export const COPY_UNREAD = "the copy here can't be read, so the saves waiting here can't be checked against it";
+
+/** Why the changes and the copy disagree, by the crate's reason (`SyncState`'s `why`), which is never shown itself; "" for one not known here. */
+export function disagreementWords(why: string, called: Called): string {
+  const { yours, they, were } = calledIn(called);
+  switch (why) {
+    case "the copy does not show the saves waiting here as they were kept":
+      return `Found on this device: its copy of ${yours} doesn’t show the changes waiting here as they were saved.`;
+    case "where the server's branch was last fetched is not known":
+      return `Found on this device: it isn’t known how ${yours} ${were} when ${they} last synced.`;
+    case "the copy shows commits that no save waiting here names":
+      return `Found on this device: its copy of ${yours} has changes that are not among those waiting here.`;
+    default:
+      return "";
+  }
+}
+
 const worded = (kind: string, called: Called): KindWords | undefined => ({ ...kindsWorded(called), ...called.kinds })[kind];
 
 /** Whether something can't be read by this version of the application: told beside why nothing was sent (`failed`), or as why (the crate's `replay_failed`). */
@@ -78,7 +97,7 @@ export function cameWords(came: Came, button: "Sync now" | "Start again" | "Refr
   const { not_sent } = came;
   const why = not_sent && not_sent.kind !== "replay_failed" && (button || kindNeedsYou(came, called)) ? (worded(not_sent.kind, called)?.says ?? otherwise) : "";
   // Whether they are of a later version, or damaged, is not told apart, so the way on from each is said.
-  const unread =
+  const unread = called.kinds?.replay_failed?.says ??
     `Some changes, or parts of ${yours}, can’t be read by this version of the app. They may be from a later version: update the app. ` +
     `If the app is up to date, a file of ${yours} may be damaged, or have been changed by hand. If ${they} ${are} on GitHub too, ` +
     (button ? `put it right there, then choose ${button}.` : "it is to be put right there.");

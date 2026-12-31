@@ -48,6 +48,9 @@ test("a job that can publish runs no code of an npm package", () => {
   const run = execFileSync("make", ["--dry-run", "check-crate"], { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8" });
   assert.match(run, /cargo test/);
   assert.doesNotMatch(run, /\bnpm\b|\bnode\b/);
+  // Nor can a file of `web/` hold it up: not by its licence header, nor by what it has of the crate.
+  assert.match(run, /git ls-files -z -- ':!web'/);
+  for (const [line] of run.matchAll(/.*cargo test.*/g)) assert.match(line, /^CRATE_ALONE=1 /);
   // The package's takes what another job built, and nothing of the repository.
   const ui = publishing("publish-ui.yml");
   assert.equal(ui.length, 1);

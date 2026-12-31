@@ -2,14 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Every word the package answers, over all the states, the kinds and the facts
-// that its words turn on, rather than as its source has them.
+// What the icon answers over every combination of the facts: that it is true of
+// them, and every word of it, rather than as its source has them.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { kindsWorded } from "../src/failures.ts";
-import { cameWords, SYNC_BUTTON, syncIcon, type Came, type SyncState } from "../src/index.ts";
+import { cameWords, SYNC_BUTTON, syncIcon, type Came, type SyncFacts, type SyncState } from "../src/index.ts";
 import { NOTES } from "./made-up-host.ts";
 
 const said = new Set<string>();
@@ -20,33 +21,70 @@ const collect = (value: unknown): void => {
 
 const both = [false, true];
 const known = [null, ...both];
-const STATES = ["damaged", "none", "on_this_device", "disagreement", "in_doubt", "in_question", "waiting", "synced", null] as const;
+const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { disagreements: string[] };
+const STATES = ["damaged", "none", "on_this_device", "in_doubt", "in_question", "waiting", "synced", null] as const;
 const COUNTS = [[0, 0, 0], [1, 0, 0], [2, 2, 1], [0, 3, 2]];
 const kinds = [...Object.keys(kindsWorded(NOTES)), "replay_failed", "a later kind"];
 const cames: Came[] = [null, "unanswered", { not_sent: null, failed: "x" }, ...kinds.map((kind) => ({ not_sent: { kind, why: "x" }, failed: null }))];
+const CAME = cames.filter((came) => came === null || (came !== "unanswered" && (came.failed || ["damaged", "unreachable", "sign_in_ended"].includes(came.not_sent!.kind))));
+
+/** The facts, in every combination that the crate can answer: the first two and `synced` with nothing waiting. */
+function* everyFacts(): Generator<SyncFacts> {
+  const states = [...STATES.map((state) => ({ state })), ...[...crate.disagreements, "a later reason"].map((why) => ({ state: "disagreement", why }) as const)];
+  for (const read of states)
+    for (const [waiting, in_question, asks] of COUNTS.slice(0, ["damaged", "on_this_device", "synced"].includes(read.state!) ? 1 : undefined))
+      for (const at of read.state === "disagreement" ? [null, "x", undefined] : [undefined])
+        for (const damaged of known)
+          for (const repository of known)
+            for (const refused of both)
+              for (const unread of both)
+                for (const syncing of both)
+                  for (const changed of both)
+                    for (const notOffered of ["", "Update first."])
+                      for (const came of CAME) {
+                        const last = { ...read, state: read.state ?? "waiting", waiting, in_question, asks, fetched: changed ? null : 1766000000, backed_up: null } as SyncState;
+                        const warns = at === undefined ? null : { saves: ["1"], at };
+                        // Read now, or with no state, only as last read.
+                        yield { sync: read.state && last, before: read.state ? null : last, asks: null, stopped: null, warns, repository, refused, damaged, unread, changed, notOffered, syncing, asked: false, busy: refused, came };
+                      }
+}
+
+test("in every combination of the facts, nothing is said to be synced that may not be, no damaged copy is replaced unasked, and what is known is said", () => {
+  for (const facts of everyFacts()) {
+    const { sync, before, came } = facts;
+    const [it, { waiting, in_question, asks }] = [syncIcon(facts, NOTES), (sync ?? before)!];
+    const state = sync?.state;
+    const damaged = facts.damaged || state === "damaged" || (state === "disagreement" && (facts.warns?.at === null || sync!.why === crate.disagreements[0])) || (came && came !== "unanswered" && came.not_sent?.kind === "damaged");
+    const ok = (so: unknown, what: string) => so || assert.fail(`${what}: ${JSON.stringify({ facts, it })}`);
+    if (!it) {
+      ok(state === "none" && !waiting && !in_question, "no icon");
+      continue;
+    }
+    const says = JSON.stringify(it.says);
+    if (it.name === "Synced" || says.includes('"Synced.')) ok(state === "synced" && !damaged && !facts.unread && !facts.changed && !facts.syncing, "synced");
+    if (state === "on_this_device") continue;
+    if (damaged) ok(facts.repository === false ? !it.action : it.action === "refresh" && it.replaces, "damaged");
+    else ok(!it.replaces, "asked needlessly");
+    if (facts.damaged === null && !damaged) ok(!it.action, "it may be damaged");
+    // But that Start again comes after the Sync now there is.
+    const named = says.replace("then Start again", "").match(/Sync now|Start again|Refresh\b/g) ?? [];
+    ok(named.every((name) => it.action && name === SYNC_BUTTON[it.action]), "a button that isn't there");
+    if (asks) ok(says.includes(asks === 1 ? "1 change needs your answer." : `${asks} changes need your answer.`), "an answer");
+  }
+});
 
 function collectAll(): void {
   collect(SYNC_BUTTON);
   for (const button of [...Object.values(SYNC_BUTTON), ""] as const) for (const came of cames) collect(cameWords(came, button, NOTES));
-  for (const state of STATES)
-    for (const [waiting, in_question, asks] of COUNTS)
-      for (const fetched of [null, 1766000000]) {
-        const read = { state: state ?? "waiting", why: "x", waiting, in_question, asks, fetched, backed_up: fetched } as SyncState;
-        for (const at of [null, "x", undefined])
-          for (const damaged of known)
-            for (const repository of known)
-              for (const refused of both)
-                for (const flags of [{}, { unread: true }, { changed: true }, { notOffered: "x" }, { busy: true }, { syncing: true }, { stopped: "connecting" }, { stopped: "disconnecting" }] as const)
-                  for (const came of [null, cames[2], cames[3]])
-                    collect(syncIcon({ sync: state && read, before: read, asks, warns: at === undefined ? null : { saves: ["1"], at }, repository, refused, damaged, stopped: null, changed: false, syncing: false, asked: false, busy: false, came, ...flags }, NOTES));
-      }
+  for (const facts of everyFacts()) collect(syncIcon(facts, NOTES));
+  for (const stopped of ["connecting", "disconnecting"] as const) collect(syncIcon({ ...everyFacts().next().value!, sync: null, stopped }, NOTES));
 }
 
 test("no words of the package's name an application, what its records are, or how they are synced", () => {
   collectAll();
   const words = [...said].filter((one) => /\s/.test(one));
   // What it says in each corner is among them, so that this reads what a person would.
-  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
+  for (const one of [/is damaged/, /can’t be read, so nothing/, /changes were not synced/, /Start again goes back/, /can’t start again yet/, /Disconnecting/, /to settle/, /Finish it/, /any change waiting/, /finds out/, /among those waiting/, /no copy/, /tries again/, /Reload/, /can’t be shown/, /make room/, /later version/])
     assert.ok(words.some((word) => one.test(word)), String(one));
   const unsaid = /\b(send\w*|sent|push\w*|fetch\w*|commit\w*|repositor\w+|git|back(ed|ing)? up|browser|records?|logbooks?|checklists?|train\w*|pilots?|instructors?|flights?|lessons?)\b/i;
   assert.deepEqual(words.filter((one) => unsaid.test(one)), []);

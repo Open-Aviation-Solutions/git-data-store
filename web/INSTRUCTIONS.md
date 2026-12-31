@@ -13,17 +13,19 @@ sync icon shows, worked out and worded. Nothing is drawn yet (git-data-store#98)
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import.
 - **The words name no application, and nothing of what its records are**: what they are called
   is the host's (`Called`), as are the words of its own failures. Nor do they say send, fetch,
-  commit, git or repository. `tests/words.test.ts` reads what is answered in every state for both.
+  commit, git or repository. `tests/words.test.ts` reads what is answered in every combination
+  of the facts for both, and holds the icon to what is true of each.
 - **A failure is worded by its kind, never by its `why`**, which is for logs. Why the changes and
-  the copy disagree has no kind, so the state's `why` is shown as the crate says it.
+  the copy disagree has no kind, so the crate's reasons are worded here, one by one
+  (`disagreementWords`); one not known here is not shown.
 - **A damaged copy is replaced only after a warning** (the owner's, on #94): `SyncIcon.replaces`
-  is what to ask before Refresh does anything. The crate's `refresh` and `replay_apart` replace
+  is what to ask before Refresh does anything. The crate's `refresh`, `refresh_if` and `replay_apart` replace
   one unasked, so wherever the state, the host or the last sync says that it is damaged, or it
   can't be read, no other button is offered. `tests/from-the-crate.json` has what the crate does
   over each damage, and `tests/host.test.ts` holds the icon to it. Damage that only a fetch comes
   upon can't be known here: the host is to keep it from being replaced (`SyncHost.sync`).
-- **What isn't known is null, and never none**: the icon says less for it, and offers no button
-  whose effect can't be told.
+- **What isn't known is null, and never none**: the icon says what is known all the same, and
+  offers no button that might replace a damaged copy unasked.
 - **The crate's spelling is not typed here by hand.** `tests/from-the-crate.json` is written by
   the crate's own test (`crates/git-data-store/src/page_tests.rs`, `make web-spelling`), which
   fails where it is out of date; `tests/spelling.test.ts` holds the types and the words to it. The

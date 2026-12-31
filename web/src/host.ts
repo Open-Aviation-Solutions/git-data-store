@@ -46,7 +46,7 @@ export type Waiting = Warned & { asks: number; in_doubt: boolean; repository: bo
 export type Called = {
   yours: string;
   many: boolean;
-  /** The words of the host's own kinds of failure, which come before the package's. */
+  /** The words of the host's own kinds of failure, which come before the package's. `replay_failed` needs the person whatever is said here. */
   kinds?: Record<string, KindWords>;
 };
 

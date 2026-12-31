@@ -10,14 +10,19 @@
     {"asks":1,"backed_up":null,"fetched":1765800000,"in_question":2,"state":"waiting","waiting":1},
     {"asks":1,"backed_up":1765800000,"fetched":null,"in_question":2,"state":"synced","waiting":1}
   ],
+  "disagreements": ["the copy here can't be read, so the saves waiting here can't be checked against it","the copy does not show the saves waiting here as they were kept","where the server's branch was last fetched is not known","the copy shows commits that no save waiting here names"],
   "over_a_damaged_copy": [
-    {"commit_read":false,"damage":"the branch is lost","may_disconnect":"other","replaced_by":["refresh","replay_apart"],"saves":0,"state":"damaged","unread":null,"waiting_unread":null},
-    {"commit_read":false,"damage":"the branch is lost","may_disconnect":"other","replaced_by":["refresh","replay_apart"],"saves":1,"state":"disagreement","unread":null,"waiting_unread":null},
-    {"commit_read":true,"damage":"a save met it","may_disconnect":"damaged","replaced_by":["refresh","replay_apart"],"saves":0,"state":"synced","unread":null,"waiting_unread":null},
-    {"commit_read":true,"damage":"a save met it","may_disconnect":"damaged","replaced_by":["refresh","replay_apart"],"saves":1,"state":"waiting","unread":null,"waiting_unread":null},
-    {"commit_read":false,"damage":"the address can't be read","may_disconnect":"other_repository","replaced_by":["refresh"],"saves":0,"state":null,"unread":"other","waiting_unread":"other"},
-    {"commit_read":false,"damage":"the address can't be read","may_disconnect":"other_repository","replaced_by":["refresh"],"saves":1,"state":null,"unread":"other","waiting_unread":"other"},
-    {"commit_read":true,"damage":"only a fetch meets it","may_disconnect":null,"replaced_by":["refresh","replay_apart"],"saves":0,"state":"synced","unread":null,"waiting_unread":null},
-    {"commit_read":true,"damage":"only a fetch meets it","may_disconnect":null,"replaced_by":["refresh","replay_apart"],"saves":1,"state":"waiting","unread":null,"waiting_unread":null}
+    {"commit_read":false,"damage":"the branch is lost","may_disconnect":"other","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":0,"state":"damaged","unread":null,"waiting_unread":null},
+    {"commit_read":false,"damage":"the branch is lost","may_disconnect":"other","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":1,"state":"disagreement","unread":null,"waiting_unread":null},
+    {"commit_read":true,"damage":"a save met it","may_disconnect":"damaged","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":0,"state":"synced","unread":null,"waiting_unread":null},
+    {"commit_read":true,"damage":"a save met it","may_disconnect":"damaged","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":1,"state":"waiting","unread":null,"waiting_unread":null},
+    {"commit_read":true,"damage":"the commit last fetched is gone","may_disconnect":"disagreement","replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":0,"state":"damaged","unread":null,"waiting_unread":null},
+    {"commit_read":true,"damage":"the commit last fetched is gone","may_disconnect":"damaged","replaced_by":["refresh","refresh_if","refresh_if_replacing_started"],"saves":1,"state":null,"unread":"damaged","waiting_unread":"damaged"},
+    {"commit_read":false,"damage":"the disk won't let it be read","may_disconnect":"disk","replaced_by":["refresh","refresh_if","refresh_if_replacing_started"],"saves":0,"state":null,"unread":"disk","waiting_unread":"disk"},
+    {"commit_read":false,"damage":"the disk won't let it be read","may_disconnect":"disk","replaced_by":["refresh","refresh_if","refresh_if_replacing_started"],"saves":1,"state":null,"unread":"disk","waiting_unread":"disk"},
+    {"commit_read":false,"damage":"the address can't be read","may_disconnect":"other_repository","replaced_by":["refresh","refresh_if","refresh_if_replacing_started"],"saves":0,"state":null,"unread":"other","waiting_unread":"other"},
+    {"commit_read":false,"damage":"the address can't be read","may_disconnect":"other_repository","replaced_by":["refresh","refresh_if","refresh_if_replacing_started"],"saves":1,"state":null,"unread":"other","waiting_unread":"other"},
+    {"commit_read":true,"damage":"only a fetch meets it","may_disconnect":null,"replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":0,"state":"synced","unread":null,"waiting_unread":null},
+    {"commit_read":true,"damage":"only a fetch meets it","may_disconnect":null,"replaced_by":["refresh","refresh_if","refresh_if_replacing_started","replay_apart"],"saves":1,"state":"waiting","unread":null,"waiting_unread":null}
   ]
 }

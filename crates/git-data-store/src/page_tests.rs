@@ -6,6 +6,7 @@
 //! spells it: written to `web/tests/from-the-crate.json`, which the package's
 //! own tests hold its types and words to, and which of its calls put a new
 //! copy in the place of a damaged one, which the page is to ask about first.
+//! The crate's release leaves the file out (`CRATE_ALONE`, `make check-crate`).
 
 use std::path::Path;
 use std::{env, fs};
@@ -82,11 +83,18 @@ type Call = fn(&GitStore) -> crate::Result<()>;
 
 /// The calls a host makes over a copy, but for those that only read it, answer
 /// or drop a save, or connect or disconnect.
-const CALLS: [(&str, Call); 8] = [
+const CALLS: [(&str, Call); 10] = [
     ("refresh", refresh),
     ("refresh_if, not accepted", |store| {
         let refuse = |_: &Files| Err(Error::Other("made up".to_string()));
         store.refresh_if(MAY_WRITE, refuse, &mut |_| {})
+    }),
+    ("refresh_if", |store| {
+        store.refresh_if(MAY_WRITE, |_: &Files| Ok::<_, Error>(()), &mut |_| {})
+    }),
+    ("refresh_if_replacing_started", |store| {
+        let accept = |_: &Files| Ok::<_, Error>(());
+        store.refresh_if_replacing_started(MAY_WRITE, accept, &mut |_| {})
     }),
     ("replay_apart", |store| {
         store.replay_apart(MAY_WRITE, 1, &ToNothing).map(drop)
@@ -108,22 +116,86 @@ const CALLS: [(&str, Call); 8] = [
 
 type Damage = fn(&Path);
 
-const DAMAGES: [(&str, Damage); 4] = [
+const DAMAGES: [(&str, Damage); 6] = [
     ("the branch is lost", |copy| {
         git(copy, &["update-ref", "-d", "refs/heads/main"]);
     }),
     ("a save met it", |copy| {
         fs::write(copy.join(crate::DAMAGED), "").unwrap()
     }),
+    ("the commit last fetched is gone", |copy| {
+        remove_object(copy, "refs/remotes/origin/main");
+    }),
+    ("the disk won't let it be read", |copy| {
+        // A link that leads to itself, which root can't read either.
+        let head = copy.join("HEAD");
+        fs::remove_file(&head).unwrap();
+        std::os::unix::fs::symlink(&head, &head).unwrap();
+    }),
     ("the address can't be read", |copy| {
         fs::write(copy.join("config"), "[core").unwrap()
     }),
     ("only a fetch meets it", |copy| {
-        let id = git(copy, &["rev-parse", "refs/remotes/origin/main:here.json"]);
-        let (directory, file) = id.trim().split_at(2);
-        fs::remove_file(copy.join("objects").join(directory).join(file)).unwrap()
+        remove_object(copy, "refs/remotes/origin/main:here.json");
     }),
 ];
+
+fn remove_object(copy: &Path, name: &str) {
+    let id = git(copy, &["rev-parse", name]);
+    let (directory, file) = id.trim().split_at(2);
+    fs::remove_file(copy.join("objects").join(directory).join(file)).unwrap()
+}
+
+/// Why a save kept and the copy disagree, once each of these was done to them:
+/// each reason that `waiting` gives.
+fn disagreements() -> Vec<String> {
+    let breaks: [Damage; 4] = [
+        |copy| drop(git(copy, &["update-ref", "-d", "refs/heads/main"])),
+        |copy| {
+            let origin = "refs/remotes/origin/main";
+            git(copy, &["update-ref", "refs/heads/main", origin]);
+        },
+        |copy| drop(git(copy, &["update-ref", "-d", "refs/remotes/origin/main"])),
+        |copy| fs::remove_file(copy.with_file_name("waiting.json")).unwrap(),
+    ];
+    let why = |break_it: Damage| {
+        let server = Server::start();
+        let (store, root) = fetched(&server.url());
+        let kept = writes(&[("kept.json", "{}")]);
+        keep(&store, None, &kept, "kept", "kept", None).unwrap();
+        break_it(&root.path().join("copy"));
+        store.waiting().unwrap().disagreement.unwrap()
+    };
+    breaks.map(why).to_vec()
+}
+
+/// With no copy and a save kept, a refresh takes one and keeps the save: the
+/// page offers it with nothing to ask first. A replay does not, while a push
+/// is in doubt.
+#[test]
+fn with_no_copy_a_refresh_takes_one_and_keeps_the_save() {
+    for in_doubt in [false, true] {
+        let server = Server::start();
+        let (store, root) = fetched(&server.url());
+        let kept = writes(&[("kept.json", "{}")]);
+        keep(&store, None, &kept, "kept", "kept", None).unwrap();
+        if in_doubt {
+            server.take_next_push_unanswered();
+            store.send(MAY_WRITE).unwrap_err();
+        }
+        assert_eq!(store.waiting().unwrap().in_doubt, in_doubt);
+        fs::remove_dir_all(root.path().join("copy")).unwrap();
+        assert_eq!(store.sync_state().unwrap().state, SyncStateKind::None);
+        if in_doubt {
+            assert!(store.replay_apart(MAY_WRITE, 1, &ToNothing).is_err());
+            assert_eq!(store.sync_state().unwrap().state, SyncStateKind::None);
+        }
+        refresh(&store).unwrap();
+        assert!(store.exists());
+        // Unless the server has it, as that push did arrive.
+        assert_eq!(store.waiting().unwrap().saves.len(), usize::from(!in_doubt));
+    }
+}
 
 /// For each damage, with a save waiting and with none: what a host can know of
 /// it beforehand, and the calls that put a new copy in its place unasked.
@@ -190,15 +262,16 @@ fn the_page_package_reads_what_this_crate_spells() {
         rows.join(",\n    ")
     };
     let spelled = format!(
-        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
+        "{{\n  \"error_kinds\": {},\n  \"sync_states\": [\n    {}\n  ],\n  \"disagreements\": {},\n  \"over_a_damaged_copy\": [\n    {}\n  ]\n}}\n",
         json!(kinds),
         lines(states),
+        json!(disagreements()),
         lines(over_a_damaged_copy())
     );
 
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
-    if !web.exists() {
-        // The crate as it is published, which holds no page.
+    if !web.exists() || env::var_os("CRATE_ALONE").is_some() {
+        // The crate as it is published, which holds no page, or is about to be.
         return;
     }
     let file = web.join("tests/from-the-crate.json");

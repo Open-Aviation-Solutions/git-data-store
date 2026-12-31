@@ -446,6 +446,8 @@ done, GitHub creates the `release` environment with no rule on it.
 --workspace --all-targets -- -D warnings`, format check, licence headers,
 tests; the lint and the tests once without the crate's features and once with
 them all) is what the Release workflow runs, as no code of an npm package is to
-run in a job that can publish. `make check`, which adds `make web-check`, the
+run in a job that can publish. It leaves out what reads `web/` too (that the
+package's tests have what the crate spells, and its files' licence headers), so
+that no file there can hold up the crate's release. `make check`, which adds `make web-check`, the
 page's package, is everything, and what CI runs, on a pull request that is not a
 draft.

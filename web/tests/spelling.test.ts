@@ -35,10 +35,10 @@ test("the sync state is the crate's, in its states, its fields and what each hol
   }
 });
 
-test("each state the crate answers has an icon, but for none", () => {
+test("each state the crate answers has an icon, where changes wait", () => {
   for (const sync of crate.sync_states) {
     const it = syncIcon({ sync, before: null, stopped: null, asks: null, warns: null, repository: true, refused: false, damaged: false, changed: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
-    assert.equal(it === null, sync.state === "none", sync.state);
+    assert.ok(it, sync.state);
   }
 });
 

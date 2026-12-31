@@ -8,9 +8,10 @@
 // the description of git-data-store#112, for the owner.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { syncIcon, type Called, type SaysLine, type Sent, type SyncFacts, type SyncState, type Warned } from "../src/index.ts";
+import { syncIcon, type Called, type SaysLine, type Sent, type SyncFacts, type SyncIcon, type SyncState, type Warned } from "../src/index.ts";
 import { BOOK, NOTES } from "./made-up-host.ts";
 
 type State = SyncState["state"];
@@ -190,9 +191,32 @@ test("a state that can’t be read is neither synced nor nothing, and says what 
   assert.deepEqual(it.says, [CANT_TELL, "When last read, 1 change was not synced yet.", "Your changes could not be synced. Try again."]);
   assert.deepEqual(icon("synced", {}, { sync: null })!.says, [CANT_TELL]);
   assert.equal(icon("synced", {}, { sync: null, syncing: true })!.says[0], "Syncing your notes…");
-  const neither = icon("synced", {}, { sync: null, unread: true })!;
+  const neither = icon("synced", {}, { sync: null, unread: true, damaged: null, repository: null })!;
   assert.deepEqual([neither.name, neither.needsYou, neither.action], ["Sync needs you", true, null]);
-  assert.deepEqual(neither.says.map(text), ["Your notes could not be read, so it can’t be told whether they are synced.", "Your Profile says more."]);
+  assert.deepEqual(neither.says.map(text), ["Your notes could not be read, so they are not shown.", CANT_TELL, "What can be done here can’t be read. Your Profile says more."]);
+});
+
+test("as the page is loaded with its records unread and no state, what is known is said all the same", () => {
+  const loaded = (facts: Partial<SyncFacts>) => icon("synced", {}, { sync: null, unread: true, damaged: null, repository: null, ...facts })!;
+  const damaged = loaded({ damaged: true });
+  assert.deepEqual([damaged.action, !!damaged.replaces], ["refresh", true]);
+  assert.match(damaged.says[0] as string, /can’t be read, so nothing can be saved\. Refresh takes a new one/);
+  const before: SyncState = { state: "in_question", waiting: 0, in_question: 1, asks: 1, fetched: null, backed_up: null };
+  for (const facts of [{ asks: 1 }, { before }]) assert.ok(loaded(facts).says.includes("1 change needs your answer."));
+  assert.ok(loaded({ came: came("sign_in_ended") }).says.map(text).includes("Your sign-in has ended. Sign in on your Profile."));
+});
+
+test("with no copy, what waits is still said, and Refresh takes a copy with nothing to ask: not as either application, which shows no icon", () => {
+  const it = icon("none", { waiting: 1, in_question: 2, asks: 1 })!;
+  assert.deepEqual([it.name, it.badge, it.action, it.replaces, it.leads], ["Sync needs you. 2 changes not synced yet, 1 more to settle", "2", "refresh", null, "none"]);
+  assert.deepEqual(it.says.slice(0, 3), ["There is no copy of your notes on this device, only the changes waiting to be synced. Refresh takes one from GitHub.", "1 change needs your answer.", "2 changes are not synced yet."]);
+  // Sync now would be refused while an earlier sync may still arrive; Refresh is not, nor for an update to make first.
+  assert.equal(icon("none", { waiting: 1 }, { refused: true, notOffered: "Update first." })!.action, "refresh");
+});
+
+test("with no repository known of, and no state, it says that the records are not synced with GitHub, and offers nothing", () => {
+  const it = icon("synced", {}, { sync: null, repository: false })!;
+  assert.deepEqual([it.icon, it.name, it.action, it.says], ["cloud-offline-outline", "Not synced with GitHub", null, icon("on_this_device")!.says]);
 });
 
 test("a connect or a disconnect stopped part-way is named, and only Profile finishes it", () => {
@@ -266,7 +290,7 @@ test("damage that the host or a sync tells of, and the state doesn’t, offers R
   assert.match(book("synced", {}, { sync: null, damaged: true }).replaces!.words, /and tries any change waiting here over it\. One that no longer fits is asked about\./);
 });
 
-test("where it isn’t known whether the copy is damaged, or whether there is somewhere to take one from, there is no button, and that is said: not as pilot-training, which offers Sync now", () => {
+test("where it isn’t known whether the copy is damaged, there is no button, and that is said: not as pilot-training, which offers Sync now", () => {
   const reload = "What can be done here can’t be read just now. Reload the page.";
   for (const state of ["synced", "waiting", "in_question", "in_doubt", "disagreement"] as const) {
     const it = book(state, { waiting: 1 }, { damaged: null, repository: null, refused: null, warns: null, came: OFFLINE });
@@ -276,15 +300,31 @@ test("where it isn’t known whether the copy is damaged, or whether there is so
   }
   // Nor is Start again offered where nobody can be told what it is of.
   assert.equal(book("disagreement", { waiting: 1 }, { warns: null }).action, null);
-  assert.deepEqual(icon("synced", {}, { sync: null, damaged: null, repository: null })!.says, [CANT_TELL, reload]);
-  const damaged = book("damaged", {}, { damaged: null, repository: null });
-  assert.deepEqual([damaged.action, damaged.says[0], damaged.says.at(-1)], [null, "The copy of your book on this device is damaged.", reload]);
+  // Nor would reloading help where the state can't be read either.
+  assert.deepEqual(icon("synced", {}, { sync: null, damaged: null, repository: null })!.says.map(text), [CANT_TELL, "What can be done here can’t be read. Your Profile says more."]);
 });
 
-test("why the changes and the copy disagree is said, in the crate’s own words, as pilot-logbook does: not as pilot-training", () => {
-  const sync = { state: "disagreement", why: "made up", waiting: 1, in_question: 0, asks: 0, fetched: null, backed_up: null } as const;
-  assert.ok(book("disagreement", {}, { sync }).says.includes("Found on this device: made up."));
-  assert.ok(!book("disagreement", {}, { sync, damaged: true }).says.includes("Found on this device: made up."));
+test("over damage that is known, Refresh, asked about, is offered where it isn’t known whether there is a repository; and nothing where there is none", () => {
+  for (const [state, facts] of [["damaged", {}], ["synced", { damaged: true }], ["synced", { sync: null, damaged: true }]] as [State, Partial<SyncFacts>][]) {
+    const it = book(state, {}, { ...facts, repository: null });
+    assert.deepEqual([it.action, !!it.replaces], ["refresh", true]);
+    assert.doesNotMatch(JSON.stringify(it), /Reload/);
+    assert.equal(book(state, {}, { ...facts, repository: false }).action, null);
+  }
+});
+
+test("why the changes and the copy disagree is said, in the package’s words for each reason of the crate’s: not as pilot-training, nor in the crate’s, as pilot-logbook", () => {
+  const { disagreements } = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { disagreements: string[] };
+  const disagreeing = (why: string, facts: Partial<SyncFacts> = {}) => book("disagreement", { waiting: 1, why } as Partial<SyncState>, facts);
+  const found = (it: SyncIcon) => it.says.filter((line) => text(line).startsWith("Found on this device: "));
+  const [unread, ...reasons] = disagreements;
+  assert.equal(new Set(reasons.map((why) => text(found(disagreeing(why))[0]))).size, 3);
+  for (const why of reasons) assert.deepEqual(found(disagreeing(why, { damaged: true })), []);
+  // That the copy can't be read is damage, whatever else could be read.
+  for (const warns of [WARNED, null]) assert.deepEqual([disagreeing(unread, { warns }).action, !!disagreeing(unread, { warns }).replaces], ["refresh", true]);
+  // One not known here is not shown: that they disagree is said still.
+  assert.doesNotMatch(JSON.stringify(disagreeing("a later reason")), /a later reason|Found on/);
+  assert.match(disagreeing("a later reason").says[0] as string, /no longer match its copy/);
 });
 
 test("changes only to be tried again are said not to be shown, as pilot-logbook does: not as pilot-training", () => {
