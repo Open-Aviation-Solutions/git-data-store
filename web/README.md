@@ -38,21 +38,21 @@ the crate puts a new copy in the old one's place in that same fetch, with nobody
 removes the old one, with whatever only that held. With #59 the damaged copy is kept, and the
 person is to be told afterwards that it was replaced and kept, which nothing here says yet.
 
-**Nor before its `sync` and `startAgain` leave a copy that is known to be damaged as it is, and
-answer `damaged`.** So must each sync of its own, on a timer or as the page starts. The crate's
-`refresh` and `replay_apart` would replace that one too, which is only to be once the person was
-asked. The package asks, but it can't stop a call that has already been made. The steps are
-[below](#a-damaged-copy-step-by-step).
+**Nor before its `sync` and `startAgain` leave a copy that is known to be damaged, or whose state
+can't be read, as it is, and answer why.** So must each sync of its own, on a timer or as the page
+starts. The crate's `refresh` and `replay_apart` would replace that one too, which is only to be once
+the person was asked. The package asks, but it can't stop a call that has already been made. The steps are
+[below](#sync-replacedamaged-and-startagain-step-by-step).
 
 | | Answers |
 |---|---|
 | `called` | What the records are called: `{ yours: "your logbook", many: false }`. With them, the application's own kinds of failure (`kinds`, below), if it has any. |
 | `syncState()` | The crate's `sync_state`, unchanged. |
-| `waiting()` | The ids of the saves waiting and the commit the records are at, which the person is warned of before Start again; how many need an answer; whether an earlier send may still arrive; whether there is a repository; and whether the copy is known to be damaged, as a save or an earlier sync met it. |
+| `waiting()` | The ids of the saves waiting and the commit the records are at, which the person is warned of before Start again; how many need an answer; whether an earlier send may still arrive; whether there is a repository; and whether the copy is known to be damaged, as a save or an earlier sync met it. **The commit is null where the crate can't give it**, as with no copy or a branch that is lost, and the rest is answered all the same: reject only where the crate's `waiting` fails. |
 | `whichRecords()` | Which records the page shows now, in a word of the application's own: the repository's address, say. Null while it shows none. What is learnt of records is kept with this word. |
 | `isShown(read)` | Whether what was just read is of the records on the page, and not of others, as while one logbook is changed for another. Where it isn't, there is no icon. **Once others are shown, call `otherRecords()`** (below). |
 | `sync()` | Sync now, and Refresh: fetch, send what waits, show the records again. With no copy, take one. **Never replace one that is known to be damaged.** |
-| `replaceDamaged()` | The same, but the damaged copy may be replaced. Called only as the person has just agreed, and for that once: remember nothing of it. Where the copy here is no longer damaged, and can be read, only sync, as `sync` does: the steps are below. |
+| `replaceDamaged()` | The same, but the damaged copy may be replaced. Called only as the person has just agreed, and for that once: remember nothing of it. It may be called over a copy that is no longer damaged, which is then only synced. |
 | `startAgain(warned)` | Start again, from the saves and the commit given, which are those the person was shown. Where they are no longer what is there, change nothing and reject with the kind `records_changed`: that is said, and the new warning shown. **The crate's `start_again` doesn't check this**: the application does, by the steps below. |
 | `changedElsewhere()` | Whether the records changed on the server, with nothing fetched: the crate's `changed_elsewhere`. Called only by `askElsewhere`. That they have ends a warning of the sign-in, and no other; that they haven't ends none, as the crate says so without asking of a copy that isn't the repository's. |
 | `toProfile()`, `toAnswers()` | Go to where the person signs in, and to the changes that need an answer. The popover has closed by then. |
@@ -73,44 +73,48 @@ A call that comes to nothing rejects, with an error whose `failure` is `{ kind, 
 rejects is taken not to have fetched, so one that did is to answer. An error thrown by any of these
 is logged, and stops no later sync; but one that never answers holds up every later one.
 
-### A damaged copy, step by step
+### `sync`, `replaceDamaged` and `startAgain`, step by step
 
-Every step is made under one lock of the application's own, which each of its saves and syncs
-takes, in every window.
+All the steps of one are made under one lock of the application's own, which each of its saves and
+syncs takes, in every window: the crate lets go of its lock between its calls.
 
-**A copy is known to be damaged, or can't be read**, where `sync_state` says `damaged`, or a
-disagreement because the copy can't be read; or where `sync_state`, `waiting`, `may_disconnect` or a
-read of every file answers the error `damaged`, or `disk`. The crate notes in the copy the damage that
-a save or a sync met, which `may_disconnect` answers. `waiting()` says `damaged` for each that the
-state doesn't.
+**A copy is known to be damaged** where:
+
+- the crate's `sync_state` says `damaged`, or a `disagreement` whose `why` begins "the copy here
+  can't be read"; or it fails, with `damaged` or `disk`;
+- `may_disconnect` fails with `damaged`, as the crate notes in the copy the damage that a save or a
+  sync met; or a read of every file does, where the application makes one. `waiting()` says this one
+  as `damaged`. No other failure of these two is damage, `disk` included.
 
 **`sync`**:
 
-1. Where the copy is known to be damaged, or can't be read, replace nothing: answer `damaged`, with
-   `fetched` false.
-2. Otherwise call the crate's `refresh`, which takes a copy where there is none. Where it fails,
-   answer why, with `fetched` false.
+1. Where `sync_state` fails, for whatever reason, replace nothing, and answer that failure. Where the
+   copy is known to be damaged otherwise, answer `damaged`. `fetched` is false for both.
+2. Call the crate's `refresh`, which takes a copy where there is none. Where it fails, answer why,
+   with `fetched` false.
 3. Where changes wait, call `replay_apart`. Answer what it came to, with `fetched` true.
 
-**`replaceDamaged()`**:
+**`replaceDamaged()`**: where the copy is still known to be damaged, go on from `sync`'s step 2.
+Otherwise do as `sync` does, from its step 1: another window may have replaced the copy meanwhile.
+`refresh` puts a new copy in the damaged one's place, but in two cases:
 
-1. Unless the copy is still known to be damaged, or can't be read, do as `sync` does. Another window
-   may have replaced it while the person was asked, or a disk that failed for a moment have recovered.
-2. Otherwise go on from `sync`'s step 2. `refresh` puts a new copy in the damaged one's place, and
-   leaves that where no new one can be taken.
+- where no new one can be taken, it fails, and leaves the damaged one;
+- where the damage is only in a file of a change waiting, it doesn't meet it. The send in step 3 does,
+  which notes it and comes to `damaged`: the person is asked again, and that Refresh replaces it.
 
-### `startAgain`, step by step
+**`startAgain(warned)`**:
 
-The crate lets go of its lock between its calls, and another window may save in between. So:
+1. Do as `sync`'s step 1.
+2. Unless `sync_state` still says `disagreement`, and the ids that `waiting` answers now, in their
+   order, and the commit are those of `warned`, change nothing and reject with `records_changed`.
+3. Call the crate's `start_again`. Where it fails with `other`, it has lost where the server's branch
+   was: call `refresh`, then `start_again` once more. Where any other failure comes of these, reject
+   with it. On `in_doubt`, as an earlier send may still arrive, Sync now is then offered in its place.
+4. Go on from `sync`'s step 2.
 
-1. Take the application's own lock, which each of its saves and syncs is made under, in every
-   window, and hold it until the last step is over.
-2. Read `waiting` and the commit the records are at, from the crate, now.
-3. Unless they still disagree (`disagreement`), and the saves' ids, in their order, and the commit
-   are those of `warned`, change nothing and reject with `records_changed`.
-4. Call the crate's `start_again`. Where it refuses, as an earlier send may still arrive, reject
-   with its kind, `in_doubt`: Sync now is then offered in its place.
-5. Sync, by the steps of `sync` above, and answer what that came to.
+Steps 2 and 3 are there only until
+[#114](https://github.com/Open-Aviation-Solutions/git-data-store/issues/114) is released, whose one
+call takes their place.
 
 ### Kinds of failure: `called.kinds`
 
@@ -141,7 +145,8 @@ The package syncs nothing by itself: only the popover's button does.
   was learnt of the last is kept with them, and said again only once they are shown again. What it
   was told by `knows` stands, so tell it what is otherwise of these.
 - `during(run, records)`: around each sync of the application's own, so that the icon turns, and
-  says what came of it. `records` is `whichRecords`' word for those that `run` syncs, which need not
+  says what came of it. **And around each taking of a copy, and each connect**, which answers `fetched`
+  true once it is made: else what was learnt of the copy before it is said of the new one. `records` is `whichRecords`' word for those that `run` syncs, which need not
   be the ones shown: what it comes to goes with them, whichever of this and `otherRecords()` is
   called first.
 - `knows({ busy, unread, notOffered })`: that a save is under way; that the records could not be

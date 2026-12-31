@@ -72,6 +72,13 @@ export class Learnt {
     return not_sent || this.failed ? { not_sent, failed: this.failed } : null;
   }
 
+  /** What is said of it: of a sync that nobody asked for, why it failed is left out, but where that needs the person. */
+  get told(): Unsent | null {
+    const { came, called, pressed } = this;
+    if (pressed || !came?.not_sent || failureNeedsYou(came.not_sent, called)) return came;
+    return came.failed ? { not_sent: null, failed: came.failed } : null;
+  }
+
   /** To be asked for just before the server is asked anything. */
   known(): Known {
     return { signIn: this.signIn, theirs: this.theirs, signedIn: this.signedIn };

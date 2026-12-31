@@ -18,8 +18,8 @@ import { NOTES, refusal } from "./made-up-host.ts";
 const ENDED = { kind: "sign_in_ended", why: "x" };
 const came = (kind: string | null, fetched: boolean, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed, fetched });
 
-/** What came to be known: of which records, null for all; and whether a sync of this page fetched them. */
-type Fact = { of: string | null; what: string; fetched?: boolean };
+/** What came to be known: of which records, null for all; of a sync of this page, whether it fetched them, and whether the button asked for it. "drawn" is only that the icon was, of these. */
+type Fact = { of: string | null; what: string; fetched?: boolean; pressed?: boolean };
 
 /** Two lots of records, each with a copy whose damage only a sync comes upon, and all that came to be known. */
 class World implements SyncHost {
@@ -46,11 +46,11 @@ class World implements SyncHost {
   }
 
   /** The server is asked, and it came to `sent`; then, before that is told, `meanwhile`. */
-  async asked(of: string, sent: Sent, meanwhile = () => {}): Promise<Sent> {
+  async asked(of: string, sent: Sent, meanwhile = () => {}, pressed = false): Promise<Sent> {
     const copy = this.copies[of];
     if (sent.fetched) [copy.fetched, copy.damaged] = [(this.count += 1), false];
     if (sent.not_sent?.kind === "damaged") copy.damaged = true;
-    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched });
+    this.facts.push({ of, what: sent.failed ? "unreadable" : (sent.not_sent?.kind ?? "through"), fetched: sent.fetched, pressed });
     meanwhile();
     return sent;
   }
@@ -65,6 +65,11 @@ class World implements SyncHost {
   hears(why: typeof ENDED | null): void {
     this.facts.push(why ? { of: this.shown, what: why.kind } : { of: null, what: "signed in" });
     this.watch.heard(why);
+    this.drawn();
+  }
+
+  private drawn(): void {
+    this.facts.push({ of: this.shown, what: "drawn" });
   }
 
   during(sent: Sent, meanwhile?: () => void, of = this.shown): Promise<void> {
@@ -82,8 +87,8 @@ class World implements SyncHost {
   toAnswers = () => {};
   changedElsewhere = async () => false;
   startAgain = async () => came(null, true);
-  sync = () => this.asked(this.shown, this.next);
-  syncState = async (): Promise<SyncState> => ({ state: "synced", waiting: 0, in_question: 0, asks: 0, fetched: this.here.fetched, backed_up: this.here.fetched });
+  sync = () => this.asked(this.shown, this.next, undefined, true);
+  syncState = async (): Promise<SyncState> => (this.drawn(), { state: "synced", waiting: 0, in_question: 0, asks: 0, fetched: this.here.fetched, backed_up: this.here.fetched });
   waiting = async (): Promise<Waiting> => ({ saves: [], at: "x", asks: 0, in_doubt: false, repository: true, damaged: false });
 
   // As the README has it: damaged still, or nothing is replaced.
@@ -91,7 +96,7 @@ class World implements SyncHost {
     if (!this.here.damaged) return this.sync();
     this.replaced.push({ of: this.shown, asked: this.question!.of });
     this.elsewhere("replaced");
-    return this.asked(this.shown, came(null, true));
+    return this.asked(this.shown, came(null, true), undefined, true);
   };
 }
 
@@ -120,7 +125,8 @@ const EVENTS: Record<string, (world: World) => unknown> = {
   "the page is told that the sign-in ended": (world) => world.hears(ENDED),
   "it is told so while a sync gets through": (world) => world.during(came(null, true), ends(world)),
   "it is told that the records are public while a sync gets through": (world) => world.during(came(null, true), () => world.hears({ kind: "repository_public", why: "x" })),
-  "somebody signs in while a sync is refused": (world) => world.during(came("sign_in_ended", false), signsIn(world)),
+  // Of a sign-in that is no longer the one there is, so why it failed is not known.
+  "somebody signs in while a sync is refused": (world) => world.during(came("sign_in_ended", false), () => ((world.facts.at(-1)!.what = "unanswered"), world.hears(null))),
   "changed elsewhere": (world) => world.asks(() => true, "changed"),
   "changed elsewhere, and the sign-in ends before that is told": (world) => world.asks(() => true, "changed", ends(world)),
   "not changed elsewhere": (world) => world.asks(() => false, ""),
@@ -136,21 +142,33 @@ const EVENTS: Record<string, (world: World) => unknown> = {
 };
 
 /** What the icon should say of the records shown, by what came to be known. */
-function standing({ facts, shown }: World) {
+function standing({ facts, shown }: Pick<World, "facts" | "shown">) {
   const at = (is: (fact: Fact) => boolean) => facts.reduce((last, fact, n) => ((fact.of ?? shown) === shown && is(fact) ? n : last), -1);
   const stands = (is: (fact: Fact) => boolean, over: (fact: Fact) => boolean) => at(is) > at(over);
   const what = (...of: string[]) => (fact: Fact) => of.includes(fact.what);
   const fetched = (fact: Fact) => !!fact.fetched;
   const theirs = what("repository_public", "no_author");
+  const synced = (fact: Fact) => fact.fetched !== undefined;
+  const last = what("unreachable", "not_taken", "unanswered");
   return {
     ended: stands(what("sign_in_ended"), (fact) => fetched(fact) || what("signed in", "changed")(fact)),
     theirs: stands(theirs, fetched) ? facts[at(theirs)].what : null,
     damaged: stands(what("damaged"), fetched) ? "asked" : null,
     unreadable: stands(what("unreadable"), what("through")),
     changed: stands(what("changed"), (fact) => fetched(fact) || what("replaced", "fetched elsewhere")(fact)),
-    // Of a sync that somebody asked for alone: whether an earlier press still counts for one that nobody did is `watch.test.ts`'s.
-    offline: stands(what("unreachable"), (fact) => fact.fetched !== undefined && fact.what !== "unreachable" || what("replaced", "fetched elsewhere")(fact)),
+    last: stands(last, (fact) => (synced(fact) && !last(fact)) || what("replaced", "fetched elsewhere")(fact)) ? facts[at(last)].what : null,
   };
+}
+
+/** Whether a press of the button still counts: until the icon was drawn with nothing left to say of any sync, as all is synced here. */
+function isPressed({ facts, shown }: World): boolean {
+  return facts.reduce((pressed, fact, n) => {
+    if (fact.of !== shown) return pressed;
+    if (fact.what !== "drawn") return pressed || !!fact.pressed;
+    if (!pressed) return false;
+    const { ended, theirs, damaged, unreadable, last } = standing({ facts: facts.slice(0, n), shown });
+    return ended || !!theirs || !!damaged || unreadable || !!last;
+  }, false);
 }
 
 function check(world: World, names: string[]): void {
@@ -166,14 +184,15 @@ function check(world: World, names: string[]): void {
     changed: /have changed elsewhere/.test(all),
     offline: /^You are offline/.test(icon.outcome),
   };
+  const { last, ...stands } = should;
   const said = {
-    ...should,
+    ...stands,
     // The sign-in is said in the place of these, and takes the button away.
     theirs: should.ended ? null : should.theirs,
     damaged: should.ended && should.damaged ? "not asked" : should.damaged,
-    offline: should.offline && !should.ended && !should.theirs,
+    // Why a sync failed is said only once somebody asked for one.
+    offline: last === "unreachable" && isPressed(world) && !should.ended && !should.theirs,
   };
-  if (names.includes("a sync is offline")) said.offline = is.offline;
   assert.deepEqual(is, said, names.join("; "));
   for (const { of, asked } of world.replaced) assert.equal(of, asked, names.join("; "));
 }

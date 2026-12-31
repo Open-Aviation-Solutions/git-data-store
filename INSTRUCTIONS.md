@@ -448,6 +448,7 @@ tests; the lint and the tests once without the crate's features and once with
 them all) is what the Release workflow runs, as no code of an npm package is to
 run in a job that can publish. It leaves out what reads `web/` too (that the
 package's tests have what the crate spells, and its files' licence headers), so
-that no file there can hold up the crate's release. `make check`, which adds `make web-check`, the
-page's package, is everything, and what CI runs, on a pull request that is not a
-draft.
+that no file there can hold up the crate's release. `make check`, which adds the page's package, is
+everything, and what CI runs, on a pull request that is not a draft: `make web-check`, then
+`make web-browser-test`, which downloads Chromium where there is none and runs the package's browser
+tests, but those for a release.

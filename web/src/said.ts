@@ -108,29 +108,29 @@ export class SyncSaid {
     if (withhold) this.face.focusPopover();
   }
 
-  /** The popover's button is pressed: do what it says as it is pressed, by `act`. */
-  async press(act: (icon: SyncIcon, agreed: boolean) => Promise<void>): Promise<void> {
+  /** The popover's button is pressed: do what it says as it is pressed, by `act`, which answers whether it did anything. Where it didn't, as other records are shown, nothing is said of it. */
+  async press(act: (icon: SyncIcon, agreed: boolean) => Promise<boolean>): Promise<void> {
     const pressed = this.shown;
     if (!pressed?.action || pressed.disabled || this.acting || (pressed.action === "again" && !this.warned)) return;
     this.acting = true;
     // Emptied first, so that the same words are said again.
     this.face.sayInside("");
-    let isDeclined = false;
+    let [isDeclined, isDone] = [false, true];
     try {
       const isAgreed = pressed.replaces ? await this.face.ask(pressed.replaces) : false;
       if (isAgreed === null) return;
       isDeclined = !!pressed.replaces && !isAgreed;
-      if (!isDeclined) await act(pressed, isAgreed);
+      if (!isDeclined) isDone = await act(pressed, isAgreed);
     } finally {
       this.acting = false;
     }
     const icon = this.shown;
     if (!icon) return;
     const outcome = isDeclined ? pressed.replaces!.declined : icon.outcome;
-    if (!this.open) return void (outcome && !this.isSaid && this.face.say(outcome));
+    if (!this.open) return void (isDone && outcome && !this.isSaid && this.face.say(outcome));
     // Its button taken away meanwhile, why is said there, and it has the focus.
     if (this.withheld) return;
-    this.sayInside(outcome || inFull(icon), icon);
+    if (isDone) this.sayInside(outcome || inFull(icon), icon);
     this.face.refocus();
   }
 

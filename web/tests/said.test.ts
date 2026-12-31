@@ -226,6 +226,23 @@ test("a question that the page closed, as other records are shown, was not decli
   assert.match(heard.at(-1)!, /Not refreshed/);
 });
 
+test("of a press that did nothing, as other records were shown before its turn, nothing is said, nor of why these last failed to sync", async () => {
+  const host = hostWith({ records: "others", saves: ["1"], fails: { kind: "unreachable", why: "x" } });
+  const { it, heard, watch, press, open } = await over(host);
+  await press();
+  assert.equal(heard.at(-1), `page: ${OFFLINE}`);
+  // Before the page has said so too, with the popover open still.
+  for (const isTold of [true, false]) {
+    host.records = "made-up-notes";
+    await watch.otherRecords();
+    if (!isTold) await open();
+    heard.length = 0;
+    const change = watch.during(async () => ((host.records = "others"), isTold && (await watch.otherRecords()), { not_sent: null, failed: null, fetched: true }), "made-up-notes");
+    await Promise.all([change, press()]);
+    assert.deepEqual([host.calls, heard, it.isShown], [["sync"], [], true]);
+  }
+});
+
 test("where Start again is taken away, why the sync came to nothing is said once, first, with its link", async () => {
   const host = hostWith({ saves: ["1"] });
   const { it, press, open } = await over(host);

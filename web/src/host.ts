@@ -84,19 +84,20 @@ export interface SyncHost {
   changedElsewhere(): Promise<boolean>;
   /**
    * Sync now, and Refresh: fetch, send what waits, and show the records as they
-   * then are. With no copy here, one is taken. **A copy known to be damaged must
-   * be left as it is, and `damaged` answered as why nothing was sent**: the
-   * crate's `refresh` and `replay_apart` would put a new one in its place,
-   * which is only to be once the person was asked. So too of `startAgain`. Where
-   * only the fetch comes upon the damage, the crate replaces the copy in it.
+   * then are. With no copy here, one is taken. **A copy known to be damaged, or
+   * whose state can't be read, must be left as it is, and that answered as why
+   * nothing was sent**: the crate's `refresh` and `replay_apart` would put a new
+   * one in its place, which is only to be once the person was asked. So too of
+   * `startAgain`. Where only the fetch comes upon the damage, the crate replaces
+   * the copy in it. The README has the steps of each.
    */
   sync(): Promise<Sent>;
   /**
    * The same, but the damaged copy is replaced by a new one from the server, and
    * what waits is tried over that. Called only as the person has just agreed to
    * it, for that once: never remember it for a later sync. Where the copy here is
-   * no longer damaged, and can be read, it is only synced, as `sync` does: look
-   * under the lock that the replacing is made under.
+   * no longer known to be damaged, do as `sync` does: look under the lock that
+   * the replacing is made under.
    */
   replaceDamaged(): Promise<Sent>;
   /** Start again from the records as last synced; refused, as `records_changed` with nothing changed, where the saves waiting and the commit the records are at are no longer those the person was `warned` of. */

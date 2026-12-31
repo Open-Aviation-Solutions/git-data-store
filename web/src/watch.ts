@@ -9,7 +9,7 @@
 // It syncs nothing by itself: only the popover's button does (`pressed`), and the
 // application (`during`).
 
-import { cameNeedsYou, failureNeedsYou, needsSignIn } from "./failures.ts";
+import { failureNeedsYou, needsSignIn } from "./failures.ts";
 import { readSync, type Failure, type Sent, type SyncHost, type SyncRead } from "./host.ts";
 import { syncIcon, type SyncIcon } from "./icon.ts";
 import { Learnt } from "./learnt.ts";
@@ -37,7 +37,7 @@ export class SyncWatch {
   /** The sync under way, and whether the button asked for it. */
   private syncing: { asked: boolean } | null = null;
   /** The last sync asked for, which the next one follows; and how many there were. */
-  private last: Promise<void> = Promise.resolve();
+  private last: Promise<unknown> = Promise.resolve();
   private syncs = 0;
 
   constructor(host: SyncHost, draw: (icon: SyncIcon | null, isSaid: boolean) => void) {
@@ -74,8 +74,8 @@ export class SyncWatch {
   }
 
   /** Make a sync of the application's own, of `records`, after any under way: the icon turns meanwhile, and what it came to is kept with those records, shown or not. Never rejects. */
-  during(run: () => Promise<Sent>, records: string): Promise<void> {
-    return this.follow(run, records, false);
+  async during(run: () => Promise<Sent>, records: string): Promise<void> {
+    await this.follow(run, records, false);
   }
 
   /**
@@ -83,14 +83,14 @@ export class SyncWatch {
    * icon's button says, as it was drawn when pressed. That does nothing where
    * others are shown by the time it has its turn, however long a question took.
    * Over a damaged copy, it does so only once the person has `agreed` to what it asks.
+   * It answers whether it did anything.
    */
-  pressed(): (icon: SyncIcon, agreed?: boolean) => Promise<void> {
+  pressed(): (icon: SyncIcon, agreed?: boolean) => Promise<boolean> {
     const records = this.records();
     return async ({ action, warns, replaces }, agreed = false) => {
-      if (!action || (replaces && !agreed)) return;
-      if (action === "again") return warns ? this.follow(() => this.host.startAgain(warns), records, true, true) : undefined;
-      // Mended meanwhile, as by a sync that this one waited for, there is nothing to replace.
-      return this.follow(() => (replaces && this.now()?.replaces ? this.host.replaceDamaged() : this.host.sync()), records, true);
+      if (!action || (replaces && !agreed)) return false;
+      if (action === "again") return !!warns && this.follow(() => this.host.startAgain(warns), records, true, true);
+      return this.follow(() => (replaces && !this.isWhole() ? this.host.replaceDamaged() : this.host.sync()), records, true);
     };
   }
 
@@ -133,11 +133,22 @@ export class SyncWatch {
     this.drawn();
   }
 
-  private follow(run: () => Promise<Sent>, records: string | null, asked: boolean, isAgain = false): Promise<void> {
+  /** Whether the copy was read to be whole, as where it was mended by a sync that a press waited for: a read that failed doesn't show it, and the host looks again. */
+  private isWhole(): boolean {
+    const now = this.now();
+    return !!now?.action && !now.replaces;
+  }
+
+  /** Answers whether it was made. */
+  private follow(run: () => Promise<Sent>, records: string | null, asked: boolean, isAgain = false): Promise<boolean> {
     const turn = async () => {
-      if (!asked || (records === this.records() && this.now())) await this.sync(run, asked, isAgain, records);
+      if (asked && (records !== this.records() || !this.now())) return false;
+      await this.sync(run, asked, isAgain, records);
+      return true;
     };
-    return (this.last = this.last.then(turn).catch((error) => console.error(error)));
+    const made = this.last.then(turn).catch((error) => (console.error(error), true));
+    this.last = made;
+    return made;
   }
 
   /** Make a sync by `run`, and keep what it came to with what is learnt of its `records`. */
@@ -183,7 +194,6 @@ export class SyncWatch {
     const records = this.records();
     if (!read || records === null) return null;
     const learnt = this.learnt(records);
-    const { came } = learnt;
     return syncIcon(
       {
         ...read,
@@ -194,7 +204,7 @@ export class SyncWatch {
         changed: learnt.changed,
         syncing: syncing !== null,
         asked: !!syncing?.asked,
-        came: learnt.pressed || cameNeedsYou(came, this.host.called) ? came : null,
+        came: learnt.told,
       },
       this.host.called,
     );

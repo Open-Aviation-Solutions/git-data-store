@@ -166,6 +166,42 @@ test("agreed to over a copy mended meanwhile, by a sync it waited for, it only s
   assert.deepEqual(host.calls, ["sync"]);
 });
 
+test("a Refresh agreed to replaces the damaged copy though what waits could not be read by then, and over one read to be whole it only syncs", async () => {
+  const host = hostWith({ damaged: true, saves: ["1"] });
+  const { watch, now } = await over(host);
+  const [question, agree] = [now(), watch.pressed()];
+  const { waiting } = host;
+  host.waiting = () => Promise.reject(new Error("made up"));
+  await watch.look();
+  assert.equal(now().replaces, null);
+  host.waiting = waiting;
+  await agree(question, true);
+  assert.deepEqual([host.calls, host.replaced, now().name], [["replaceDamaged"], 1, "Synced"]);
+  await agree(question, true);
+  assert.deepEqual([host.calls.at(-1), host.replaced], ["sync", 1]);
+});
+
+test("a copy just taken, with the sync that took it told of, is not called damaged as the one before it was", async () => {
+  const { watch, now } = await over(new MadeUpHost());
+  await watch.during(async () => sent("damaged"), HERE);
+  assert.ok(now().replaces);
+  await watch.during(async () => sent(null, null, true), HERE);
+  assert.deepEqual([now().name, now().replaces], ["Synced", null]);
+});
+
+test("why a sync that nobody asked for failed is not said beside that something can’t be read, nor told to a screen reader", async () => {
+  const host = hostWith({ fails: { kind: "unreachable", why: "x" } });
+  const { watch, all, now, press } = await over(host);
+  await watch.during(async () => sent(null, "x"), HERE);
+  const before = now();
+  assert.match(before.outcome, /^Some changes/);
+  await watch.during(async () => sent("unreachable"), HERE);
+  assert.deepEqual(all.at(-1)!.icon, before);
+  // It is, once the button was pressed.
+  await press();
+  assert.match(now().outcome, /^You are offline.* Some changes/);
+});
+
 test("Start again hands over the saves and the commit that were shown; refused, as they are no longer so, that is said, with the new warning", async () => {
   const host = hostWith({ saves: ["1"], disagreement: "made up" });
   const { now, press } = await over(host);

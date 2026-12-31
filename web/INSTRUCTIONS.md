@@ -20,7 +20,9 @@ reads: what they answer and tell it, call by call. Keep it with `src/host.ts`.
   a question. An application may take it only once git-data-store#59 is released and said here, and its
   own syncs leave a copy known to be damaged and answer `damaged` (README).
 - **Every state, wording and decision is a Node test**, over the made-up host where a host is
-  needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import.
+  needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import. That host syncs
+  by the README's steps and nothing else, and `tests/steps.test.ts` takes it through each state that the
+  crate wrote: change the steps and the host together.
 - **The words name no application, and nothing of what its records are**: what they are called
   is the host's (`Called`), as are the words of its own failures. Nor do they say send, fetch,
   commit, git or repository. `tests/words.test.ts` reads what is answered in every combination

@@ -114,7 +114,7 @@ export class SyncIcons {
     return this.watch.otherRecords();
   }
 
-  /** Make a sync of the application's own (`run`), of `records` (the word that `SyncHost.whichRecords` has for them, shown yet or not), after any under way, with the icon turning meanwhile. As `SyncHost.sync`, it must leave a copy known to be damaged as it is. */
+  /** Make a sync of the application's own (`run`), of `records` (the word that `SyncHost.whichRecords` has for them, shown yet or not), after any under way, with the icon turning meanwhile; and so too the taking of a copy, or a connect, which fetched. As `SyncHost.sync`, it must leave a copy known to be damaged as it is. */
   during(run: () => Promise<Sent>, records: string): Promise<void> {
     return this.watch.during(run, records);
   }

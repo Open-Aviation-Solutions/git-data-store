@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, mock, test } from "node:test";
 
-import { readSync, syncIcon, type Came, type SyncIcon, type SyncRead, type SyncState } from "../src/index.ts";
-import { MadeUpHost } from "./made-up-host.ts";
+import { readSync, syncIcon, type Came, type SyncIcon, type SyncRead } from "../src/index.ts";
+import { hostWith, MadeUpHost, type Damage } from "./made-up-host.ts";
 
 // What can't be read is logged, as here on purpose.
 beforeEach(() => void mock.method(console, "error", () => {}));
@@ -109,21 +109,16 @@ test("a damaged copy met by a sync is left, and only Refresh, asked about, is th
   }
 });
 
-/** What the crate does over a damaged copy, and what can be known of it beforehand, by the crate's own test (`page_tests.rs`). */
-type Damage = { damage: string; state: SyncState["state"] | null; unread: string | null; waiting_unread: string | null; saves: number; commit_read: boolean; may_disconnect: string | null; replaced_by: string[] };
 const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { over_a_damaged_copy: Damage[] };
 
 test("no button would have the crate replace a damaged copy unasked, but where only a fetch comes upon the damage", async () => {
   const unasked: string[] = [];
-  for (const { damage, state, unread, waiting_unread, saves, commit_read, may_disconnect, replaced_by } of crate.over_a_damaged_copy) {
+  for (const row of crate.over_a_damaged_copy) {
+    const { damage, unread, saves, replaced_by } = row;
     // What replaces it is what a Refresh, a Sync now or a Start again comes to, or what a host accepts, and nothing else it calls.
     assert.deepEqual(replaced_by.filter((call) => !["refresh", "refresh_if", "refresh_if_replacing_started", "replay_apart"].includes(call)), []);
     assert.ok(replaced_by.includes("refresh"), damage);
-    const host = new MadeUpHost();
-    const failed = (kind: string) => Promise.reject(Object.assign(new Error("made up"), { failure: { kind, why: "made up" } }));
-    host.syncState = () => (unread === null ? Promise.resolve({ state: state!, why: "made up", waiting: saves, in_question: 0, asks: 0, fetched: null, backed_up: null }) : failed(unread));
-    const waiting = { saves: saves ? ["1"] : [], at: commit_read ? "made up" : null, asks: 0, in_doubt: false, repository: true, damaged: may_disconnect === "damaged" };
-    host.waiting = () => (waiting_unread === null ? Promise.resolve(waiting) : failed(waiting_unread));
+    const host = hostWith({ row, saves: saves ? ["1"] : [] });
     const { action, replaces } = await drawn(host);
     if (action && !replaces) unasked.push(damage);
     // Only what can't be told from any other failure has no button.

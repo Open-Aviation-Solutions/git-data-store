@@ -51,6 +51,6 @@ const SIGNING_IN = [
 ];
 
 test("each kind of failure of the crate's is worded, or known not to be, and no other is taken for one", () => {
-  // These two are the package's own, of `SyncHost.startAgain` and `replaceDamaged`.
+  // `records_changed` is the package's own, of `SyncHost.startAgain`.
   assert.deepEqual([...Object.keys(kindsWorded(NOTES)), ...NOT_WORDED].sort(), [...crate.error_kinds, ...SIGNING_IN, "records_changed"].sort());
 });
