@@ -8,14 +8,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, mock, test } from "node:test";
 
-import { readSync, syncIcon, type Came, type SyncIcon, type SyncRead, type SyncState } from "../src/index.ts";
-import { MadeUpHost } from "./made-up-host.ts";
+import { readSync, syncIcon, type Came, type SyncIcon, type SyncRead } from "../src/index.ts";
+import { hostWith, MadeUpHost, type Damage } from "./made-up-host.ts";
 
 // What can't be read is logged, as here on purpose.
 beforeEach(() => void mock.method(console, "error", () => {}));
 
 const drawn = async (host: MadeUpHost, came: Came = null): Promise<SyncIcon> =>
-  syncIcon({ ...(await readSync(host)), changed: await host.changedElsewhere(), syncing: false, asked: false, busy: false, came }, host.called)!;
+  syncIcon({ ...(await readSync(host)), ofOthers: false, changed: await host.changedElsewhere(), syncing: false, asked: false, busy: false, came }, host.called)!;
 
 test("a change waits, fails to sync out of reach, and is synced", async () => {
   const host = new MadeUpHost();
@@ -64,7 +64,10 @@ test("what can’t be read is null, and a connect or disconnect stopped part-way
   host.waiting = () => Promise.reject("no error at all");
   host.syncState = () => Promise.reject("no error at all");
   assert.deepEqual(await readSync(host), NOT_KNOWN);
-  assert.equal((console.error as unknown as { mock: { callCount(): number } }).mock.callCount(), 12);
+  // Nor by a host that throws at once.
+  for (const call of ["waiting", "syncState"] as const) host[call] = () => { throw new Error("made up"); };
+  assert.deepEqual(await readSync(host), NOT_KNOWN);
+  assert.equal((console.error as unknown as { mock: { callCount(): number } }).mock.callCount(), 14);
 });
 
 const rejects = () => Promise.reject(new Error("made up"));
@@ -76,7 +79,7 @@ test("what waits not being read is not that nothing does, nor that there is no r
   assert.deepEqual([repository, refused, damaged], [null, null, null]);
   host.syncState = async () => ({ state: "damaged", waiting: 0, in_question: 0, asks: 0, fetched: null, backed_up: null });
   const it = await drawn(host);
-  assert.deepEqual([it.action, !!it.replaces, it.says], ["refresh", true, ["The copy of your notes on this device is damaged. Refresh takes a new one from GitHub in its place."]]);
+  assert.deepEqual([it.action, !!it.replaces, it.says], ["refresh", true, ["The copy of your notes on this device is damaged. If your notes are on GitHub, Refresh can take a new one from there in its place."]]);
 });
 
 test("the changes that need an answer are as the host reads them now, with the state or without, and as last read only where neither can be", async () => {
@@ -85,7 +88,7 @@ test("the changes that need an answer are as the host reads them now, with the s
   const { syncState, waiting } = host;
   const first = await readSync(host);
   host.syncState = rejects;
-  const named = async (read: SyncRead) => syncIcon({ ...read, changed: null, syncing: false, asked: false, busy: false, came: null }, host.called)!.name;
+  const named = async (read: SyncRead) => syncIcon({ ...read, ofOthers: false, changed: null, syncing: false, asked: false, busy: false, came: null }, host.called)!.name;
   assert.equal(await named(await readSync(host)), "Sync needs you. 1 change to settle");
   host.saves = host.asked = [];
   const answered = await readSync(host, first);
@@ -106,21 +109,16 @@ test("a damaged copy met by a sync is left, and only Refresh, asked about, is th
   }
 });
 
-/** What the crate does over a damaged copy, and what can be known of it beforehand, by the crate's own test (`page_tests.rs`). */
-type Damage = { damage: string; state: SyncState["state"] | null; unread: string | null; waiting_unread: string | null; saves: number; commit_read: boolean; may_disconnect: string | null; replaced_by: string[] };
 const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { over_a_damaged_copy: Damage[] };
 
 test("no button would have the crate replace a damaged copy unasked, but where only a fetch comes upon the damage", async () => {
   const unasked: string[] = [];
-  for (const { damage, state, unread, waiting_unread, saves, commit_read, may_disconnect, replaced_by } of crate.over_a_damaged_copy) {
+  for (const row of crate.over_a_damaged_copy) {
+    const { damage, unread, saves, replaced_by } = row;
     // What replaces it is what a Refresh, a Sync now or a Start again comes to, or what a host accepts, and nothing else it calls.
     assert.deepEqual(replaced_by.filter((call) => !["refresh", "refresh_if", "refresh_if_replacing_started", "replay_apart"].includes(call)), []);
     assert.ok(replaced_by.includes("refresh"), damage);
-    const host = new MadeUpHost();
-    const failed = (kind: string) => Promise.reject(Object.assign(new Error("made up"), { failure: { kind, why: "made up" } }));
-    host.syncState = () => (unread === null ? Promise.resolve({ state: state!, why: "made up", waiting: saves, in_question: 0, asks: 0, fetched: null, backed_up: null }) : failed(unread));
-    const waiting = { saves: saves ? ["1"] : [], at: commit_read ? "made up" : null, asks: 0, in_doubt: false, repository: true, damaged: may_disconnect === "damaged" };
-    host.waiting = () => (waiting_unread === null ? Promise.resolve(waiting) : failed(waiting_unread));
+    const host = hostWith({ row, saves: saves ? ["1"] : [] });
     const { action, replaces } = await drawn(host);
     if (action && !replaces) unasked.push(damage);
     // Only what can't be told from any other failure has no button.

@@ -39,8 +39,8 @@ on (`sign_in::github`).
 
 `web/` is to be published as `@open-aviation-solutions/git-data-store-ui`: what a person is shown
 of the store, written once for every application that uses the crate
-([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). So far it holds the sync icon's words.
-[Its README](web/README.md) says how it is used.
+([ADR 0002](ADRs/0002-the-pages-side-written-once.md)). So far it holds the sync icon and its
+popover. [Its README](web/README.md) says how it is used.
 
 ## Versions
 
@@ -120,13 +120,15 @@ Report a problem, or propose a change, in this repository's
 Requires a Rust toolchain, a C linker (`build-essential` on Debian/Ubuntu),
 `git`, `curl` and `tar`, and Node 24 for the page's package. The first `make check` downloads
 [addlicense](https://github.com/google/addlicense)'s release binary into
-`.bin/`, and checks it against the checksum pinned in the `Makefile`.
+`.bin/`, and checks it against the checksum pinned in the `Makefile`. It also downloads a Chromium of
+Playwright's, where there is none, for the page's package's browser test, which needs the system's
+libraries for it.
 
 ```sh
 make help            # list targets
 make build           # build the crate
 make test            # run the tests
-make check           # clippy, format check, licence headers, tests, the page's package
+make check           # clippy, format check, licence headers, tests, the page's package and its browser test
 ```
 
 ## Licence

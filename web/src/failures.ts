@@ -7,10 +7,10 @@
 // Nothing here says send, fetch, git or repository, which the person need not
 // know; nor what the records are, which the host says.
 
-import type { Called, KindWords, Sent } from "./host.ts";
+import type { Called, Failure, KindWords, Unsent } from "./host.ts";
 
-/** What the last sync came to: null where nothing is to be said of it, "unanswered" where the call answered nothing. */
-export type Came = Sent | "unanswered" | null;
+/** What the last sync came to, or what stands of those before it: null where nothing is to be said of it, "unanswered" where the call answered nothing. */
+export type Came = Unsent | "unanswered" | null;
 
 /** The words that go with what the records are called. */
 export function calledIn({ yours, many }: Called) {
@@ -26,7 +26,7 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
   return {
     moved_on: { says: `${Yours} ${were} changed on another device meanwhile. Try again.` },
     not_taken: { says: "Your changes were not taken. Try again." },
-    token_refused: { says: "Your sign-in was refused. Sign in again on your Profile.", needsYou: true },
+    token_refused: { says: "Your sign-in was refused. Sign in again on your Profile.", signIn: true },
     unreachable: { says: `You are offline, or ${yours} can’t be synced just now. Check your connection, then try again.` },
     certificate: { says: `The connection’s certificate could not be checked, so ${yours} can’t be synced.` },
     // Never "try again": that would put a new copy in its place unasked (`SyncIcon.replaces`).
@@ -36,10 +36,12 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
     // Said where the state doesn't say them already (`syncIcon`).
     disagreement: { says: `The changes waiting on this device no longer match its copy of ${yours}, so nothing was synced.` },
     in_doubt: { says: "A sync from this device may have arrived without being noted. Try again." },
-    no_token: { says: "You are not signed in. Sign in on your Profile.", needsYou: true },
-    sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", needsYou: true },
-    not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", needsYou: true },
-    not_for_repository: { says: `Your sign-in is not for ${yours}. Sign in again on your Profile.`, needsYou: true },
+    // Start again, refused as what is here is no longer what the person was warned of (`SyncHost.startAgain`).
+    records_changed: { says: "It did not start again, as what is on this device has changed since you were told of it. Nothing was changed." },
+    no_token: { says: "You are not signed in. Sign in on your Profile.", signIn: true },
+    sign_in_ended: { says: "Your sign-in has ended. Sign in on your Profile.", signIn: true },
+    not_kept: { says: "This device could not keep your sign-in. Sign in again on your Profile.", signIn: true },
+    not_for_repository: { says: `Your sign-in is not for ${yours}. Sign in again on your Profile.`, signIn: true },
     sign_in_refused: { says: "Your sign-in could not be renewed just now. Try again later." },
     not_now: { says: "Your sign-in could not be read just now. Try again." },
     repository_public: notPrivate,
@@ -69,10 +71,11 @@ export function disagreementWords(why: string, called: Called): string {
   }
 }
 
-const worded = (kind: string, called: Called): KindWords | undefined => ({ ...kindsWorded(called), ...called.kinds })[kind];
+/** The words of a kind, and its flags: the package's own, but for each that the host gives of it. */
+const worded = (kind: string, called: Called): Partial<KindWords> => ({ ...kindsWorded(called)[kind], ...called.kinds?.[kind] });
 
 /** Whether something can't be read by this version of the application: told beside why nothing was sent (`failed`), or as why (the crate's `replay_failed`). */
-const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.kind === "replay_failed";
+const cantRead = ({ not_sent, failed }: Unsent): boolean => !!failed || not_sent?.kind === "replay_failed";
 
 /**
  * What a sync came to, where only the person can put it right: a sign-in,
@@ -82,7 +85,16 @@ const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.
 export const cameNeedsYou = (came: Came, called: Called): boolean =>
   came !== null && came !== "unanswered" && (cantRead(came) || kindNeedsYou(came, called));
 
-const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && !!worded(not_sent.kind, called)?.needsYou;
+const kindNeedsYou = ({ not_sent }: Unsent, called: Called): boolean => !!not_sent && failureNeedsYou(not_sent, called);
+
+/** Whether only the person can put a failure right. */
+export const failureNeedsYou = (why: Failure, called: Called): boolean => !!worded(why.kind, called).needsYou || needsSignIn(why, called);
+
+/** Whether it is that nothing can be synced until the person signs in again. */
+export const needsSignIn = ({ kind }: Failure, called: Called): boolean => !!worded(kind, called).signIn;
+
+/** Whether that is what a sync came to: said before anything else, with no button. */
+export const signInEnded = (came: Came, called: Called): boolean => came !== null && came !== "unanswered" && !!came.not_sent && needsSignIn(came.not_sent, called);
 
 /**
  * What a sync came to, beside the button there is to try it again by, or with
@@ -95,7 +107,7 @@ export function cameWords(came: Came, button: "Sync now" | "Start again" | "Refr
   if (came === null) return "";
   if (came === "unanswered") return button && otherwise;
   const { not_sent } = came;
-  const why = not_sent && not_sent.kind !== "replay_failed" && (button || kindNeedsYou(came, called)) ? (worded(not_sent.kind, called)?.says ?? otherwise) : "";
+  const why = not_sent && not_sent.kind !== "replay_failed" && (button || kindNeedsYou(came, called)) ? (worded(not_sent.kind, called).says ?? otherwise) : "";
   // Whether they are of a later version, or damaged, is not told apart, so the way on from each is said.
   const unread = called.kinds?.replay_failed?.says ??
     `Some changes, or parts of ${yours}, can’t be read by this version of the app. They may be from a later version: update the app. ` +

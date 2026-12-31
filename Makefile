@@ -18,11 +18,11 @@ ADDLICENSE_SHA256_macOS_arm64 := 0597305c619f7349748e830e38322dbe7d13cf86cf415b2
 ADDLICENSE_SHA256 := $(ADDLICENSE_SHA256_$(ADDLICENSE_PLATFORM))
 SHA256SUM := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
-.PHONY: help build test lint fmt fmt-check license-check check-crate web-check web-spelling check
+.PHONY: help build test lint fmt fmt-check license-check check-crate web-check web-browser-test web-browser-test-all web-spelling check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
-		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 # No `dev`: these are libraries, with nothing to run.
 
@@ -74,6 +74,14 @@ $(WEB_INSTALLED): web/package.json web/package-lock.json
 web-check: $(WEB_INSTALLED) ## Check the page's package: its types, its build, its tests
 	npm --prefix web run check
 
+# In a Chromium of Playwright's, downloaded where there is none. After
+# `web-check`, never beside it: each builds `web/dist` afresh.
+web-browser-test: $(WEB_INSTALLED) | web-check ## Run the page package's browser tests, but those for a release
+	npm --prefix web run browser-test -- --grep-invert @release
+
+web-browser-test-all: $(WEB_INSTALLED) | web-check ## Before the page's package is published: run every one of its browser tests
+	npm --prefix web run browser-test
+
 web-spelling: ## Write how the crate spells what the page's package reads, for its tests
 	WRITE_FROM_THE_CRATE=1 cargo test -p git-data-store --lib page_tests
 
@@ -82,4 +90,4 @@ web-spelling: ## Write how the crate spells what the page's package reads, for i
 check-crate: CRATE_ALONE := 1
 check-crate: lint fmt-check license-check test ## Check the crate alone: lint, format check, licence headers, tests
 
-check: lint fmt-check license-check test web-check ## Run all checks: the crate's, and the page's package's
+check: lint fmt-check license-check test web-check web-browser-test ## Run all checks: the crate's, and the page's package's

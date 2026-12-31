@@ -7,10 +7,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cameNeedsYou, cameWords, type Called, type Sent } from "../src/index.ts";
+import { cameNeedsYou, cameWords, signInEnded, type Called, type Unsent } from "../src/index.ts";
 import { BOOK, NOTES } from "./made-up-host.ts";
 
-const came = (kind: string | null, failed: string | null = null): Sent => ({ not_sent: kind ? { kind, why: "x" } : null, failed });
+const came = (kind: string | null, failed: string | null = null): Unsent => ({ not_sent: kind ? { kind, why: "x" } : null, failed });
 
 test("why changes were not synced is worded by its kind, never its why", () => {
   assert.equal(cameWords({ not_sent: { kind: "unreachable", why: "connection refused" }, failed: null }, "Sync now", BOOK), "You are offline, or your book can’t be synced just now. Check your connection, then try again.");
@@ -33,7 +33,7 @@ test("what can't be read by this version is said alike, whether the host tells i
   assert.equal(cameWords(came("replay_failed", "x"), "Sync now", NOTES), words);
   assert.ok(cameNeedsYou(came("replay_failed"), NOTES) && cameNeedsYou(came(null, "x"), NOTES));
   // Nor is anything unread where the host says nothing of it, as its answer comes from no compiler.
-  for (const none of [{ not_sent: null }, { failed: "" }, {}] as unknown as Sent[]) assert.deepEqual([cameNeedsYou(none, NOTES), cameWords(none, "Sync now", NOTES)], [false, ""]);
+  for (const none of [{ not_sent: null }, { failed: "" }, {}] as unknown as Unsent[]) assert.deepEqual([cameNeedsYou(none, NOTES), cameWords(none, "Sync now", NOTES)], [false, ""]);
 });
 
 test("a sign-in needs the person, as does what can't be read; being offline does not", () => {
@@ -47,6 +47,9 @@ test("the host's own kinds are worded in its words, before the package's", () =>
   assert.equal(cameWords(came("no_author"), "", called), "Say who you are first.");
   assert.equal(cameWords(came("not_taken"), "Sync now", called), "Not taken.");
   assert.ok(cameNeedsYou(came("no_author"), called));
+  // One of the package's said otherwise is as it was in the rest.
+  const ended: Called = { ...NOTES, kinds: { sign_in_ended: { says: "Your sign-in has run out." }, disk: { says: "No room.", needsYou: true } } };
+  assert.deepEqual([cameWords(came("sign_in_ended"), "", ended), signInEnded(came("sign_in_ended"), ended), cameNeedsYou(came("disk"), ended)], ["Your sign-in has run out.", true, true]);
   const its: Called = { ...NOTES, kinds: { replay_failed: { says: "Can’t be read." } } };
   for (const one of [came("replay_failed"), came(null, "x")]) assert.deepEqual([cameWords(one, "", its), cameNeedsYou(one, its)], ["Can’t be read.", true]);
 });
