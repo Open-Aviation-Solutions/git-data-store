@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // What the sync icon shows in each state. The first part is pilot-training's
-// cases, the second pilot-logbook's: where the package does otherwise than
-// pilot-logbook in one, the test says "not as pilot-logbook".
+// cases, the second pilot-logbook's. Where the package does otherwise than an
+// application in one, the test says "not as" it. Every difference found is in
+// the description of git-data-store#112, for the owner.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -19,7 +20,7 @@ const icon = (state: State, counts: Partial<SyncState> = {}, facts: Partial<Sync
   syncIcon(
     {
       sync: { state, waiting: 0, in_question: 0, asks: 0, fetched: 1766000000, backed_up: 1765000000, ...counts } as SyncState,
-      stopped: null, warns: state === "disagreement" ? WARNED : null, repository: true, refused: false, syncing: false, asked: false, busy: false, came: null, ...facts,
+      before: null, stopped: null, asks: null, warns: state === "disagreement" ? WARNED : null, repository: true, refused: false, damaged: false, changed: false, syncing: false, asked: false, busy: false, came: null, ...facts,
     },
     called,
   );
@@ -52,8 +53,6 @@ test("each state has its icon, badge, name and button", () => {
   assert.deepEqual(shows("in_question", { waiting: 1, in_question: 2, asks: 1 }), ["cloud-outline", "2", "Sync needs you. 2 changes not synced yet, 1 more to settle", "sync"]);
   assert.deepEqual(shows("disagreement", { waiting: 1 }), ["cloud-outline", "1", "Sync needs you. 1 change not synced yet", "again"]);
   assert.equal(shows("disagreement", { waiting: 1 }, { refused: true }).at(-1), "sync");
-  // Nor is it offered where nobody can be told what it is of.
-  assert.equal(shows("disagreement", { waiting: 1 }, { warns: null }).at(-1), "sync");
   assert.deepEqual(shows("damaged"), ["cloud-outline", "", "Sync needs you", "refresh"]);
 });
 
@@ -169,13 +168,19 @@ test("changes in question are led to from every state that would take an answer:
   assert.deepEqual(icon("in_question", { in_question: 1, asks: 1 })!.says[0], ANSWER_IT);
   assert.equal(icon("in_question", { in_question: 1, asks: 1 }, { came: OFFLINE })!.outcome, SAID_OFFLINE);
   assert.ok(!JSON.stringify(icon("in_question", { in_question: 1 })).includes("nswer"));
+  // As it is read now, or, where that can't be either, as it last was.
   const before: SyncState = { state: "in_question", waiting: 1, in_question: 1, asks: 1, fetched: null, backed_up: null };
+  const now = (asks: number | null, last: SyncState | null) => icon("synced", {}, { sync: null, before: last, asks })!;
+  assert.deepEqual([now(1, null).name, now(1, null).says[0]], ["Sync needs you. 1 change to settle", ANSWER_IT]);
+  assert.deepEqual([now(0, before).name, now(0, before).says], ["Sync can’t be checked", [CANT_TELL, "When last read, 1 change was not synced yet."]]);
   const it = icon("synced", {}, { sync: null, before })!;
   assert.deepEqual([it.needsYou, it.name, it.badge], [true, "Sync needs you. 1 change to settle", ""]);
   assert.deepEqual(it.says, [ANSWER_IT, CANT_TELL, "When last read, 1 change was not synced yet."]);
   assert.deepEqual(icon("in_question", { in_question: 1, asks: 1 }, { syncing: true })!.says, ["Syncing your changes…", ANSWER_IT]);
   assert.equal(icon("in_question", { in_question: 1, asks: 1 }, { busy: true })!.says[0], "1 change needs your answer.");
   assert.equal(icon("disagreement", { waiting: 1, in_question: 1, asks: 1 }, { syncing: true })!.says[1], "1 change needs your answer.");
+  // A copy that is damaged and can still be read takes an answer.
+  assert.deepEqual(icon("in_question", { in_question: 1, asks: 1 }, { damaged: true })!.says[1], ANSWER_IT);
 });
 
 test("a state that can’t be read is neither synced nor nothing, and says what it last was", () => {
@@ -247,6 +252,54 @@ test("a copy that can’t be read, with changes waiting over it, in doubt or not
     }
 });
 
+test("damage that the host or a sync tells of, and the state doesn’t, offers Refresh alone, asked about, whatever the state: not as pilot-training, which says to try again", () => {
+  for (const facts of [{ damaged: true }, { came: came("damaged") }, { sync: null, damaged: true }] as Partial<SyncFacts>[])
+    for (const state of ["synced", "waiting", "in_question", "in_doubt", "disagreement"] as const)
+      for (const notOffered of ["", "Update your book first."]) {
+        const it = book(state, { waiting: 1 }, { ...facts, notOffered });
+        assert.deepEqual([it.action, it.needsYou, it.outcome, !!it.replaces], ["refresh", true, "", true]);
+        assert.match(it.says[0] as string, /^The copy of your book on this device .* Refresh takes a new one from GitHub in its place\.$/);
+        assert.doesNotMatch(JSON.stringify(it), /try again|sync now|start again/i);
+        assert.equal(it.leads, facts.sync === null ? "" : "damaged");
+      }
+  // How many wait isn't known with the state.
+  assert.match(book("synced", {}, { sync: null, damaged: true }).replaces!.words, /and tries any change waiting here over it\. One that no longer fits is asked about\./);
+});
+
+test("where it isn’t known whether the copy is damaged, or whether there is somewhere to take one from, there is no button, and that is said: not as pilot-training, which offers Sync now", () => {
+  const reload = "What can be done here can’t be read just now. Reload the page.";
+  for (const state of ["synced", "waiting", "in_question", "in_doubt", "disagreement"] as const) {
+    const it = book(state, { waiting: 1 }, { damaged: null, repository: null, refused: null, warns: null, came: OFFLINE });
+    assert.deepEqual([it.action, it.warns, it.replaces, it.outcome], [null, null, null, ""], state);
+    assert.ok(it.says.includes(reload), state);
+    assert.doesNotMatch(JSON.stringify(it), /try again|sync now|start again/i);
+  }
+  // Nor is Start again offered where nobody can be told what it is of.
+  assert.equal(book("disagreement", { waiting: 1 }, { warns: null }).action, null);
+  assert.deepEqual(icon("synced", {}, { sync: null, damaged: null, repository: null })!.says, [CANT_TELL, reload]);
+  const damaged = book("damaged", {}, { damaged: null, repository: null });
+  assert.deepEqual([damaged.action, damaged.says[0], damaged.says.at(-1)], [null, "The copy of your book on this device is damaged.", reload]);
+});
+
+test("why the changes and the copy disagree is said, in the crate’s own words, as pilot-logbook does: not as pilot-training", () => {
+  const sync = { state: "disagreement", why: "made up", waiting: 1, in_question: 0, asks: 0, fetched: null, backed_up: null } as const;
+  assert.ok(book("disagreement", {}, { sync }).says.includes("Found on this device: made up."));
+  assert.ok(!book("disagreement", {}, { sync, damaged: true }).says.includes("Found on this device: made up."));
+});
+
+test("changes only to be tried again are said not to be shown, as pilot-logbook does: not as pilot-training", () => {
+  assert.deepEqual(book("in_question", { waiting: 1, in_question: 2, asks: 1, backed_up: null }).says.slice(1), ["2 changes are not synced yet.", "1 of them can’t be shown in your book yet."]);
+});
+
+test("a sign-in known to have ended is warned of before any sync is tried, where the page says so, as pilot-logbook does", () => {
+  assert.equal(text(book("synced", {}, { came: came("sign_in_ended") }).says[0]), "Your sign-in has ended. Sign in on your Profile.");
+});
+
+test("a state of another repository than is known here is shown as it is: not as pilot-logbook, which then shows no icon", () => {
+  assert.equal(book("synced", {}, { repository: false }).name, "Synced");
+  assert.equal(book("on_this_device", {}, { repository: true }).name, "Not synced with GitHub");
+});
+
 test("a sign-in ended is said under why syncing is held, whose button stays: not as pilot-logbook, which says it first, with no button", () => {
   const it = book("disagreement", { waiting: 1 }, { came: came("sign_in_ended") });
   assert.deepEqual([it.badge, it.name, it.action], ["1", "Sync needs you. 1 change not synced yet", "again"]);
@@ -269,13 +322,18 @@ test("synced, it last did so when it was fetched, or when every change was last 
   assert.equal(last("synced", null, null), "");
 });
 
-test("a sync that may still arrive needs the person whatever waits: not as pilot-logbook, which asks only where a change is to be tried again", () => {
+test("a sync that may still arrive needs the person whatever waits, and no signing out is spoken of: not as pilot-logbook, which asks only where a change is to be tried again, and names it as a way out", () => {
+  assert.doesNotMatch(JSON.stringify(book("in_doubt", { waiting: 1 })), /sign out/i);
   for (const counts of [{ waiting: 1 }, { in_question: 1 }]) assert.deepEqual([book("in_doubt", counts).needsYou, book("in_doubt", counts).action], [true, "sync"]);
 });
 
 test("changes that need an answer are counted apart from the badge: not as pilot-logbook, whose badge counts them too", () => {
   const it = book("in_question", { waiting: 2, in_question: 1, asks: 1 });
   assert.deepEqual([it.needsYou, it.badge, it.name], [true, "2", "Sync needs you. 2 changes not synced yet, 1 more to settle"]);
+});
+
+test("while it syncs, the changes that need an answer are still led to: not as pilot-logbook, which says only that it syncs", () => {
+  assert.deepEqual(book("in_question", { in_question: 1, asks: 1 }, { syncing: true }).says, ["Syncing your changes…", ANSWER_IT]);
 });
 
 test("while the page is busy, or a sync or refresh is under way, its button is disabled", () => {
@@ -293,6 +351,9 @@ test("where the host offers no sync, there is no button to sync changes with, an
   assert.deepEqual([it.action, it.needsYou, it.says.at(-1), it.outcome], [null, false, notOffered, ""]);
   assert.equal(book("synced", {}, { notOffered }).action, "refresh");
   assert.deepEqual([book("disagreement", { waiting: 1 }, { notOffered }).action, book("disagreement", { waiting: 1 }, { notOffered }).warns], [null, null]);
+  // Why they disagree is said, and no button that isn't there.
+  for (const refused of [false, true])
+    assert.equal(book("disagreement", { waiting: 1 }, { notOffered, refused }).says[0], "The changes waiting on this device no longer match its copy of your book, so nothing can be saved or synced.");
   // What needs the person is said still.
   assert.match(book("waiting", { waiting: 1 }, { notOffered, came: came(null, "x") }).outcome, /it is to be put right there\.$/);
   assert.doesNotMatch(JSON.stringify(book("in_doubt", { waiting: 1 }, { notOffered })), /Sync now/);

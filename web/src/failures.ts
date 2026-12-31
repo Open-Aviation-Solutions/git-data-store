@@ -28,7 +28,9 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
     token_refused: { says: "Your sign-in was refused. Sign in again on your Profile.", needsYou: true },
     unreachable: { says: `You are offline, or ${yours} can’t be synced just now. Check your connection, then try again.` },
     certificate: { says: `The connection’s certificate could not be checked, so ${yours} can’t be synced.` },
-    damaged: { says: `The copy of ${yours} on this device could not be read. Try again.` },
+    // Never "try again": that would put a new copy in its place unasked (`SyncIcon.replaces`).
+    damaged: { says: `The copy of ${yours} on this device is damaged, so nothing was synced.`, needsYou: true },
+    disk: { says: `This device could not read or keep what it has of ${yours}. If it is full, make room on it, then try again.` },
     no_repository: { says: `There is nowhere set up to sync ${yours} with.` },
     // Said where the state doesn't say them already (`syncIcon`).
     disagreement: { says: `The changes waiting on this device no longer match its copy of ${yours}, so nothing was synced.` },
@@ -51,17 +53,17 @@ export function kindsWorded(called: Called): Record<string, KindWords> {
 const worded = (kind: string, called: Called): KindWords | undefined => ({ ...kindsWorded(called), ...called.kinds })[kind];
 
 /** Whether something can't be read by this version of the application: told beside why nothing was sent (`failed`), or as why (the crate's `replay_failed`). */
-const cantRead = ({ not_sent, failed }: Sent): boolean => failed !== null || not_sent?.kind === "replay_failed";
+const cantRead = ({ not_sent, failed }: Sent): boolean => !!failed || not_sent?.kind === "replay_failed";
 
 /**
  * What a sync came to, where only the person can put it right: a sign-in,
- * a place on GitHub not known to be private, or what this version of the
- * application can't read. Being offline is none.
+ * a place on GitHub not known to be private, a damaged copy, or what this
+ * version of the application can't read. Being offline is none.
  */
 export const cameNeedsYou = (came: Came, called: Called): boolean =>
   came !== null && came !== "unanswered" && (cantRead(came) || kindNeedsYou(came, called));
 
-const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => not_sent !== null && !!worded(not_sent.kind, called)?.needsYou;
+const kindNeedsYou = ({ not_sent }: Sent, called: Called): boolean => !!not_sent && !!worded(not_sent.kind, called)?.needsYou;
 
 /**
  * What a sync came to, beside the button there is to try it again by, or with

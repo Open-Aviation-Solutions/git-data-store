@@ -7,7 +7,7 @@
 // here. It began as pilot-training's, with pilot-logbook's cases.
 
 import { calledIn, cameNeedsYou, cameWords, type Came } from "./failures.ts";
-import type { Called, SyncRead, SyncState, Warned } from "./host.ts";
+import type { Called, SyncRead, Warned } from "./host.ts";
 
 /** The words of the popover's button. */
 export const SYNC_BUTTON = { sync: "Sync now", again: "Start again", refresh: "Refresh" } as const;
@@ -55,12 +55,10 @@ export interface SyncIcon {
 
 /** What the icon is drawn from: what was read of the host (`readSync`), and what the page knows of its own syncs. */
 export interface SyncFacts extends SyncRead {
-  /** The state last read, where it can't be now. */
-  before?: SyncState | null;
   /** Whether the page was loaded with the records unread, which are then not shown, nor are the changes that need an answer. */
   unread?: boolean;
-  /** Whether the records are known to have changed elsewhere since they last synced here. */
-  changed?: boolean;
+  /** Whether the records have changed elsewhere since they last synced here (`changedElsewhere`); null where that isn't known, of which nothing is said. */
+  changed: boolean | null;
   /** Why the host offers no sync of changes just now, as a sentence of its own, such as that the records are to be updated first; "" where it does. Refresh stays, where nothing waits or the copy is damaged. */
   notOffered?: string;
   /** Whether a sync is under way. */
@@ -69,7 +67,7 @@ export interface SyncFacts extends SyncRead {
   asked: boolean;
   /** Whether the page is busy with a save, which a sync waits for. */
   busy: boolean;
-  /** What the last sync came to, once one was asked for by its button, or where it needs the person (`cameNeedsYou`). */
+  /** What the last sync came to, once one was asked for by its button, or where it needs the person (`cameNeedsYou`); or what is known with none tried, as that the sign-in has ended. */
   came: Came;
 }
 
@@ -87,13 +85,12 @@ function onThisDevice(called: Called): SaysLine {
 /**
  * Why the saves waiting and the copy disagree, and the way out, which is the
  * person's to choose: Start again, whose cost is said first; or, where that
- * would be refused, to sync again; or, where what they are can't be read
- * (`known`), to try again, as nobody could be told what Start again is of.
+ * would be refused, to sync again. Neither is said where neither is `offered`.
  */
-function disagreed(refused: boolean, known: boolean, called: Called): string {
+function disagreed(refused: boolean, offered: boolean, called: Called): string {
   const { yours, they, them, were } = calledIn(called);
   const why = `The changes waiting on this device no longer match its copy of ${yours}, so nothing can be saved or synced.`;
-  if (!known) return `${why} How to settle it can’t be read just now. Try again.`;
+  if (!offered) return why;
   return refused
     ? `${why} A sync from this device may have arrived without being noted, so it can’t start again yet. Choose Sync now once you are online, then Start again.`
     : `${why} Start again goes back to ${yours} as ${they} ${were} last synced, and tries each change waiting here over ${them} again once ${yours} can be synced. ${NOT_KEPT}`;
@@ -101,10 +98,10 @@ function disagreed(refused: boolean, known: boolean, called: Called): string {
 
 const NOT_KEPT = "One that no longer fits is asked about. Anything else on this device that isn’t on GitHub will not be kept.";
 
-/** What is asked before a new copy takes a damaged one's place, with changes `waiting` over it or none. */
-function replacing(waiting: boolean, called: Called): Replaces {
+/** What is asked before a new copy takes a damaged one's place, with so many changes `waiting` over it, null where that isn't known. */
+function replacing(waiting: number | null, called: Called): Replaces {
   const { yours } = calledIn(called);
-  const [tries, notKept] = waiting ? [", and tries each change waiting here over it", NOT_KEPT] : ["", "Anything on this device that isn’t on GitHub will not be kept."];
+  const [tries, notKept] = waiting !== 0 ? [`, and tries ${waiting ? "each" : "any"} change waiting here over it`, NOT_KEPT] : ["", "Anything on this device that isn’t on GitHub will not be kept."];
   return {
     heading: `Replace the damaged copy of ${yours}?`,
     words: `Refresh takes a new copy of ${yours} from GitHub in its place${tries}. ${notKept}`,
@@ -125,14 +122,15 @@ function linked(words: string): SaysLine {
  * again; those that need an answer are named beside them, and are led to
  * wherever an answer would be taken. Null, for no icon, with no copy of the
  * records here. Where the state can't be read it says that, and never that the
- * records are synced.
+ * records are synced; and where what a button would do can't be told, there is
+ * none.
  */
 export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
-  const { sync, stopped, before, unread = false, changed = false, notOffered = "", warns, repository, syncing, asked, busy, refused, came } = facts;
+  const { sync, stopped, before, unread = false, changed, notOffered = "", warns, repository, syncing, asked, busy, refused, came } = facts;
   const { Yours, yours, they, are, have } = calledIn(called);
   const state = sync?.state ?? "unread";
-  // Where the state can't be read, those that needed an answer as it last was are still led to: where they are answered says if they no longer do.
-  const asks = sync ? sync.asks : (before?.asks ?? 0);
+  // Those last read only where they can't be now: where they are answered says if they no longer need it.
+  const asks = sync?.asks ?? facts.asks ?? before?.asks ?? 0;
   const all = sync ? sync.waiting + sync.in_question : asks;
   const waiting = all - asks;
   if (state === "none") return null;
@@ -147,40 +145,49 @@ export function syncIcon(facts: SyncFacts, called: Called): SyncIcon | null {
     // Neither can be read as the page is loaded: Profile has what is known, and the way on.
     return { ...plain, icon: "cloud-outline", name: NEEDS_YOU, needsYou: true, says: [`${Yours} could not be read, so it can’t be told whether ${they} ${are} synced.`, ["Your ", "Profile", " says more."]], action: null };
   }
-  const copyUnread = state === "disagreement" && !!warns && warns.at === null;
-  // Only Refresh, once asked about, puts a new copy in the place of one that can't be used, and only with somewhere to take it from.
-  const damaged = state === "damaged" || copyUnread;
-  const offered: SyncIcon["action"] = damaged ? (repository ? "refresh" : null) : state === "synced" ? "refresh" : state === "disagreement" && !refused && warns ? "again" : "sync";
-  const action: SyncIcon["action"] = notOffered && offered !== "refresh" ? null : offered;
-  const replaces = damaged && action ? replacing(all > 0, called) : null;
+  const copyUnread = (state === "disagreement" && warns?.at === null) || (!sync && facts.damaged === true);
+  // As the state, the host or the last sync says it. Only Refresh, once asked about, puts a new copy in its place, and only with somewhere to take it from.
+  const cameDamaged = came !== null && came !== "unanswered" && came.not_sent?.kind === "damaged";
+  const damaged = state === "damaged" || copyUnread || facts.damaged === true || cameDamaged;
+  // Whether it is, or whether there is such a place, may not be known: a button might then replace it unasked, or do nothing.
+  const cantTell = damaged ? repository === null : facts.damaged === null || (state === "disagreement" && !warns);
+  const offered: SyncIcon["action"] = damaged ? (repository ? "refresh" : null) : state === "synced" ? "refresh" : state === "disagreement" && !refused ? "again" : "sync";
+  const action: SyncIcon["action"] = cantTell || (notOffered && offered !== "refresh") ? null : offered;
+  const replaces = damaged && action ? replacing(sync ? all : null, called) : null;
   const takesNew = replaces ? " Refresh takes a new one from GitHub in its place." : "";
   const held = damaged
     ? `The copy of ${yours} on this device ${copyUnread ? "can’t be read, so nothing can be saved" : "is damaged"}.${takesNew}`
-    : state === "disagreement" ? disagreed(refused, !!warns, called) : "";
-  // Held, or with the records unread, none can be answered; nor during a save, which an answer waits for.
+    : state === "disagreement" ? disagreed(!!refused, !!action, called) : "";
+  // Under these two, or with the records unread, none can be answered; nor during a save, which an answer waits for.
+  const answerable = state !== "damaged" && state !== "disagreement" && !copyUnread && !unread && !busy;
   const questions = asks ? `${asks === 1 ? "1 change needs" : `${asks} changes need`} your answer.` : "";
-  const answers: SaysLine = questions && !held && !unread && !busy ? [`${questions} `, asks === 1 ? "Answer it" : "Answer them", ".", "answers"] : questions;
+  const answers: SaysLine = questions && answerable ? [`${questions} `, asks === 1 ? "Answer it" : "Answer them", ".", "answers"] : questions;
   const warnsOf = action === "again" ? warns : null;
   if (syncing) {
     const says = [state === "unread" ? `Syncing ${yours}…` : all ? "Syncing your changes…" : `Refreshing ${yours}…`, answers].filter(Boolean);
     return { ...plain, icon: "sync-outline", name: "Syncing", turning: true, says, action, asked, disabled: true, warns: warnsOf, replaces };
   }
   // Where the state says why, it is not said twice.
-  const said = came !== null && came !== "unanswered" && came.not_sent && (came.not_sent.kind === state || (damaged && came.not_sent.kind === "damaged"));
+  const said = cameDamaged || (came !== null && came !== "unanswered" && came.not_sent?.kind === state);
   const why = said ? { ...came, not_sent: null } : came;
   const failed = cameWords(why, action ? SYNC_BUTTON[action] : "", called);
   // With changes not synced, a fetch alone, which moves `fetched`, synced none of them.
   const at = Math.max(state === "synced" ? (sync?.fetched ?? 0) : 0, sync?.backed_up ?? 0);
   const last = at ? `Last synced ${moment.format(at * 1000)}.` : "";
   const notShown = unread ? notShownHere + (action === "sync" || action === "refresh" ? ` ${SYNC_BUTTON[action]} tries again.` : "") : "";
-  const inDoubt = state === "in_doubt" ? `A sync from this device may have arrived without being noted.${action ? " Sync now finds out." : ""}` : "";
-  const were = !sync && before ? before.waiting + before.in_question - asks : 0;
+  const inDoubt = state === "in_doubt" ? `A sync from this device may have arrived without being noted.${action === "sync" ? " Sync now finds out." : ""}` : "";
+  const were = !sync && before ? before.waiting + before.in_question - before.asks : 0;
   const lastRead = were > 0 ? `When last read, ${were === 1 ? "1 change was" : `${were} changes were`} not synced yet.` : "";
   const whyFailed = linked(failed);
   const needs = [held, notShown, cameNeedsYou(why, called) ? whyFailed : "", answers, inDoubt].filter(Boolean);
-  const leads = !needs.length ? "" : needs[0] === whyFailed ? "came" : (held && !copyUnread) || needs[0] === inDoubt ? state : "";
+  const leads = !needs.length ? "" : needs[0] === whyFailed ? "came" : held && damaged && !copyUnread ? "damaged" : (held && !copyUnread) || needs[0] === inDoubt ? state : "";
   const count = !sync ? `It can’t be told just now whether ${yours} ${are} synced.` : waiting ? `${waiting === 1 ? "1 change is" : `${waiting} changes are`} not synced yet.` : "";
-  const rest = [count, lastRead, changed ? `${Yours} ${have} changed elsewhere.` : "", last, notOffered, needs.includes(whyFailed) ? "" : whyFailed];
+  // To be tried, they are not in the copy.
+  const toTry = sync ? sync.in_question - sync.asks : 0;
+  const notInCopy = toTry ? `${toTry} of them can’t be shown in ${yours} yet.` : "";
+  const found = sync?.state === "disagreement" && !damaged ? `Found on this device: ${sync.why}.` : "";
+  const reload = cantTell ? "What can be done here can’t be read just now. Reload the page." : "";
+  const rest = [count, notInCopy, found, lastRead, changed ? `${Yours} ${have} changed elsewhere.` : "", last, notOffered, reload, needs.includes(whyFailed) ? "" : whyFailed];
   const says = [...needs, ...rest].filter(Boolean);
   const counted = [
     waiting ? `${waiting === 1 ? "1 change" : `${waiting} changes`} not synced yet` : "",

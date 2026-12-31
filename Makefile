@@ -18,7 +18,7 @@ ADDLICENSE_SHA256_macOS_arm64 := 0597305c619f7349748e830e38322dbe7d13cf86cf415b2
 ADDLICENSE_SHA256 := $(ADDLICENSE_SHA256_$(ADDLICENSE_PLATFORM))
 SHA256SUM := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
-.PHONY: help build test lint fmt fmt-check license-check web-check web-spelling check
+.PHONY: help build test lint fmt fmt-check license-check check-crate web-check web-spelling check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -63,15 +63,21 @@ license-check: $(ADDLICENSE) ## Check that each source file carries a licence he
 	git ls-files -z | xargs -0 $(ADDLICENSE) -check -l mpl
 
 # The page's package (`web/`), which needs Node 24. No script of a package it
-# installs is run, as this runs in the job that publishes the crate too.
-web/node_modules: web/package.json web/package-lock.json
-	npm --prefix web ci --ignore-scripts --no-audit --no-fund
-	touch web/node_modules
+# installs is run. The stamp is written once all are there, so that an install
+# stopped part-way is made again.
+WEB_INSTALLED := web/node_modules/.installed
 
-web-check: web/node_modules ## Check the page's package: its types, its build, its tests
+$(WEB_INSTALLED): web/package.json web/package-lock.json
+	npm --prefix web ci --ignore-scripts --no-audit --no-fund
+	touch $@
+
+web-check: $(WEB_INSTALLED) ## Check the page's package: its types, its build, its tests
 	npm --prefix web run check
 
 web-spelling: ## Write how the crate spells what the page's package reads, for its tests
 	WRITE_FROM_THE_CRATE=1 cargo test -p git-data-store --lib page_tests
 
-check: lint fmt-check license-check test web-check ## Run all checks: lint, format check, licence headers, tests, the page's package
+# All that the job that can publish the crate runs, so nothing of npm's (`release.yml`).
+check-crate: lint fmt-check license-check test ## Check the crate alone: lint, format check, licence headers, tests
+
+check: check-crate web-check ## Run all checks: the crate's, and the page's package's

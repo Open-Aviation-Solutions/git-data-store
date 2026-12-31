@@ -24,6 +24,8 @@ export class MadeUpHost implements SyncHost {
   disagreement = "";
   inDoubt = false;
   changed = false;
+  /** The copy is damaged, though its state doesn't say so. */
+  damaged = false;
   /** Why a sync fails, or null where it goes through. */
   fails: Failure | null = null;
   /** Why neither the state nor what waits can be read. */
@@ -40,7 +42,7 @@ export class MadeUpHost implements SyncHost {
 
   async waiting(): Promise<Waiting> {
     this.readable();
-    return { saves: [...this.saves], at: this.at, in_doubt: this.inDoubt, repository: true };
+    return { saves: [...this.saves], at: this.at, asks: this.asked.length, in_doubt: this.inDoubt, repository: true, damaged: this.damaged };
   }
 
   async changedElsewhere(): Promise<boolean> {
@@ -49,6 +51,7 @@ export class MadeUpHost implements SyncHost {
 
   async sync(): Promise<Sent> {
     if (this.fails) return { not_sent: this.fails, failed: null };
+    if (this.damaged) return { not_sent: { kind: "damaged", why: "made up" }, failed: null };
     if (this.disagreement) return { not_sent: { kind: "disagreement", why: this.disagreement }, failed: null };
     this.saves = [...this.asked];
     [this.changed, this.inDoubt, this.backedUp] = [false, false, this.saves.length ? this.backedUp : DAY + 86_400];

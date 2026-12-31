@@ -5,7 +5,6 @@
 // Why a sync came to nothing, in words.
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { cameNeedsYou, cameWords, type Called, type Sent } from "../src/index.ts";
@@ -32,11 +31,13 @@ test("what can't be read by this version is said alike, whether the host tells i
   assert.match(words, /They may be from a later version: update the app\. If the app is up to date, a file of your notes may be damaged, .* If they are on GitHub too, put it right there, then choose Sync now\.$/);
   assert.equal(cameWords(came("replay_failed"), "Sync now", NOTES), words);
   assert.equal(cameWords(came("replay_failed", "x"), "Sync now", NOTES), words);
-  assert.ok(cameNeedsYou(came("replay_failed"), NOTES) && cameNeedsYou(came(null, ""), NOTES));
+  assert.ok(cameNeedsYou(came("replay_failed"), NOTES) && cameNeedsYou(came(null, "x"), NOTES));
+  // Nor is anything unread where the host says nothing of it, as its answer comes from no compiler.
+  for (const none of [{ not_sent: null }, { failed: "" }, {}] as unknown as Sent[]) assert.deepEqual([cameNeedsYou(none, NOTES), cameWords(none, "Sync now", NOTES)], [false, ""]);
 });
 
 test("a sign-in needs the person, as does what can't be read; being offline does not", () => {
-  for (const kind of ["token_refused", "no_token", "sign_in_ended", "not_kept", "not_for_repository", "repository_public"]) assert.ok(cameNeedsYou(came(kind), NOTES), kind);
+  for (const kind of ["token_refused", "no_token", "sign_in_ended", "not_kept", "not_for_repository", "repository_public", "damaged"]) assert.ok(cameNeedsYou(came(kind), NOTES), kind);
   for (const one of [null, "unanswered", came("unreachable"), came("sign_in_refused"), came("toString")] as const) assert.ok(!cameNeedsYou(one, NOTES));
 });
 
@@ -46,14 +47,4 @@ test("the host's own kinds are worded in its words, before the package's", () =>
   assert.equal(cameWords(came("no_author"), "", called), "Say who you are first.");
   assert.equal(cameWords(came("not_taken"), "Sync now", called), "Not taken.");
   assert.ok(cameNeedsYou(came("no_author"), called));
-});
-
-test("no words of the package's name an application, what its records are, or how they are synced", () => {
-  // Every string and template in its source, the comments and the imports taken out.
-  const sources = readdirSync(new URL("../src/", import.meta.url)).map((name) => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8"));
-  const code = sources.join("\n").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/ from "[^"]*"/g, "");
-  const words = (code.match(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) ?? []).map((one) => one.replace(/\$\{[^}]*\}/g, "…")).filter((one) => /\s/.test(one));
-  assert.ok(words.length > 50, "the words were found");
-  const unsaid = /\b(send\w*|sent|push\w*|fetch\w*|commit\w*|repositor\w+|git|back(ed|ing)? up|browser|records?|logbooks?|checklists?|train\w*|pilots?|instructors?|flights?|lessons?)\b/i;
-  assert.deepEqual(words.filter((one) => unsaid.test(one)), []);
 });

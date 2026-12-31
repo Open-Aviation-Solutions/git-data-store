@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -29,4 +30,27 @@ test("it would be published as its built modules and their types, with the licen
 
 test("an application takes it by its name", async () => {
   assert.equal(typeof (await import(name)).syncIcon, "function");
+  // Its version too, which an application's own test holds to its crate's (ADR 0002).
+  assert.equal(createRequire(import.meta.url)(`${name}/package.json`).version, version);
+});
+
+/** The jobs of a workflow that may ask for a token to publish with, and what each runs. */
+const publishing = (workflow: string) => {
+  const jobs = read(`../.github/workflows/${workflow}`).split("\njobs:\n")[1].split(/^(?=  [\w-]+:$)/m);
+  return jobs.filter((job) => /^      id-token: write$/m.test(job)).map((job) => job.replace(/^\s*#.*$/gm, ""));
+};
+
+test("a job that can publish runs no code of an npm package", () => {
+  const [crate, ...others] = publishing("release.yml");
+  assert.equal(others.length, 0);
+  assert.deepEqual(crate.match(/\bmake [\w-]+/g), ["make check-crate"]);
+  assert.doesNotMatch(crate, /\bnpm\b|\bnpx\b|setup-node/);
+  const run = execFileSync("make", ["--dry-run", "check-crate"], { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8" });
+  assert.match(run, /cargo test/);
+  assert.doesNotMatch(run, /\bnpm\b|\bnode\b/);
+  // The package's takes what another job built, and nothing of the repository.
+  const ui = publishing("publish-ui.yml");
+  assert.equal(ui.length, 1);
+  assert.doesNotMatch(ui[0], /checkout|\bmake\b|npm (ci|install|run|test)|\bnpx\b/);
+  assert.match(ui[0], /npm publish [^\n]*\.tgz/);
 });

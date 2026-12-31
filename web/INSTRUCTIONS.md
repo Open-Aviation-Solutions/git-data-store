@@ -13,13 +13,21 @@ sync icon shows, worked out and worded. Nothing is drawn yet (git-data-store#98)
   needed (`tests/made-up-host.ts`). Decide nothing in code that a Node test can't import.
 - **The words name no application, and nothing of what its records are**: what they are called
   is the host's (`Called`), as are the words of its own failures. Nor do they say send, fetch,
-  commit, git or repository. A test reads every string for both.
-- **A failure is worded by its kind, never by its `why`**, which is for logs.
+  commit, git or repository. `tests/words.test.ts` reads what is answered in every state for both.
+- **A failure is worded by its kind, never by its `why`**, which is for logs. Why the changes and
+  the copy disagree has no kind, so the state's `why` is shown as the crate says it.
 - **A damaged copy is replaced only after a warning** (the owner's, on #94): `SyncIcon.replaces`
-  is what to ask before Refresh does anything.
+  is what to ask before Refresh does anything. The crate's `refresh` and `replay_apart` replace
+  one unasked, so wherever the state, the host or the last sync says that it is damaged, or it
+  can't be read, no other button is offered. `tests/from-the-crate.json` has what the crate does
+  over each damage, and `tests/host.test.ts` holds the icon to it. Damage that only a fetch comes
+  upon can't be known here: the host is to keep it from being replaced (`SyncHost.sync`).
+- **What isn't known is null, and never none**: the icon says less for it, and offers no button
+  whose effect can't be told.
 - **The crate's spelling is not typed here by hand.** `tests/from-the-crate.json` is written by
   the crate's own test (`crates/git-data-store/src/page_tests.rs`, `make web-spelling`), which
-  fails where it is out of date; `tests/spelling.test.ts` holds the types and the words to it.
+  fails where it is out of date; `tests/spelling.test.ts` holds the types and the words to it. The
+  kinds that signing in answers are typed there, as the crate has no words for them yet.
 - **At most 8 browser tests in all**, in `browser-tests/`, held by `tests/browser-tests.test.ts`.
   The number is the owner's, and is never raised to fit. One for each piece, of one path; a few
   more only for what a browser alone shows (focus, the keyboard, a phone's size, large text),
@@ -40,7 +48,8 @@ a minor release of both.
 
 **Nothing is published yet, and no merge publishes it.** The workflow
 (`.github/workflows/publish-ui.yml`) runs only when started by hand on `main`, and `"private":
-true` in `package.json` makes npm refuse even then. The first publication is the owner's, as
+true` in `package.json` makes npm refuse even then. One job builds and checks the package, with
+no token to publish with; another publishes what that one built, and runs no other code. The first publication is the owner's, as
 npm takes a trusted publisher only for a package that exists:
 
 1. Take out `"private": true`, in a pull request.
@@ -52,4 +61,5 @@ npm takes a trusted publisher only for a package that exists:
    `Open-Aviation-Solutions`, repository `git-data-store`, workflow `publish-ui.yml`,
    environment `release`.
 
-After that, each version is published by starting the workflow on `main`, which tags it.
+After that, each version is published by starting the workflow on `main`, which tags it. **A minor
+release of the crate is not finished until that is done**, or npm has no package for that crate.

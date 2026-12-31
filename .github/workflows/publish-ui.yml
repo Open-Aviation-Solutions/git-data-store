@@ -21,17 +21,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Runs the code of the npm packages it is built and tested with, so it has no
+  # token to publish with, and no environment.
+  build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # GitHub runs this job only on `main`, the one ref the environment allows,
-    # and npm's trusted publisher is to accept only this environment.
-    environment: release
     permissions:
       contents: read
-      # For npm's trusted publishing, which exchanges this job's OIDC token
-      # for a short-lived publishing token: no secret is stored.
-      id-token: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -45,7 +41,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
 
       - name: Is this version on npm yet?
         id: version
@@ -62,13 +57,42 @@ jobs:
       # Builds the package too, into what is published.
       - run: make check
 
-      - run: npm publish --access public
+      - run: npm pack --ignore-scripts
         working-directory: web
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: web/*.tgz
+          if-no-files-found: error
+
+  # Takes what was built, and runs nothing of the repository's or of its packages'.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # GitHub runs this job only on `main`, the one ref the environment allows,
+    # and npm's trusted publisher is to accept only this environment.
+    environment: release
+    permissions:
+      # For npm's trusted publishing, which exchanges this job's OIDC token
+      # for a short-lived publishing token: no secret is stored.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+
+      - run: npm publish --access public --ignore-scripts ./*.tgz
 
   # In a job of its own, so that a push that failed is retried by re-running it,
   # which publishes nothing again.
   tag:
-    needs: publish
+    needs: [build, publish]
     runs-on: ubuntu-latest
     permissions:
       # To push the version's tag.
@@ -78,7 +102,7 @@ jobs:
 
       - name: Tag the release
         env:
-          TAG: git-data-store-ui-v${{ needs.publish.outputs.version }}
+          TAG: git-data-store-ui-v${{ needs.build.outputs.version }}
         run: |
           git tag "$TAG" "$GITHUB_SHA"
           git push origin "$TAG"

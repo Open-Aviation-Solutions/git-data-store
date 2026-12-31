@@ -396,12 +396,15 @@ page's release was tested with, so that cargo has one choice for each crate
 ## Releasing
 
 Bump `version` in the workspace's `Cargo.toml` in a pull request, with
-`Cargo.lock`, and, for a new minor version, in `web/` too, which is not released by it
-([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Merging it is the release.
+`Cargo.lock`, and, for a new minor version, in `web/` too. Merging it is the
+crate's release. It does not release the page's package: once that is published
+at all, start its workflow by hand after the crate is out, for each new minor
+version ([its `INSTRUCTIONS.md`](web/INSTRUCTIONS.md#publishing)). Until then an
+application that takes the new crate finds no package to match it.
 
 On each push to `main`, the Release
 workflow (`.github/workflows/release.yml`) asks crates.io whether it holds
-the crate at that version yet. When it does not, it runs `make check`,
+the crate at that version yet. When it does not, it runs `make check-crate`,
 publishes it through trusted publishing (no crates.io token is kept in the
 repository), and tags
 the commit `v<version>`. Don't push version tags by hand: nothing runs on them.
@@ -439,8 +442,10 @@ done, GitHub creates the `release` environment with no rule on it.
 
 ## Commands
 
-`make help` lists the targets; `make check` (lint with `cargo clippy
+`make help` lists the targets; `make check-crate` (lint with `cargo clippy
 --workspace --all-targets -- -D warnings`, format check, licence headers,
 tests; the lint and the tests once without the crate's features and once with
-them all; then `make web-check`, the page's package) is what CI and the Release workflow run. CI runs on a pull request
-that is not a draft.
+them all) is what the Release workflow runs, as no code of an npm package is to
+run in a job that can publish. `make check`, which adds `make web-check`, the
+page's package, is everything, and what CI runs, on a pull request that is not a
+draft.

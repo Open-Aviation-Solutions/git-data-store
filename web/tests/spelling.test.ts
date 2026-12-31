@@ -16,26 +16,34 @@ import { NOTES } from "./made-up-host.ts";
 const crate = JSON.parse(readFileSync(new URL("from-the-crate.json", import.meta.url), "utf8")) as { sync_states: SyncState[]; error_kinds: string[] };
 
 // The compiler holds each of these to the type, whole: the tests hold them to the crate.
-const FIELDS: Record<keyof SyncState, true> = { state: true, waiting: true, in_question: true, asks: true, fetched: true, backed_up: true };
+const FIELDS: { [Field in Exclude<keyof SyncState, "state">]: SyncState[Field] extends number ? ["number"] : ["number", "null"] } = {
+  waiting: ["number"], in_question: ["number"], asks: ["number"], fetched: ["number", "null"], backed_up: ["number", "null"],
+};
 const STATES: Record<SyncState["state"], true> = { damaged: true, none: true, on_this_device: true, disagreement: true, in_doubt: true, in_question: true, waiting: true, synced: true };
 
-test("the sync state is the crate's, in its states and its fields", () => {
+const typeOf = (value: unknown) => (value === null ? "null" : typeof value);
+
+test("the sync state is the crate's, in its states, its fields and what each holds", () => {
   assert.deepEqual(crate.sync_states.map(({ state }) => state), Object.keys(STATES));
   for (const { state, ...rest } of crate.sync_states) {
-    const fields = Object.keys(FIELDS).filter((field) => field !== "state");
-    assert.deepEqual(Object.keys(rest).sort(), [...fields, ...(state === "disagreement" ? ["why"] : [])].sort(), state);
+    assert.deepEqual(Object.keys(rest).sort(), [...Object.keys(FIELDS), ...(state === "disagreement" ? ["why"] : [])].sort(), state);
+    if ("why" in rest) assert.equal(typeof rest.why, "string");
+  }
+  for (const [field, types] of Object.entries(FIELDS)) {
+    const held = new Set(crate.sync_states.map((sync) => typeOf(sync[field as keyof typeof FIELDS])));
+    assert.deepEqual([...held].sort(), [...types].sort(), field);
   }
 });
 
 test("each state the crate answers has an icon, but for none", () => {
   for (const sync of crate.sync_states) {
-    const it = syncIcon({ sync, stopped: null, warns: null, repository: true, refused: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
+    const it = syncIcon({ sync, before: null, stopped: null, asks: null, warns: null, repository: true, refused: false, damaged: false, changed: false, syncing: false, asked: false, busy: false, came: null }, NOTES);
     assert.equal(it === null, sync.state === "none", sync.state);
   }
 });
 
 /** The crate's kinds with no words of their own as a sync's, as none is what a sync comes to, or nothing more can be said of it. */
-const NOT_WORDED = ["has_other_history", "connecting", "disconnecting", "replay_failed", "saves_not_in_history", "other_repository", "no_copy", "not_on_servers_branch", "commit_not_here", "disk", "other"];
+const NOT_WORDED = ["has_other_history", "connecting", "disconnecting", "replay_failed", "saves_not_in_history", "other_repository", "no_copy", "not_on_servers_branch", "commit_not_here", "other"];
 /** Those that signing in answers, which are not the crate's `Error`. */
 const SIGNING_IN = [
   "no_token", "sign_in_ended", "not_kept", "not_for_repository", "sign_in_refused", "not_now",
